@@ -1,17 +1,116 @@
 #![windows_subsystem = "windows"]
 
-use std::{io, mem::size_of, ptr};
+mod core;
+mod logging;
+mod startup;
+use std::{
+    cell::RefCell,
+    io,
+    mem::size_of,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr,
+    sync::{Arc, Mutex},
+};
 use windows_sys::{
     Win32::{
         Foundation::*,
-        System::{LibraryLoader::GetModuleHandleW, Threading::CreateMutexW},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Threading::{CreateEventW, CreateMutexW, SetEvent},
+        },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     w,
 };
 
 const TRAY_EVENT: u32 = WM_APP + 1;
+const STATUS_EVENT: u32 = WM_APP + 2;
+struct Notifications {
+    window: Mutex<Option<usize>>,
+    fallback: OwnedHandle,
+}
+impl Notifications {
+    fn new(hwnd: HWND) -> io::Result<Arc<Self>> {
+        let event = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
+        if event.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Arc::new(Self {
+            window: Mutex::new(Some(hwnd as usize)),
+            fallback: unsafe { OwnedHandle::from_raw_handle(event) },
+        }))
+    }
+    fn post(&self, send: impl FnOnce(HWND) -> bool) {
+        let window = self.window.lock().unwrap();
+        if let Some(handle) = *window
+            && !send(handle as HWND)
+        {
+            // Auto-reset event owned until the last producer and waiter are gone.
+            unsafe {
+                SetEvent(self.fallback.as_raw_handle());
+            }
+        }
+    }
+    fn detach(&self) {
+        *self.window.lock().unwrap() = None;
+    }
+}
+struct App {
+    status: Arc<core::Status>,
+    exit: tokio::sync::watch::Sender<bool>,
+    notifications: Arc<Notifications>,
+}
+thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+fn status_text() -> String {
+    APP.with_borrow(|a| {
+        a.as_ref()
+            .map(|a| a.status.text())
+            .unwrap_or_else(|| "Starting".into())
+    })
+}
+fn tooltip(data: &mut NOTIFYICONDATAW) {
+    let text = format!("ChainHub - {}", status_text());
+    for (dst, src) in data.szTip[..127].iter_mut().zip(text.encode_utf16()) {
+        *dst = src;
+    }
+}
 const EXIT: usize = 1;
+const CONFIG_FOLDER: usize = 2;
+const LOG_FOLDER: usize = 3;
+
+fn open_folder(logs: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let started = std::thread::Builder::new()
+        .name("ChainHub Shell".into())
+        .spawn(move || {
+            if let Some(root) = std::env::var_os("LOCALAPPDATA") {
+                let mut path = std::path::PathBuf::from(root).join("ChainHub");
+                if logs {
+                    path.push("logs");
+                }
+                use std::os::windows::ffi::OsStrExt;
+                let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                unsafe {
+                    ShellExecuteW(
+                        ptr::null_mut(),
+                        w!("open"),
+                        wide.as_ptr(),
+                        ptr::null(),
+                        ptr::null(),
+                        SW_SHOWNORMAL,
+                    );
+                }
+            }
+            BUSY.store(false, Ordering::Release);
+        });
+    if started.is_err() {
+        BUSY.store(false, Ordering::Release);
+    }
+}
 
 fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW {
@@ -28,9 +127,7 @@ unsafe fn add_icon(hwnd: HWND) -> bool {
         data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         data.uCallbackMessage = TRAY_EVENT;
         data.hIcon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
-        for (dest, src) in data.szTip.iter_mut().zip("ChainHub".encode_utf16()) {
-            *dest = src;
-        }
+        tooltip(&mut data);
         !data.hIcon.is_null() && Shell_NotifyIconW(NIM_ADD, &data) != 0
     }
 }
@@ -45,8 +142,21 @@ unsafe fn show_menu(hwnd: HWND) {
             .encode_utf16()
             .collect();
         let mut point = POINT::default();
+        let status: Vec<u16> = format!("Status: {}\0", status_text())
+            .encode_utf16()
+            .collect();
         let ready = AppendMenuW(menu, MF_GRAYED, 0, w!("ChainHub")) != 0
             && AppendMenuW(menu, MF_GRAYED, 0, version.as_ptr()) != 0
+            && AppendMenuW(menu, MF_GRAYED, 0, status.as_ptr()) != 0
+            && AppendMenuW(menu, MF_GRAYED, 0, w!("Reload Configuration")) != 0
+            && AppendMenuW(
+                menu,
+                MF_STRING,
+                CONFIG_FOLDER,
+                w!("Open Configuration Folder"),
+            ) != 0
+            && AppendMenuW(menu, MF_STRING, LOG_FOLDER, w!("Open Log Folder")) != 0
+            && AppendMenuW(menu, MF_GRAYED, 0, w!("Stop All Chains")) != 0
             && AppendMenuW(menu, MF_STRING, EXIT, w!("Exit")) != 0
             && GetCursorPos(&mut point) != 0;
         let mut command = 0;
@@ -65,7 +175,9 @@ unsafe fn show_menu(hwnd: HWND) {
         }
         DestroyMenu(menu);
         if command == EXIT as i32 {
-            DestroyWindow(hwnd);
+            SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        } else if command == CONFIG_FOLDER as i32 || command == LOG_FOLDER as i32 {
+            open_folder(command == LOG_FOLDER as i32);
         }
     }
 }
@@ -73,11 +185,40 @@ unsafe fn show_menu(hwnd: HWND) {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WM_CLOSE => {
+                EndMenu();
+                APP.with_borrow(|app| {
+                    if let Some(app) = app {
+                        app.exit.send_replace(true);
+                    }
+                });
+                0
+            }
+            STATUS_EVENT => {
+                APP.with_borrow(|a| {
+                    if let Some(app) = a {
+                        app.status.acknowledge()
+                    }
+                });
+                let mut data = icon_data(hwnd);
+                data.uFlags = NIF_TIP;
+                tooltip(&mut data);
+                Shell_NotifyIconW(NIM_MODIFY, &data);
+                0
+            }
             TRAY_EVENT if lp as u32 == WM_RBUTTONUP => {
-                show_menu(hwnd);
+                let closing = APP.with_borrow(|app| app.as_ref().is_none_or(|a| *a.exit.borrow()));
+                if !closing {
+                    show_menu(hwnd);
+                }
                 0
             }
             WM_DESTROY => {
+                APP.with_borrow(|a| {
+                    if let Some(a) = a {
+                        a.notifications.detach()
+                    }
+                });
                 Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
                 PostQuitMessage(0);
                 0
@@ -127,21 +268,60 @@ unsafe fn run() -> io::Result<()> {
             DestroyWindow(hwnd);
             return Err(io::Error::other("ChainHub tray icon registration failed"));
         }
-        let mut msg = MSG::default();
-        loop {
-            match GetMessageW(&mut msg, ptr::null_mut(), 0, 0) {
-                -1 => {
-                    let error = io::Error::last_os_error();
-                    DestroyWindow(hwnd);
-                    return Err(error);
-                }
-                0 => return Ok(()),
-                _ => {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
+        let target = match Notifications::new(hwnd) {
+            Ok(target) => target,
+            Err(e) => {
+                DestroyWindow(hwnd);
+                return Err(e);
             }
+        };
+        let producer = target.clone();
+        let status =
+            core::Status::new(move || producer.post(|h| PostMessageW(h, STATUS_EVENT, 0, 0) != 0));
+        let (exit, worker) = match core::start(status.clone()) {
+            Ok(pair) => pair,
+            Err(err) => {
+                DestroyWindow(hwnd);
+                return Err(err);
+            }
+        };
+        APP.set(Some(App {
+            status,
+            exit,
+            notifications: target.clone(),
+        }));
+        let handles = [worker.as_raw_handle(), target.fallback.as_raw_handle()];
+        let mut msg = MSG::default();
+        let result = loop {
+            match MsgWaitForMultipleObjectsEx(
+                2,
+                handles.as_ptr(),
+                u32::MAX,
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            ) {
+                0 => break Ok(()), // A terminated OS thread is signalled even on unwind.
+                1 => {
+                    SendMessageW(hwnd, STATUS_EVENT, 0, 0);
+                }
+                2 => {
+                    if PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        if msg.message == WM_QUIT {
+                            break Ok(());
+                        }
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                _ => break Err(io::Error::last_os_error()),
+            }
+        };
+        target.detach();
+        APP.take();
+        if IsWindow(hwnd) != 0 {
+            DestroyWindow(hwnd);
         }
+        result
     }
 }
 
@@ -159,5 +339,64 @@ fn main() -> io::Result<()> {
         };
         CloseHandle(mutex);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    #[test]
+    fn failed_post_wakes_gui_next_change_and_late_worker() {
+        let target = Notifications::new(ptr::null_mut()).unwrap();
+        let producer = target.clone();
+        let status = core::Status::new(move || producer.post(|_| false));
+        for _ in 0..2 {
+            status.changed();
+            assert_eq!(
+                unsafe { WaitForSingleObject(target.fallback.as_raw_handle(), 1000) },
+                WAIT_OBJECT_0
+            );
+            status.acknowledge();
+        }
+        let late = target.clone();
+        target.detach();
+        std::thread::spawn(move || late.post(|_| panic!("post after teardown")))
+            .join()
+            .unwrap();
+    }
+    #[test]
+    fn thread_completion_is_signalled_without_gui_post() {
+        let worker = std::thread::spawn(|| {});
+        let handle = worker.as_raw_handle();
+        assert_eq!(
+            unsafe { MsgWaitForMultipleObjectsEx(1, &handle, 1000, 0, 0) },
+            WAIT_OBJECT_0
+        );
+        worker.join().unwrap();
+    }
+    #[test]
+    fn detach_serializes_with_in_flight_post() {
+        use std::sync::mpsc;
+        let target = Notifications::new(ptr::null_mut()).unwrap();
+        let (entered, inside) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                target.post(move |_| {
+                    entered.send(()).unwrap();
+                    wait.recv().unwrap();
+                    true
+                })
+            });
+            inside.recv().unwrap();
+            assert!(matches!(
+                target.window.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+            scope.spawn(|| target.detach());
+            release.send(()).unwrap();
+        });
+        target.post(|_| panic!("post after detach returned"));
     }
 }

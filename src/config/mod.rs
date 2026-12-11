@@ -358,6 +358,21 @@ impl ValidatedConfig {
     pub fn chain(&self, id: ChainId) -> Option<&Chain> {
         self.chains.get(&id).map(|&i| &self.raw.chains[i])
     }
+    /// One step per candidate (including misses), so callers can yield between batches.
+    pub fn candidates<'a>(
+        &'a self,
+        address: &str,
+        args: &'a [Value],
+    ) -> impl Iterator<Item = Option<&'a Trigger>> {
+        self.by_address
+            .get(address)
+            .into_iter()
+            .flatten()
+            .map(|&i| {
+                let t = &self.raw.triggers[i];
+                t.condition.accepts(args).then_some(t)
+            })
+    }
     pub fn match_message<'a>(&self, address: &str, args: &'a [Value]) -> Matches<'a> {
         let mut result = Matches {
             triggers: vec![],
@@ -365,15 +380,10 @@ impl ValidatedConfig {
             arguments: args,
         };
         let mut seen = HashSet::new();
-        if let Some(indices) = self.by_address.get(address) {
-            for &i in indices {
-                let t = &self.raw.triggers[i];
-                if t.condition.accepts(args) {
-                    result.triggers.push(t.id);
-                    if seen.insert(t.chain_id) {
-                        result.chains.push(t.chain_id)
-                    }
-                }
+        for t in self.candidates(address, args).flatten() {
+            result.triggers.push(t.id);
+            if seen.insert(t.chain_id) {
+                result.chains.push(t.chain_id)
             }
         }
         result
