@@ -28,10 +28,10 @@ struct State {
     disk_result: &'static str,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum StatusView {
-    Tooltip,
-    Menu,
+pub struct MenuStatus {
+    pub summary: String,
+    pub details: Vec<String>,
+    pub busy: bool,
 }
 
 pub struct Status {
@@ -91,9 +91,9 @@ impl Status {
     pub fn config_busy(&self) -> bool {
         self.config_busy.load(Ordering::Acquire)
     }
-    pub fn text(&self, view: StatusView) -> String {
+    pub fn tooltip(&self) -> String {
         let state = self.state.lock().unwrap();
-        let mut text = if view == StatusView::Tooltip && state.metrics.is_some() {
+        let mut text = if state.metrics.is_some() {
             if state.phase.starts_with("Receiving") && state.phase.contains("reload failed") {
                 String::from("Receiving | reload failed")
             } else if state.phase.starts_with("Receiving") {
@@ -104,55 +104,80 @@ impl Status {
         } else {
             state.phase.clone()
         };
-        if view == StatusView::Menu && state.phase.starts_with("Receiving") {
-            text.push_str(&format!(
-                " | received: {} invalid: {} active: {}",
-                self.received.load(Ordering::Relaxed),
-                self.invalid.load(Ordering::Relaxed),
-                self.active.load(Ordering::Relaxed)
-            ));
-        }
         if let Some(e) = &state.log_error {
-            if view == StatusView::Tooltip && state.metrics.is_some() {
+            if state.metrics.is_some() {
                 text.push_str(" | log write failed")
             } else {
                 text.push_str(&format!(" | log error: {e}"));
             }
         }
-        let mut drops = self.drops.load(Ordering::Relaxed);
-        let mut dropping = drops != 0;
-        if let Some(metrics) = &state.metrics {
-            let (slots, bytes, total, pending) = metrics.snapshot();
-            drops = total;
-            dropping = pending;
-            if view == StatusView::Menu {
-                text.push_str(&format!(
-                    " | disk: {} | log queue: {slots}/1024 {bytes}/1048576 B",
-                    state.disk_result
-                ));
-                let health = if state.log_error.is_some() {
-                    "write_failed"
-                } else if dropping {
-                    "dropping"
-                } else {
-                    "ok"
-                };
-                text.push_str(&format!(" | log: {health}"));
-                if state.log_error.is_none()
-                    && let Some(last) = &state.last_log_error
-                {
-                    text.push_str(&format!(" | last log fault: {last}"));
-                }
-            }
-        }
-        if drops != 0 {
-            match view {
-                StatusView::Menu => text.push_str(&format!(" | log drops: {drops}")),
-                StatusView::Tooltip if dropping => text.push_str(" | logs dropped"),
-                StatusView::Tooltip => {}
-            }
+        let dropping = match &state.metrics {
+            Some(metrics) => metrics.snapshot().3,
+            None => self.drops.load(Ordering::Relaxed) != 0,
+        };
+        if dropping {
+            text.push_str(" | logs dropped");
         }
         text
+    }
+
+    pub fn menu(&self) -> MenuStatus {
+        let state = self.state.lock().unwrap();
+        let mut details: Vec<_> = state.phase.split(" | ").map(String::from).collect();
+        let mut summary = match details[0].as_str() {
+            "Receiving" | "Starting" | "Exiting" => details[0].clone(),
+            _ => "Error".into(),
+        };
+        if summary == "Receiving" {
+            details.push(format!(
+                "received: {}",
+                self.received.load(Ordering::Relaxed)
+            ));
+            details.push(format!("invalid: {}", self.invalid.load(Ordering::Relaxed)));
+            details.push(format!("active: {}", self.active.load(Ordering::Relaxed)));
+        }
+        if state.phase.contains(" | reload failed:") {
+            summary.push_str(" | reload failed");
+        } else if state.disk_result.ends_with("failed") && summary != "Error" {
+            summary.push_str(" | config error");
+        }
+        if let Some(e) = &state.log_error {
+            details.push(format!("log error: {e}"));
+            summary.push_str(" | log error");
+        }
+        let (drops, dropping) = if let Some(metrics) = &state.metrics {
+            let (slots, bytes, total, pending) = metrics.snapshot();
+            details.push(format!("disk: {}", state.disk_result));
+            details.push(format!("log queue: {slots}/1024 {bytes}/1048576 B"));
+            let health = if state.log_error.is_some() {
+                "write_failed"
+            } else if pending {
+                "dropping"
+            } else {
+                "ok"
+            };
+            details.push(format!("log: {health}"));
+            if state.log_error.is_none()
+                && let Some(last) = &state.last_log_error
+            {
+                details.push(format!("last log fault: {last}"));
+            }
+            (total, pending)
+        } else {
+            let total = self.drops.load(Ordering::Relaxed);
+            (total, total != 0)
+        };
+        if dropping && state.log_error.is_none() {
+            summary.push_str(" | logs dropped");
+        }
+        if drops != 0 {
+            details.push(format!("log drops: {drops}"));
+        }
+        MenuStatus {
+            summary,
+            details,
+            busy: self.config_busy(),
+        }
     }
 }
 
@@ -659,7 +684,7 @@ mod tests {
         let observe = || {
             events.recv_timeout(Duration::from_secs(2)).unwrap();
             status.acknowledge();
-            status.text(StatusView::Tooltip)
+            status.tooltip()
         };
         assert_eq!(observe(), "Receiving");
         let (entered, paused) = std::sync::mpsc::channel();
@@ -802,6 +827,61 @@ mod tests {
     }
 
     #[test]
+    fn menu_separates_current_faults_from_history_and_keeps_tooltip() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let log = Log::open(dir.clone(), |_| {}).unwrap();
+        let status = Status::new(|| {});
+        status.state.lock().unwrap().metrics = Some(log.metrics());
+        status.phase(
+            "Receiving | generation 7 | reload failed: bad port | preparing request 9".into(),
+        );
+        status.config_busy.store(true, Ordering::Release);
+        status.log_error(Some(io::Error::other("access denied")));
+        let menu = status.menu();
+        assert!(menu.busy);
+        assert_eq!(menu.summary, "Receiving | reload failed | log error");
+        assert_eq!(
+            status.tooltip(),
+            "Receiving | reload failed | log write failed"
+        );
+        assert_eq!(
+            menu.details,
+            [
+                "Receiving",
+                "generation 7",
+                "reload failed: bad port",
+                "preparing request 9",
+                "received: 0",
+                "invalid: 0",
+                "active: 0",
+                "log error: access denied",
+                "disk: unread",
+                "log queue: 0/1024 0/1048576 B",
+                "log: write_failed",
+            ]
+        );
+        status.log_error(None);
+        status.phase("Error: bind failed | retained generation 7".into());
+        let menu = status.menu();
+        assert_eq!(menu.summary, "Error");
+        assert_eq!(menu.details[1], "retained generation 7");
+        assert_eq!(
+            menu.details.last().unwrap(),
+            "last log fault: access denied"
+        );
+        assert_eq!(
+            status.tooltip(),
+            "Error: bind failed | retained generation 7"
+        );
+        status.phase("Receiving | generation 8".into());
+        assert_eq!(status.menu().summary, "Receiving");
+        assert_eq!(status.tooltip(), "Receiving");
+        assert!(log.finish(Duration::from_secs(1)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn tooltip_contains_health_while_menu_reads_current_counters() {
         let status = Status::new(|| {});
         status.phase("Receiving".into());
@@ -810,17 +890,17 @@ mod tests {
             status.invalid.store(n, Ordering::Relaxed);
             status.active.store(n, Ordering::Relaxed);
             status.drops.store(n, Ordering::Relaxed);
-            assert_eq!(status.text(StatusView::Tooltip), "Receiving | logs dropped");
+            assert_eq!(status.tooltip(), "Receiving | logs dropped");
             assert_eq!(
-                status.text(StatusView::Menu),
-                format!("Receiving | received: {n} invalid: {n} active: {n} | log drops: {n}")
+                status.menu().details.join(" | "),
+                format!("Receiving | received: {n} | invalid: {n} | active: {n} | log drops: {n}")
             );
         }
         status.log_error(Some(io::Error::other("write failed")));
         for phase in ["Receiving", "Error: invalid schema", "Error: port in use"] {
             status.phase(phase.into());
             assert_eq!(
-                status.text(StatusView::Tooltip),
+                status.tooltip(),
                 format!("{phase} | log error: write failed | logs dropped")
             );
         }

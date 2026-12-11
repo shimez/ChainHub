@@ -3,6 +3,7 @@
 mod core;
 mod engine;
 mod logging;
+mod menu;
 use std::{
     cell::RefCell,
     io,
@@ -63,15 +64,13 @@ struct App {
     notifications: Arc<Notifications>,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
-fn status_text(view: core::StatusView) -> String {
-    APP.with_borrow(|a| {
-        a.as_ref()
-            .map(|a| a.status.text(view))
-            .unwrap_or_else(|| "Starting".into())
-    })
-}
 fn tooltip(data: &mut NOTIFYICONDATAW) {
-    let text = format!("ChainHub - {}", status_text(core::StatusView::Tooltip));
+    let status = APP.with_borrow(|a| {
+        a.as_ref()
+            .map(|a| a.status.tooltip())
+            .unwrap_or_else(|| "Starting".into())
+    });
+    let text = format!("ChainHub - {status}");
     for (dst, src) in data.szTip[..127].iter_mut().zip(text.encode_utf16()) {
         *dst = src;
     }
@@ -138,52 +137,10 @@ unsafe fn add_icon(hwnd: HWND) -> bool {
 
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
-        let menu = CreatePopupMenu();
-        if menu.is_null() {
+        let Some(status) = APP.with_borrow(|a| a.as_ref().map(|a| a.status.menu())) else {
             return;
-        }
-        let version: Vec<u16> = concat!("Version ", env!("CARGO_PKG_VERSION"), "\0")
-            .encode_utf16()
-            .collect();
-        let mut point = POINT::default();
-        let status: Vec<u16> = format!("Status: {}\0", status_text(core::StatusView::Menu))
-            .encode_utf16()
-            .collect();
-        let busy = APP.with_borrow(|a| a.as_ref().is_some_and(|a| a.status.config_busy()));
-        let (reload_flags, reload_label) = if busy {
-            (MF_GRAYED, w!("Reload Configuration (busy)"))
-        } else {
-            (MF_STRING, w!("Reload Configuration"))
         };
-        let ready = AppendMenuW(menu, MF_GRAYED, 0, w!("ChainHub")) != 0
-            && AppendMenuW(menu, MF_GRAYED, 0, version.as_ptr()) != 0
-            && AppendMenuW(menu, MF_GRAYED, 0, status.as_ptr()) != 0
-            && AppendMenuW(menu, reload_flags, RELOAD, reload_label) != 0
-            && AppendMenuW(
-                menu,
-                MF_STRING,
-                CONFIG_FOLDER,
-                w!("Open Configuration Folder"),
-            ) != 0
-            && AppendMenuW(menu, MF_STRING, LOG_FOLDER, w!("Open Log Folder")) != 0
-            && AppendMenuW(menu, MF_STRING, STOP, w!("Stop All Chains")) != 0
-            && AppendMenuW(menu, MF_STRING, EXIT, w!("Exit")) != 0
-            && GetCursorPos(&mut point) != 0;
-        let mut command = 0;
-        if ready {
-            SetForegroundWindow(hwnd);
-            command = TrackPopupMenu(
-                menu,
-                TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
-                point.x,
-                point.y,
-                0,
-                hwnd,
-                ptr::null(),
-            );
-            PostMessageW(hwnd, WM_NULL, 0, 0);
-        }
-        DestroyMenu(menu);
+        let command = menu::track(hwnd, &status);
         if command == EXIT as i32 {
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
         } else if command == STOP as i32 {
