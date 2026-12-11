@@ -93,12 +93,17 @@ fn append_string(out: &mut Vec<u8>, s: &str) {
     out.resize((out.len() + 1).next_multiple_of(4), 0);
 }
 pub fn encode(message: &Message) -> Result<Vec<u8>, WireError> {
-    if !message.address.starts_with('/') || message.arguments.len() > MAX_DATAGRAM {
+    encode_values(&message.address, message.arguments.iter())
+}
+pub fn encode_values<'a>(
+    address: &str,
+    arguments: impl ExactSizeIterator<Item = &'a Value> + Clone,
+) -> Result<Vec<u8>, WireError> {
+    if !address.starts_with('/') || arguments.len() > MAX_DATAGRAM {
         return Err(WireError("invalid address or argument count"));
     }
-    let mut size =
-        padded_string_size(&message.address)? + (message.arguments.len() + 2).next_multiple_of(4);
-    for value in &message.arguments {
+    let mut size = padded_string_size(address)? + (arguments.len() + 2).next_multiple_of(4);
+    for value in arguments.clone() {
         size += match value {
             Value::String(s) => padded_string_size(s)?,
             Value::Bool(_) => 0,
@@ -112,9 +117,9 @@ pub fn encode(message: &Message) -> Result<Vec<u8>, WireError> {
         return Err(WireError("message too large"));
     }
     let mut out = Vec::with_capacity(size);
-    append_string(&mut out, &message.address);
+    append_string(&mut out, address);
     out.push(b',');
-    for value in &message.arguments {
+    for value in arguments.clone() {
         out.push(match value {
             Value::String(_) => b's',
             Value::Int32(_) => b'i',
@@ -124,7 +129,7 @@ pub fn encode(message: &Message) -> Result<Vec<u8>, WireError> {
         });
     }
     out.resize((out.len() + 1).next_multiple_of(4), 0);
-    for value in &message.arguments {
+    for value in arguments {
         match value {
             Value::Int32(i) => out.extend(i.to_be_bytes()),
             Value::Float32(f) => out.extend(f.get().to_be_bytes()),

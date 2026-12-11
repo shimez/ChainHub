@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod core;
+mod engine;
 mod logging;
 mod startup;
 use std::{
@@ -56,20 +57,21 @@ impl Notifications {
     }
 }
 struct App {
+    halt: tokio::sync::mpsc::Sender<()>,
     status: Arc<core::Status>,
     exit: tokio::sync::watch::Sender<bool>,
     notifications: Arc<Notifications>,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
-fn status_text() -> String {
+fn status_text(view: core::StatusView) -> String {
     APP.with_borrow(|a| {
         a.as_ref()
-            .map(|a| a.status.text())
+            .map(|a| a.status.text(view))
             .unwrap_or_else(|| "Starting".into())
     })
 }
 fn tooltip(data: &mut NOTIFYICONDATAW) {
-    let text = format!("ChainHub - {}", status_text());
+    let text = format!("ChainHub - {}", status_text(core::StatusView::Tooltip));
     for (dst, src) in data.szTip[..127].iter_mut().zip(text.encode_utf16()) {
         *dst = src;
     }
@@ -77,6 +79,7 @@ fn tooltip(data: &mut NOTIFYICONDATAW) {
 const EXIT: usize = 1;
 const CONFIG_FOLDER: usize = 2;
 const LOG_FOLDER: usize = 3;
+const STOP: usize = 4;
 
 fn open_folder(logs: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -142,7 +145,7 @@ unsafe fn show_menu(hwnd: HWND) {
             .encode_utf16()
             .collect();
         let mut point = POINT::default();
-        let status: Vec<u16> = format!("Status: {}\0", status_text())
+        let status: Vec<u16> = format!("Status: {}\0", status_text(core::StatusView::Menu))
             .encode_utf16()
             .collect();
         let ready = AppendMenuW(menu, MF_GRAYED, 0, w!("ChainHub")) != 0
@@ -156,7 +159,7 @@ unsafe fn show_menu(hwnd: HWND) {
                 w!("Open Configuration Folder"),
             ) != 0
             && AppendMenuW(menu, MF_STRING, LOG_FOLDER, w!("Open Log Folder")) != 0
-            && AppendMenuW(menu, MF_GRAYED, 0, w!("Stop All Chains")) != 0
+            && AppendMenuW(menu, MF_STRING, STOP, w!("Stop All Chains")) != 0
             && AppendMenuW(menu, MF_STRING, EXIT, w!("Exit")) != 0
             && GetCursorPos(&mut point) != 0;
         let mut command = 0;
@@ -176,6 +179,12 @@ unsafe fn show_menu(hwnd: HWND) {
         DestroyMenu(menu);
         if command == EXIT as i32 {
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        } else if command == STOP as i32 {
+            APP.with_borrow(|app| {
+                if let Some(a) = app {
+                    let _ = a.halt.try_send(());
+                }
+            });
         } else if command == CONFIG_FOLDER as i32 || command == LOG_FOLDER as i32 {
             open_folder(command == LOG_FOLDER as i32);
         }
@@ -278,7 +287,8 @@ unsafe fn run() -> io::Result<()> {
         let producer = target.clone();
         let status =
             core::Status::new(move || producer.post(|h| PostMessageW(h, STATUS_EVENT, 0, 0) != 0));
-        let (exit, worker) = match core::start(status.clone()) {
+        let (halt, halt_rx) = tokio::sync::mpsc::channel(1);
+        let (exit, worker) = match core::start(status.clone(), halt_rx) {
             Ok(pair) => pair,
             Err(err) => {
                 DestroyWindow(hwnd);
@@ -286,6 +296,7 @@ unsafe fn run() -> io::Result<()> {
             }
         };
         APP.set(Some(App {
+            halt,
             status,
             exit,
             notifications: target.clone(),

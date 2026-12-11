@@ -92,7 +92,7 @@ impl Match {
             Self::Exact { address, .. } | Self::AddressOnly { address } => address,
         }
     }
-    fn accepts(&self, args: &[Value]) -> bool {
+    pub fn accepts(&self, args: &[Value]) -> bool {
         match self {
             Self::Exact { arguments, .. } => arguments == args,
             Self::AddressOnly { .. } => true,
@@ -359,19 +359,18 @@ impl ValidatedConfig {
         self.chains.get(&id).map(|&i| &self.raw.chains[i])
     }
     /// One step per candidate (including misses), so callers can yield between batches.
+    pub fn candidate_indices(&self, address: &str) -> &[usize] {
+        self.by_address.get(address).map_or(&[], Vec::as_slice)
+    }
     pub fn candidates<'a>(
         &'a self,
         address: &str,
         args: &'a [Value],
     ) -> impl Iterator<Item = Option<&'a Trigger>> {
-        self.by_address
-            .get(address)
-            .into_iter()
-            .flatten()
-            .map(|&i| {
-                let t = &self.raw.triggers[i];
-                t.condition.accepts(args).then_some(t)
-            })
+        self.candidate_indices(address).iter().map(|&i| {
+            let t = &self.raw.triggers[i];
+            t.condition.accepts(args).then_some(t)
+        })
     }
     pub fn match_message<'a>(&self, address: &str, args: &'a [Value]) -> Matches<'a> {
         let mut result = Matches {

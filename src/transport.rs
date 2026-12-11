@@ -43,6 +43,17 @@ pub struct Receiver {
     socket: Option<UdpSocket>,
 }
 impl Receiver {
+    fn socket(&self) -> io::Result<&UdpSocket> {
+        self.socket
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no receiver"))
+    }
+    pub async fn readable(&self) -> io::Result<()> {
+        self.socket()?.readable().await
+    }
+    pub fn try_recv(&self, data: &mut [u8]) -> io::Result<(usize, std::net::SocketAddr)> {
+        self.socket()?.try_recv_from(data)
+    }
     pub fn new(settings: Receive) -> io::Result<Self> {
         let socket = bind(&settings)?;
         Ok(Self {
@@ -51,11 +62,7 @@ impl Receiver {
         })
     }
     pub async fn recv(&self, data: &mut [u8]) -> io::Result<(usize, std::net::SocketAddr)> {
-        self.socket
-            .as_ref()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "no receiver"))?
-            .recv_from(data)
-            .await
+        self.socket()?.recv_from(data).await
     }
     /// Only one socket is read at a time. A failed restore leaves the receiver disconnected.
     pub fn rebind(&mut self, next: Receive) -> io::Result<()> {
@@ -85,6 +92,19 @@ impl Receiver {
 }
 pub struct Sender(UdpSocket);
 impl Sender {
+    pub async fn writable(&self) -> io::Result<()> {
+        self.0.writable().await
+    }
+    pub fn try_packet(&self, bytes: &[u8], target: &Endpoint) -> io::Result<()> {
+        let sent = self.0.try_send_to(
+            bytes,
+            SocketAddrV4::new(target.ip, target.port.get()).into(),
+        )?;
+        if sent != bytes.len() {
+            return Err(io::Error::new(io::ErrorKind::WriteZero, "partial UDP send"));
+        }
+        Ok(())
+    }
     pub async fn new() -> io::Result<Self> {
         Ok(Self(UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?))
     }
@@ -96,13 +116,12 @@ impl Sender {
     ) -> io::Result<()> {
         let target = override_to.unwrap_or(default);
         let bytes = encode(msg).map_err(io::Error::other)?;
-        let sent = self
-            .0
-            .send_to(&bytes, (target.ip, target.port.get()))
-            .await?;
-        if sent != bytes.len() {
-            return Err(io::Error::new(io::ErrorKind::WriteZero, "partial UDP send"));
+        loop {
+            self.writable().await?;
+            match self.try_packet(&bytes, target) {
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                result => return result,
+            }
         }
-        Ok(())
     }
 }
