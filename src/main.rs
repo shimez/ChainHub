@@ -3,7 +3,6 @@
 mod core;
 mod engine;
 mod logging;
-mod startup;
 use std::{
     cell::RefCell,
     io,
@@ -58,6 +57,7 @@ impl Notifications {
 }
 struct App {
     halt: tokio::sync::mpsc::Sender<()>,
+    reload: tokio::sync::mpsc::Sender<chainhub::startup::Request>,
     status: Arc<core::Status>,
     exit: tokio::sync::watch::Sender<bool>,
     notifications: Arc<Notifications>,
@@ -80,6 +80,7 @@ const EXIT: usize = 1;
 const CONFIG_FOLDER: usize = 2;
 const LOG_FOLDER: usize = 3;
 const STOP: usize = 4;
+const RELOAD: usize = 5;
 
 fn open_folder(logs: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -148,10 +149,16 @@ unsafe fn show_menu(hwnd: HWND) {
         let status: Vec<u16> = format!("Status: {}\0", status_text(core::StatusView::Menu))
             .encode_utf16()
             .collect();
+        let busy = APP.with_borrow(|a| a.as_ref().is_some_and(|a| a.status.config_busy()));
+        let (reload_flags, reload_label) = if busy {
+            (MF_GRAYED, w!("Reload Configuration (busy)"))
+        } else {
+            (MF_STRING, w!("Reload Configuration"))
+        };
         let ready = AppendMenuW(menu, MF_GRAYED, 0, w!("ChainHub")) != 0
             && AppendMenuW(menu, MF_GRAYED, 0, version.as_ptr()) != 0
             && AppendMenuW(menu, MF_GRAYED, 0, status.as_ptr()) != 0
-            && AppendMenuW(menu, MF_GRAYED, 0, w!("Reload Configuration")) != 0
+            && AppendMenuW(menu, reload_flags, RELOAD, reload_label) != 0
             && AppendMenuW(
                 menu,
                 MF_STRING,
@@ -183,6 +190,14 @@ unsafe fn show_menu(hwnd: HWND) {
             APP.with_borrow(|app| {
                 if let Some(a) = app {
                     let _ = a.halt.try_send(());
+                }
+            });
+        } else if command == RELOAD as i32 {
+            APP.with_borrow(|app| {
+                if let Some(a) = app
+                    && !a.status.config_busy()
+                {
+                    let _ = a.reload.try_send(chainhub::startup::Request::Reload);
                 }
             });
         } else if command == CONFIG_FOLDER as i32 || command == LOG_FOLDER as i32 {
@@ -288,7 +303,8 @@ unsafe fn run() -> io::Result<()> {
         let status =
             core::Status::new(move || producer.post(|h| PostMessageW(h, STATUS_EVENT, 0, 0) != 0));
         let (halt, halt_rx) = tokio::sync::mpsc::channel(1);
-        let (exit, worker) = match core::start(status.clone(), halt_rx) {
+        let (reload, reload_rx) = tokio::sync::mpsc::channel(1);
+        let (exit, worker) = match core::start(status.clone(), halt_rx, reload_rx) {
             Ok(pair) => pair,
             Err(err) => {
                 DestroyWindow(hwnd);
@@ -296,6 +312,7 @@ unsafe fn run() -> io::Result<()> {
             }
         };
         APP.set(Some(App {
+            reload,
             halt,
             status,
             exit,

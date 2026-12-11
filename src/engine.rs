@@ -46,11 +46,18 @@ pub struct Engine<'a> {
 }
 
 impl<'a> Engine<'a> {
+    #[cfg(test)]
     pub fn new(config: &'a ValidatedConfig) -> Self {
+        Self::resume(config, Uuid::new_v4(), 0)
+    }
+    pub fn sequence(&self) -> (Uuid, u64) {
+        (self.session, self.next)
+    }
+    pub fn resume(config: &'a ValidatedConfig, session: Uuid, next: u64) -> Self {
         Self {
             config,
-            session: Uuid::new_v4(),
-            next: 0,
+            session,
+            next,
             runs: HashMap::new(),
             ready: VecDeque::new(),
             deadlines: BTreeMap::new(),

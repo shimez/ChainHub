@@ -41,7 +41,12 @@ fn config(chains: Vec<(Retrigger, Vec<Action>)>) -> ValidatedConfig {
 }
 fn with_log(test: impl FnOnce(&mut Log)) -> String {
     let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
-    let mut log = Log::open(dir.clone(), |e| panic!("{e}")).unwrap();
+    let mut log = Log::open(dir.clone(), |error| {
+        if let Some(e) = error {
+            panic!("{e}");
+        }
+    })
+    .unwrap();
     test(&mut log);
     assert!(log.finish(Duration::from_secs(2)));
     let file = dir.join("chainhub.log");
@@ -115,7 +120,7 @@ fn mixed_registrations_are_removed_at_stop_or_termination() {
         (Retrigger::Ignore, vec![output(), output()]),
         (Retrigger::Ignore, vec![output()]),
     ]);
-    for reason in ["tray", "exit", "receiver failure"] {
+    for reason in ["tray", "exit", "receiver failure", "reload"] {
         let text = with_log(|log| {
             let mut engine = Engine::new(&cfg);
             let now = Instant::now();
@@ -131,6 +136,24 @@ fn mixed_registrations_are_removed_at_stop_or_termination() {
                 engine.terminate(reason, log)
             }
             assert_eq!(engine.counts(), [0; 4]);
+            if reason == "reload" {
+                let (session, next) = engine.sequence();
+                let mut new = Engine::resume(&cfg, session, next);
+                new.writable(no_send, log);
+                new.expire(now + Duration::from_secs(10), log);
+                new.request(cfg.config().chains[2].id(), input(234), log);
+                new.step(now, || false, blocked, log);
+                let current = new.sequence();
+                assert_eq!(current, (session, next + 1));
+                new.writable(
+                    |b, _| {
+                        assert_eq!(osc::decode(b).unwrap().arguments, [Value::Int32(234)]);
+                        Ok(())
+                    },
+                    log,
+                );
+                assert_eq!(new.counts(), [0; 4]);
+            }
             engine.expire(now + Duration::from_secs(2), log);
             engine.writable(no_send, log);
             engine.step(now, || false, no_send, log);

@@ -43,6 +43,9 @@ pub struct Receiver {
     socket: Option<UdpSocket>,
 }
 impl Receiver {
+    pub fn connected(&self) -> bool {
+        self.socket.is_some()
+    }
     fn socket(&self) -> io::Result<&UdpSocket> {
         self.socket
             .as_ref()
@@ -66,6 +69,13 @@ impl Receiver {
     }
     /// Only one socket is read at a time. A failed restore leaves the receiver disconnected.
     pub fn rebind(&mut self, next: Receive) -> io::Result<()> {
+        self.rebind_using(next, bind)
+    }
+    fn rebind_using(
+        &mut self,
+        next: Receive,
+        mut acquire: impl FnMut(&Receive) -> io::Result<UdpSocket>,
+    ) -> io::Result<()> {
         if next == self.settings && self.socket.is_some() {
             return Ok(());
         }
@@ -73,7 +83,7 @@ impl Receiver {
         if overlapping {
             self.socket.take();
         }
-        match bind(&next) {
+        match acquire(&next) {
             Ok(socket) => {
                 self.settings = next;
                 self.socket = Some(socket);
@@ -81,7 +91,7 @@ impl Receiver {
             }
             Err(err) => {
                 if overlapping {
-                    self.socket = Some(bind(&self.settings).map_err(|restore| {
+                    self.socket = Some(acquire(&self.settings).map_err(|restore| {
                         io::Error::other(format!("bind: {err}; restore: {restore}"))
                     })?);
                 }
@@ -90,6 +100,7 @@ impl Receiver {
         }
     }
 }
+
 pub struct Sender(UdpSocket);
 impl Sender {
     pub async fn writable(&self) -> io::Result<()> {
@@ -122,6 +133,53 @@ impl Sender {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
                 result => return result,
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn overlapping_rebind_failure_and_restoration() {
+        for restore in [true, false] {
+            let probe = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            let old = Receive {
+                interface: Interface::LocalOnly,
+                port: probe.local_addr().unwrap().port().try_into().unwrap(),
+            };
+            drop(probe);
+            let mut receiver = Receiver::new(old.clone()).unwrap();
+            let next = Receive {
+                interface: Interface::AllInterfaces,
+                ..old.clone()
+            };
+            let mut attempts = Vec::new();
+            let e = receiver
+                .rebind_using(next.clone(), |settings| {
+                    attempts.push(settings.clone());
+                    if restore && *settings == old {
+                        bind(settings)
+                    } else {
+                        Err(io::Error::other("injected bind failure"))
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(attempts, [next, old.clone()]);
+            assert_eq!(e.to_string().contains("restore:"), !restore);
+            assert_eq!(receiver.connected(), restore);
+            receiver.rebind(old.clone()).unwrap();
+            let client = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+            client
+                .send_to(b"recovered", (Ipv4Addr::LOCALHOST, old.port.get()))
+                .unwrap();
+            let mut buf = [0; 16];
+            let (n, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(2), receiver.recv(&mut buf))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(&buf[..n], b"recovered");
         }
     }
 }
