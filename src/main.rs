@@ -4,6 +4,7 @@ mod core;
 mod engine;
 mod logging;
 mod menu;
+mod webui;
 use std::{
     cell::RefCell,
     io,
@@ -26,6 +27,7 @@ use windows_sys::{
 
 const TRAY_EVENT: u32 = WM_APP + 1;
 const STATUS_EVENT: u32 = WM_APP + 2;
+const WEB_ERROR: u32 = WM_APP + 3;
 struct Notifications {
     window: Mutex<Option<usize>>,
     fallback: OwnedHandle,
@@ -62,6 +64,8 @@ struct App {
     status: Arc<core::Status>,
     exit: tokio::sync::watch::Sender<bool>,
     notifications: Arc<Notifications>,
+    web: Option<webui::Server>,
+    web_error: Option<&'static str>,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
 fn tooltip(data: &mut NOTIFYICONDATAW) {
@@ -80,6 +84,7 @@ const CONFIG_FOLDER: usize = 2;
 const LOG_FOLDER: usize = 3;
 const STOP: usize = 4;
 const RELOAD: usize = 5;
+const OPEN_WEB: usize = 6;
 
 fn open_folder(logs: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -137,12 +142,31 @@ unsafe fn add_icon(hwnd: HWND) -> bool {
 
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
-        let Some(status) = APP.with_borrow(|a| a.as_ref().map(|a| a.status.menu())) else {
+        let Some(status) = APP.with_borrow(|a| {
+            let app = a.as_ref()?;
+            let mut status = app.status.menu();
+            if let Some(error) = app.web_error {
+                status.summary.push_str(" | WebUI error");
+                status.details.push(error.into());
+            }
+            Some(status)
+        }) else {
             return;
         };
         let command = menu::track(hwnd, &status);
         if command == EXIT as i32 {
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        } else if command == OPEN_WEB as i32 {
+            APP.with_borrow_mut(|app| {
+                if let Some(app) = app
+                    && !*app.exit.borrow()
+                {
+                    app.web_error = None;
+                    if webui::Server::open(&mut app.web, app.notifications.clone()).is_err() {
+                        PostMessageW(hwnd, WEB_ERROR, 0, 0);
+                    }
+                }
+            });
         } else if command == STOP as i32 {
             APP.with_borrow(|app| {
                 if let Some(a) = app {
@@ -166,11 +190,37 @@ unsafe fn show_menu(hwnd: HWND) {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            WEB_ERROR => {
+                let error = if wp == 0 {
+                    "WebUI server failed. Retry Open WebUI."
+                } else {
+                    "Could not open the default browser. Retry Open WebUI."
+                };
+                APP.with_borrow_mut(|app| {
+                    if let Some(app) = app {
+                        app.web_error = Some(error);
+                    }
+                });
+                let mut data = icon_data(hwnd);
+                data.uFlags = NIF_INFO;
+                data.dwInfoFlags = NIIF_ERROR;
+                for (dst, src) in data.szInfoTitle.iter_mut().zip("ChainHub".encode_utf16()) {
+                    *dst = src;
+                }
+                for (dst, src) in data.szInfo.iter_mut().zip(error.encode_utf16()) {
+                    *dst = src;
+                }
+                Shell_NotifyIconW(NIM_MODIFY, &data);
+                0
+            }
             WM_CLOSE => {
                 EndMenu();
-                APP.with_borrow(|app| {
+                APP.with_borrow_mut(|app| {
                     if let Some(app) = app {
                         app.exit.send_replace(true);
+                        if let Some(server) = app.web.take() {
+                            server.shutdown();
+                        }
                     }
                 });
                 0
@@ -274,6 +324,8 @@ unsafe fn run() -> io::Result<()> {
             status,
             exit,
             notifications: target.clone(),
+            web: None,
+            web_error: None,
         }));
         let handles = [worker.as_raw_handle(), target.fallback.as_raw_handle()];
         let mut msg = MSG::default();
@@ -302,7 +354,9 @@ unsafe fn run() -> io::Result<()> {
             }
         };
         target.detach();
-        APP.take();
+        if let Some(server) = APP.take().and_then(|app| app.web) {
+            server.shutdown();
+        }
         if IsWindow(hwnd) != 0 {
             DestroyWindow(hwnd);
         }

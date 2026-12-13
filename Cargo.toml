@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
+axum = { version = "0.8", default-features = false }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 socket2 = "0.6"

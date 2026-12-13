@@ -1,0 +1,290 @@
+use super::{Notifications, WEB_ERROR};
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode, header},
+    middleware::{self, Next},
+    response::{Html, Response},
+    routing::{get, post},
+};
+use hyper::server::conn::http1;
+use hyper_util::{rt::TokioIo, service::TowerToHyperService};
+use std::{
+    io,
+    net::Ipv4Addr,
+    ptr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+use tokio::{net::TcpListener, sync::mpsc, task::JoinSet, time::timeout};
+use windows_sys::{
+    Win32::UI::{
+        Shell::ShellExecuteW,
+        WindowsAndMessaging::{PostMessageW, SW_SHOWNORMAL},
+    },
+    w,
+};
+
+pub(super) struct Server {
+    open: mpsc::Sender<()>,
+    worker: thread::JoinHandle<()>,
+}
+
+impl Server {
+    pub fn open(slot: &mut Option<Self>, gui: Arc<Notifications>) -> io::Result<()> {
+        if let Some(server) = slot {
+            match server.open.try_send(()) {
+                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => return Ok(()),
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
+            }
+        }
+        let (open, requests) = mpsc::channel(1);
+        let worker = thread::Builder::new()
+            .name("ChainHub WebUI".into())
+            .spawn(move || {
+                let result = tokio::runtime::Builder::new_current_thread()
+                    .enable_io()
+                    .enable_time()
+                    .build()
+                    .and_then(|rt| rt.block_on(serve(requests, &gui)));
+                if result.is_err() {
+                    notify_error(&gui, false);
+                }
+            })?;
+        *slot = Some(Self { open, worker });
+        Ok(())
+    }
+
+    pub fn shutdown(self) {
+        drop(self.open);
+        // Browser launch is independent: no waiting on the shell or HTTP clients.
+        let _ = self.worker.join();
+    }
+}
+
+fn notify_error(gui: &Notifications, browser: bool) {
+    gui.post(|hwnd| unsafe { PostMessageW(hwnd, WEB_ERROR, browser as usize, 0) != 0 });
+}
+
+fn launch(url: &str, gui: &Arc<Notifications>) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let wide: Vec<_> = url.encode_utf16().chain([0]).collect();
+    let target = gui.clone();
+    let result = thread::Builder::new()
+        .name("ChainHub Browser".into())
+        .spawn(move || {
+            let result = unsafe {
+                ShellExecuteW(
+                    ptr::null_mut(),
+                    w!("open"),
+                    wide.as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if result as isize <= 32 {
+                notify_error(&target, true);
+            }
+            BUSY.store(false, Ordering::Release);
+        });
+    if result.is_err() {
+        BUSY.store(false, Ordering::Release);
+        notify_error(gui, true);
+    }
+}
+
+struct Session {
+    host: String,
+    origin: String,
+    bearer: String,
+}
+
+async fn serve(mut requests: mpsc::Receiver<()>, gui: &Arc<Notifications>) -> io::Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let host = listener.local_addr()?.to_string();
+    let origin = format!("http://{host}");
+    let token = uuid::Uuid::new_v4();
+    let url = format!("{origin}/#{token}");
+    let app = router(Arc::new(Session {
+        host,
+        origin,
+        bearer: format!("Bearer {token}"),
+    }));
+    let mut clients = JoinSet::new();
+    if !requests.is_closed() {
+        launch(&url, gui);
+    }
+    loop {
+        tokio::select! {
+            biased;
+            request = requests.recv() => {
+                if request.is_none() || requests.is_closed() {
+                    // Dropping the JoinSet cancels even half-open connections.
+                    return Ok(());
+                }
+                launch(&url, gui);
+            }
+            _ = clients.join_next(), if !clients.is_empty() => {}
+            accepted = listener.accept(), if clients.len() < 16 => {
+                let (stream, _) = accepted?;
+                let service = TowerToHyperService::new(app.clone());
+                clients.spawn(async move {
+                    let connection = http1::Builder::new()
+                        .keep_alive(false)
+                        .max_headers(64)
+                        .max_buf_size(32 * 1024)
+                        .serve_connection(TokioIo::new(stream), service);
+                    let _ = timeout(Duration::from_secs(10), connection).await;
+                });
+            }
+        }
+    }
+}
+
+fn router(session: Arc<Session>) -> Router {
+    let public = Router::new()
+        .route("/", get(async || Html(include_str!("webui/entry.html"))))
+        .route(
+            "/entry.js",
+            get(async || script(include_str!("webui/entry.js"))),
+        )
+        .route(
+            "/app.js",
+            get(async || script(include_str!("../mockup/b1/app.js"))),
+        )
+        .route(
+            "/style.css",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+                    include_str!("../mockup/b1/style.css"),
+                )
+            }),
+        );
+    let private = Router::new()
+        .route(
+            "/session",
+            post(async || Html(include_str!("../mockup/b1/index.html"))),
+        )
+        .route_layer(middleware::from_fn_with_state(
+            session.clone(),
+            authenticate,
+        ));
+    public
+        .merge(private)
+        .layer(middleware::from_fn_with_state(session, local_only))
+}
+
+fn script(source: &'static str) -> impl axum::response::IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        source,
+    )
+}
+
+fn matches_one(headers: &HeaderMap, name: header::HeaderName, expected: &str) -> bool {
+    let mut values = headers.get_all(name).iter();
+    values.next().is_some_and(|v| v == expected) && values.next().is_none()
+}
+
+async fn local_only(
+    State(session): State<Arc<Session>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let headers = request.headers();
+    // B2 never reads a request body. Only origin-form requests are supported.
+    if request.uri().authority().is_some()
+        || !matches_one(headers, header::HOST, &session.host)
+        || (headers.contains_key(header::ORIGIN)
+            && !matches_one(headers, header::ORIGIN, &session.origin))
+    {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if headers.contains_key(header::TRANSFER_ENCODING)
+        || (headers.contains_key(header::CONTENT_LENGTH)
+            && !matches_one(headers, header::CONTENT_LENGTH, "0"))
+    {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let mut response = next.run(request).await;
+    let out = response.headers_mut();
+    out.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    out.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    out.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    out.insert(
+        header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static(
+            "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; \
+             base-uri 'none'; object-src 'none'; form-action 'none'",
+        ),
+    );
+    Ok(response)
+}
+
+async fn authenticate(
+    State(session): State<Arc<Session>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    if !matches_one(request.headers(), header::ORIGIN, &session.origin) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if !matches_one(request.headers(), header::AUTHORIZATION, &session.bearer) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(next.run(request).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use hyper::service::Service;
+
+    #[tokio::test]
+    async fn session_requires_local_host_origin_and_current_token() {
+        let host = "127.0.0.1:54321";
+        let origin = "http://127.0.0.1:54321";
+        let token = "Bearer current";
+        let service = TowerToHyperService::new(router(Arc::new(Session {
+            host: host.into(),
+            origin: origin.into(),
+            bearer: token.into(),
+        })));
+        for (authority, source, auth, expected) in [
+            (host, Some(origin), Some(token), 200),
+            ("localhost:54321", Some(origin), Some(token), 403),
+            (host, None, Some(token), 403),
+            (host, Some("http://127.0.0.1:54322"), Some(token), 403),
+            (host, Some(origin), None, 401),
+            (host, Some(origin), Some("Bearer previous"), 401),
+        ] {
+            let mut req = Request::post("/session").header(header::HOST, authority);
+            if let Some(value) = source {
+                req = req.header(header::ORIGIN, value);
+            }
+            if let Some(value) = auth {
+                req = req.header(header::AUTHORIZATION, value);
+            }
+            let response = service
+                .call(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected);
+            assert!(
+                !response
+                    .headers()
+                    .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            );
+        }
+    }
+}

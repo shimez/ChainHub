@@ -1,4 +1,4 @@
-use super::{CONFIG_FOLDER, EXIT, LOG_FOLDER, RELOAD, STOP, core::MenuStatus};
+use super::{CONFIG_FOLDER, EXIT, LOG_FOLDER, OPEN_WEB, RELOAD, STOP, core::MenuStatus};
 use std::ptr;
 use windows_sys::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
 
@@ -66,6 +66,7 @@ fn build(status: &MenuStatus) -> Option<Popup> {
         details.diagnostic(line)?;
     }
     menu.attach(details)?;
+    menu.append(MF_STRING, OPEN_WEB, "Open WebUI")?;
     if status.busy {
         menu.append(MF_GRAYED, RELOAD, "Reload Configuration (busy)")?;
     } else {
@@ -128,11 +129,11 @@ mod tests {
             details: vec!["Error: invalid".into()],
             busy: false,
         };
-        // Two creates, three headings, one detail, attachment and five commands.
-        for step in 0..=12 {
+        // Two creates, three headings, one detail, attachment and six commands.
+        for step in 0..=13 {
             FAIL_AT.set(Some(step));
             let result = build(&status);
-            assert_eq!(result.is_some(), step == 12);
+            assert_eq!(result.is_some(), step == 13);
             drop(result);
             for handle in HANDLES.take() {
                 assert_eq!(unsafe { IsMenu(handle) }, 0, "step {step}");
@@ -150,7 +151,7 @@ mod tests {
         };
         let menu = build(&status).unwrap();
         unsafe {
-            assert_eq!(GetMenuItemCount(menu.0), 9);
+            assert_eq!(GetMenuItemCount(menu.0), 10);
             let sub = GetSubMenu(menu.0, 3);
             assert_eq!(GetMenuItemCount(sub), 2);
             let mut label = [0; 128];
@@ -159,7 +160,7 @@ mod tests {
                 String::from_utf16_lossy(&label[..len as usize]),
                 "    &&診断"
             );
-            for (i, id) in [RELOAD, CONFIG_FOLDER, LOG_FOLDER, STOP, EXIT]
+            for (i, id) in [OPEN_WEB, RELOAD, CONFIG_FOLDER, LOG_FOLDER, STOP, EXIT]
                 .iter()
                 .enumerate()
             {
@@ -167,7 +168,7 @@ mod tests {
                 assert_eq!(GetMenuItemID(menu.0, pos as i32), *id as u32);
                 assert_eq!(
                     GetMenuState(menu.0, pos, MF_BYPOSITION) & MF_GRAYED != 0,
-                    i == 0
+                    *id == RELOAD
                 );
             }
         }
