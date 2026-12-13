@@ -11,6 +11,7 @@ export const osc = (address = "/", ...args) => ({
 });
 export const wait = ms => ({ kind:"Wait", duration:fixed("Int32", ms) });
 export const stop = () => ({ kind:"Stop All Chains" });
+export const callChain = (target = "") => ({ kind:"Call Chain", target });
 export const chain = (id, name, actions = [], mode = "Ignore") => ({ id, name, actions, mode });
 export const trigger = (id, name, address, target, enabled = true) => ({
   id, name, address, target, enabled, mode:"Exact Match", args:[fixed()]
@@ -26,6 +27,7 @@ function readSource(v) {
 function readAction(a) {
   switch (a.kind) {
     case "stop_all_chains": return stop();
+    case "call_chain": return callChain(a.chain_id);
     case "wait": return {kind:"Wait", duration:readSource(a.duration_ms)};
     case "osc": {
       const item = osc(a.address);
@@ -74,6 +76,7 @@ function writeSource(arg) {
 function writeAction(a) {
   switch (a.kind) {
     case "Stop All Chains": return {kind:"stop_all_chains"};
+    case "Call Chain": return {kind:"call_chain",chain_id:a.target};
     case "Wait": return {kind:"wait",duration_ms:writeSource(a.duration)};
     case "OSC": return {
       kind:"osc",address:a.address,arguments:a.args.map(writeSource),

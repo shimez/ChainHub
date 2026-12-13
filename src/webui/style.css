@@ -73,6 +73,9 @@ input[type=checkbox] { width:17px; height:17px; margin:0 }
 .tile { display:grid; place-items:center; width:34px; height:34px; border-radius:9px; flex:none; color:#68dfc4; background:#1b4544 }
 .wait { background:#483929; color:#ffc574 }
 .stop { background:#4b303b; color:#ffa8b2 }
+.call { background:#30385a; color:#b4c4ff }
+.call-error { color:#ffb59b; overflow-wrap:anywhere }
+.callers button { max-width:100%; overflow-wrap:anywhere; text-align:left }
 .summary b { min-width:60px }
 .detail { color:#c0cede; font:14px/1.5 Consolas,monospace; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .card-head>.plain { padding:5px }

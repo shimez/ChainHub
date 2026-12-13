@@ -1,4 +1,4 @@
-import {api, decode, encode, fixed, osc, wait, stop, chain, trigger} from "./config.js";
+import {api, decode, encode, fixed, osc, wait, stop, callChain, chain, trigger} from "./config.js";
 
 let saved, draft, base, appliedSettings;
 let busy = false, pending = false, dirty = false;
@@ -19,6 +19,7 @@ const paths = {
   OSC:"M2 12h4l3-9 5 18 3-13 2 4h3",
   Wait:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
   "Stop All Chains":"M5 5h14v14H5z",
+  "Call Chain":"M4 4v6a3 3 0 0 0 3 3h13m-5-5 5 5-5 5",
   trash:"M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
   close:"M6 6l12 12M6 18 18 6", check:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0m-13 0 3 3 5-6",
   save:"M4 3h13l4 4v14H3V3h1m3 0v6h9V3M7 21v-8h10v8",
@@ -31,7 +32,37 @@ const refs = id => draft.triggers.filter(t => t.target === id);
 const display = item => item.name.trim() || "名称未設定";
 function title(item, group) {
   const name = display(item);
-  return group.filter(other => display(other) === name).length > 1 ? `${name} (#${item.id})` : name;
+  if (!group.some(other => other !== item && display(other) === name)) return name;
+  // Keep the distinguishing part visible even in a narrow sidebar.
+  return group === draft.chains ? `#${group.indexOf(item)+1} · ${name}` : `${name} (#${item.id})`;
+}
+function callReferences() {
+  const byTarget = new Map();
+  for (const caller of draft.chains) {
+    caller.actions.forEach((action,index) => {
+      if (action.kind !== "Call Chain" || !action.target) return;
+      if (!byTarget.has(action.target)) byTarget.set(action.target,[]);
+      byTarget.get(action.target).push({caller,index});
+    });
+  }
+  return byTarget;
+}
+function callSite({caller,index}) {
+  return `${title(caller,draft.chains)} · Action ${index+1}`;
+}
+function callEditor(action, references) {
+  // Walk incoming edges once: every ancestor would close a cycle.
+  const excluded = new Set([selected.chains]);
+  for (const id of excluded) {
+    for (const {caller} of references.get(id) || []) excluded.add(caller.id);
+  }
+  const options = draft.chains.filter(c => !excluded.has(c.id)).map(c => [c.id,title(c,draft.chains)]);
+  const hint = options.length ? "受信引数をそのまま引き継ぎ、呼び出し先の完了後に次へ進みます。" :
+    "選択できるChainがありません。新しいChainを追加してください。";
+  if (!action.target) options.unshift(["","Chainを選択"]);
+  return field(action,"target","呼び出し先Chain",options) +
+    `<p class="hint">${hint}</p>` +
+    (action.target ? button(`target:${action.target}`,"呼び出し先を編集","chains","mini") : "");
 }
 function button(action, text, symbol, cls = "", disabled = false) {
   return `<button data-action="${action}" class="${cls}" ${disabled ? "disabled" : ""}>${symbol ? icon(symbol) : ""}${text}</button>`;
@@ -87,6 +118,10 @@ function sidebar() {
 const argText = arg => arg.source === "Input Argument" ? `Arg #${arg.index}` :
   arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
 function summary(a) {
+  if (a.kind === "Call Chain") {
+    const target = draft.chains.find(c => c.id === a.target);
+    return target ? title(target,draft.chains) : "呼び出し先を選択してください";
+  }
   if (a.kind === "Wait") return a.duration.source === "Input Argument" ? argText(a.duration) : `${a.duration.value} ms`;
   if (a.kind === "OSC") return `${a.address}  ${a.args.map(argText).join(", ")}${a.override ? ` → ${a.ip}:${a.port}` : ""}`;
   return "自身以外のChainを停止";
@@ -101,7 +136,8 @@ function argumentsEditor(item, isTrigger = false) {
       ${tool(`removeArg:${i}`,"引数を削除","close")}</div>`).join("")}
     ${button("addArg","引数を追加","plus","mini")}`;
 }
-function details(a) {
+function details(a, references) {
+  if (a.kind === "Call Chain") return callEditor(a,references);
   if (a.kind === "Wait") {
     const v = a.duration;
     return `<div class="fields">${field(v,"source","値の指定",["Fixed Value","Input Argument"])}
@@ -113,31 +149,36 @@ function details(a) {
     (a.override ? `<div class="fields">${field(a,"ip","IPv4")}${field(a,"port","ポート")}</div>` :
       `<p class="hint">既定の送信先：${esc(draft.settings.ip)}:${esc(draft.settings.destination)}</p>`);
 }
-function card(a,i) {
+function card(a,i,references) {
   const open = expanded === i;
+  const tile = ({"Wait":"wait","Stop All Chains":"stop","Call Chain":"call"})[a.kind] || "";
   return `<article class="card ${open ? "open" : ""}" data-index="${i}">
     <div class="card-head">
       <span class="handle" draggable="true" title="ドラッグで並べ替え">${icon("grip")}</span>
       <span class="number">${String(i+1).padStart(2,"0")}</span>
       <button data-action="expand:${i}" class="summary" aria-expanded="${open}">
-        <span class="tile ${a.kind === "Wait" ? "wait" : a.kind === "OSC" ? "" : "stop"}">${icon(a.kind)}</span>
+        <span class="tile ${tile}">${icon(a.kind)}</span>
         <b>${a.kind}</b><span class="detail">${esc(summary(a))}</span>
       </button>
       ${tool(`up:${i}`,"上へ移動","moveUp",i === 0)}
       ${tool(`down:${i}`,"下へ移動","moveDown",i === current().actions.length-1)}
       ${tool(`expand:${i}`,open ? "折りたたむ" : "展開する",open ? "up" : "down")}
     </div>
-    ${open ? `<div class="editor">${details(a)}<div class="row rule">${button(`remove:${i}`,"削除","trash","plain danger")}
+    ${open ? `<div class="editor">${details(a,references)}<div class="row rule">${button(`remove:${i}`,"削除","trash","plain danger")}
       ${button("collapse","編集完了",null,"push")}</div></div>` : ""}
   </article>`;
 }
 function chainEditor(c) {
   const references = refs(c.id);
+  const calls = callReferences();
+  const callers = calls.get(c.id) || [];
   return `<div class="row"><h2>Chainの編集</h2><span class="push"></span>${tool("delete","Chainを削除","trash")}</div>
     <div class="fields identity">${field(c,"name","Chain名")}${field(c,"mode","再トリガー時",["Ignore","Restart"])}</div>
     <h3 class="rule">Actions <span class="count">${c.actions.length}</span></h3>
-    ${c.actions.map(card).join("") || '<p class="empty">No Actions</p>'}
+    ${c.actions.map((a,i) => card(a,i,calls)).join("") || '<p class="empty">No Actions</p>'}
     ${button("add","Actionを追加","plus","add")}
+    ${callers.length ? `<div class="pills callers"><span class="hint">呼び出し元Chain（${callers.length}か所）</span>
+      ${callers.map(site => button(`caller:${site.caller.id}:${site.index}`,esc(callSite(site)),"Call Chain")).join("")}</div>` : ""}
     <div class="pills"><span class="hint">参照元Trigger（${references.length}）</span>
     ${references.map(t => button(`ref:${t.id}`,esc(title(t,draft.triggers)) + (t.enabled ? "" : "（無効）"),"triggers")).join("")}</div>`;
 }
@@ -174,12 +215,13 @@ function render(note) {
   }
   updateBar(note);
 }
-function navigate(page,id) {
+function navigate(page,id,index = -1) {
   tab = page;
   if (id) selected[tab] = id;
-  expanded = -1;
+  expanded = index;
   render();
-  window.scrollTo(0,0);
+  if (expanded >= 0) $(".open").scrollIntoView({block:"center"});
+  else window.scrollTo(0,0);
 }
 function move(from,to) {
   const list = current().actions;
@@ -191,7 +233,7 @@ function move(from,to) {
 }
 function addAction() {
   showDialog("Actionを追加","",null);
-  for (const action of [osc("/",fixed()),wait("500"),stop()]) {
+  for (const action of [osc("/",fixed()),wait("500"),stop(),callChain()]) {
     const option = document.createElement("button");
     option.innerHTML = icon(action.kind) + action.kind;
     option.onclick = () => {
@@ -226,12 +268,13 @@ main.oninput = e => {
 main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
-  const [action,id] = target.dataset.action.split(":");
+  const [action,id,position] = target.dataset.action.split(":");
   const i = Number(id), item = current();
   switch (action) {
     case "select": return navigate(tab,id);
     case "ref": return navigate("triggers",id);
     case "target": return navigate("chains",id);
+    case "caller": return navigate("chains",id,Number(position));
     case "new": {
       if (tab === "triggers" && !draft.chains.length) return showDialog("実行先がありません","先にChainを作成してください。");
       const key = crypto.randomUUID();
@@ -243,8 +286,13 @@ main.onclick = e => {
       return;
     }
     case "delete":
-      if (tab === "chains" && refs(item.id).length)
-        return showDialog("参照中のChainです","次のTriggerの実行先を変更してください。\n" + refs(item.id).map(t => title(t,draft.triggers)).join("\n"));
+      if (tab === "chains") {
+        const sources = [
+          ...refs(item.id).map(t => `Trigger：${title(t,draft.triggers)}${t.enabled ? "" : "（無効）"}`),
+          ...(callReferences().get(item.id) || []).map(site => `Chain：${callSite(site)}`)
+        ];
+        if (sources.length) return showDialog("参照中のChainです","次の参照を解除してから削除してください。\n" + sources.join("\n"));
+      }
       return showDialog("削除の確認",`「${display(item)}」を削除しますか？`,"削除",() => {
         draft[tab] = draft[tab].filter(x => x !== item);
         selected[tab] = draft[tab][0]?.id;
@@ -358,13 +406,23 @@ async function load() {
 function validationError(e) {
   const match = /^(chains|triggers)\[(\d+)\](?:\.actions\[(\d+)\])?/.exec(e.path);
   if (match) {
-    navigate(match[1],draft[match[1]][match[2]].id);
-    if (match[3]) {
-      expanded = Number(match[3]);
-      render();
-    }
+    navigate(match[1],draft[match[1]][match[2]].id,match[3] === undefined ? -1 : Number(match[3]));
   } else if (e.path.startsWith("osc.")) navigate("settings");
   ($(".card.open") || $("main section")).classList.add("invalid");
+  if (expanded >= 0 && current().actions[expanded].kind === "Call Chain") {
+    const select = $(".open select");
+    const reason = !select.value ? "呼び出し先Chainを選択してください。" :
+      e.message.includes("depth exceeds") ? "呼び出し深度が上限の16段を超えています。" : e.message;
+    select.setAttribute("aria-invalid","true");
+    const error = document.createElement("p");
+    error.className = "call-error";
+    error.setAttribute("role","alert");
+    error.textContent = `入力エラー：${reason}`;
+    select.closest("label").after(error);
+    notice();
+    $(".open").scrollIntoView({block:"center"});
+    return;
+  }
   const names = draft.triggers.filter(t => e.related_triggers.includes(t.id)).map(t => title(t,draft.triggers));
   notice(`入力エラー：${e.path} — ${e.message}` + (names.length ? `\n関連Trigger：${names.join("、")}` : ""));
 }
