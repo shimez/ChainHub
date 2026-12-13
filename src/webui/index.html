@@ -3,9 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>ChainHub — B1 Mockup</title>
+  <title>ChainHub — 設定</title>
   <link rel="stylesheet" href="style.css">
-  <script defer src="app.js"></script>
 </head>
 <body>
   <header>
@@ -16,17 +15,19 @@
           <rect x="14" y="11" width="20" height="14" rx="7"/>
         </g>
       </svg>ChainHub</h1>
-      <span class="badge">B1 MOCKUP</span>
-      <button id="status" class="plain push" aria-haspopup="dialog"></button>
+      <button id="status" class="plain push" aria-haspopup="dialog" title="最新の状態を取得して詳細を表示">状態取得中</button>
+      <button id="refresh" class="mini">設定を再取得</button>
     </div>
     <nav class="wrap" aria-label="設定画面"></nav>
   </header>
-  <main class="wrap"></main>
+  <div id="notice" class="wrap" role="alert" hidden></div>
+  <main class="wrap">設定を読み込んでいます…</main>
   <footer>
     <div class="wrap bar">
       <div id="message" role="status"></div>
-      <button id="discard" class="push">変更を破棄</button>
-      <button id="save" class="primary">保存・適用</button>
+      <button id="retry" class="push" hidden>保存済み設定を再適用</button>
+      <button id="discard" class="push" disabled>変更を破棄</button>
+      <button id="save" class="primary" disabled>保存・適用</button>
     </div>
   </footer>
   <dialog aria-labelledby="question">

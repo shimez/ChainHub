@@ -18,8 +18,7 @@ h1 { font-size:24px; letter-spacing:-.7px }
 h1 svg { width:36px; height:36px; color:var(--accent) }
 h2 { font-size:18px }
 h3 { font-size:16px }
-.badge,.count { color:var(--muted); font-size:11px; background:var(--soft); border-radius:5px; padding:3px 7px; font-weight:600 }
-.badge { letter-spacing:1px; border:1px solid var(--line); margin-left:3px }
+.count { color:var(--muted); font-size:11px; background:var(--soft); border-radius:5px; padding:3px 7px; font-weight:600 }
 .count { font-size:12px; font-variant-numeric:tabular-nums }
 .push { margin-left:auto }
 svg { flex:none; width:18px; height:18px; stroke:currentColor; fill:none; stroke-linecap:round; stroke-linejoin:round; stroke-width:1.8 }
@@ -33,7 +32,14 @@ button.primary:hover:not(:disabled) { background:#90efda; color:#10231f }
 .plain,nav button,.list-item,.summary { background:transparent; border:0; padding:6px; color:var(--muted) }
 .danger:hover:not(:disabled) { color:#ffa7a7; background:#432936 }
 #status { color:var(--accent); font-size:13px }
-#status::before,.on::before { content:""; width:8px; height:8px; background:var(--accent); border-radius:50%; box-shadow:0 0 0 4px #66dbc115 }
+#status::before { content:""; width:8px; height:8px; background:currentColor; border-radius:50%; box-shadow:0 0 0 4px #66dbc115 }
+#status.fault { color:#ffb59b }
+#notice { white-space:pre-line; overflow-wrap:anywhere; padding:12px 16px; margin-top:14px; border:1px solid #886043; border-radius:8px; background:#382c24; color:#ffd39f }
+#retry:not([hidden]) + #discard { display:none }
+.bar { flex-wrap:wrap }
+#message { overflow-wrap:anywhere }
+.card.invalid, [aria-invalid=true] { border-color:#ff9d99 }
+section.invalid { border-color:#ff9d99 }
 #status small { font:13px Consolas,monospace; margin-left:6px }
 nav { gap:24px; overflow:auto }
 nav button { border-radius:0; padding:12px 6px 14px; white-space:nowrap; font-size:15px; border-bottom:3px solid transparent }
@@ -128,7 +134,7 @@ dialog::backdrop { background:#050a12aa }
 @media(max-width:520px) {
   html { scroll-padding-bottom:120px }
   h1 { font-size:20px }
-  .badge { font-size:9px; letter-spacing:0 }
+  .top { gap:5px; flex-wrap:wrap; height:auto; padding-block:8px }
   nav svg,.handle { display:none }
   #message { width:100% }
   .identity { grid-template-columns:1fr }

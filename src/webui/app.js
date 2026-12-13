@@ -1,37 +1,9 @@
-"use strict";
+import {api, decode, encode, fixed, osc, wait, stop, chain, trigger} from "./config.js";
 
-// B1: session-only sample data. No connection to ChainHub or config.json.
-const fixed = (type = "Int32", value = "1") => ({ source:"Fixed Value", type, value, index:"1" });
-const osc = (address = "/", ...args) => ({
-  kind:"OSC", address, args, override:false, ip:"127.0.0.1", port:"9000"
-});
-const wait = ms => ({ kind:"Wait", duration:fixed("Int32", ms) });
-const stop = () => ({ kind:"Stop All Chains" });
-const chain = (id, name, actions = [], mode = "Ignore") => ({ id, name, actions, mode });
-const trigger = (id, name, address, target, enabled = true) => ({
-  id, name, address, target, enabled, mode:"Exact Match", args:[fixed()]
-});
-let saved = {
-  chains:[
-    chain("1","配信開始",[osc("/scene/select",fixed("String","Opening")),wait("500"),
-      osc("/audio/bgm",fixed("Float32","0.8")),osc("/stream/start",fixed("Bool","True"))]),
-    chain("2","シーン切替",[osc("/scene/select",{...fixed(),source:"Input Argument"})],"Restart"),
-    chain("3","マイクミュート",[osc("/audio/mic/mute",fixed("Bool","True"))]),
-    chain("4","休憩モード",[stop(),osc("/scene/select",fixed("String","Break")),wait("1000")]),
-    chain("5","配信終了",[stop(),osc("/stream/start",fixed("Bool","False"))])
-  ],
-  triggers:[
-    trigger("6","スタートボタン","/pad/start","1"),
-    trigger("7","配信ショートカット","/key/live","1",false),
-    {...trigger("8","シーン選択","/pad/scene","2"),mode:"Address Only",args:[]},
-    trigger("9","ミュート","/pad/mute","3"),
-    trigger("10","休憩","/pad/break","4")
-  ],
-  settings:{ receive:"Local Only", port:"19000", ip:"127.0.0.1", destination:"9000", log:"Normal" }
-};
-let draft = structuredClone(saved);
-let nextId = 11, generation = 1, tab = "chains", expanded = -1;
-const selected = {chains:"1",triggers:"6"};
+let saved, draft, base, appliedSettings;
+let busy = false, pending = false, dirty = false;
+let tab = "chains", expanded = -1;
+const selected = {chains:null,triggers:null};
 const $ = selector => document.querySelector(selector);
 const main = $("main");
 const dialog = $("dialog");
@@ -81,13 +53,15 @@ function field(obj, key, label, options, compact = false) {
   return `<label>${compact ? "" : label}${control}</label>`;
 }
 function updateBar(note) {
-  const dirty = JSON.stringify(saved) !== JSON.stringify(draft);
-  $("#message").className = dirty ? "dirty" : "";
-  $("#message").innerHTML = icon(dirty ? "edit" : "check") +
-    (dirty ? "未保存の変更あり" : note || "変更なし（モック）");
-  $("#discard").disabled = $("#save").disabled = !dirty;
-  const settings = saved.settings;
-  $("#status").innerHTML = `Receiving <small>${settings.receive === "Local Only" ? "127.0.0.1" : "0.0.0.0"}:${esc(settings.port)}</small>${icon("down")}`;
+  dirty = JSON.stringify(saved) !== JSON.stringify(draft);
+  $("#message").className = dirty || pending ? "dirty" : "";
+  const message = dirty ? "未保存の変更あり" : pending ? "保存済み・未適用" : "変更なし";
+  $("#message").innerHTML = icon(dirty || pending ? "edit" : "check") +
+    esc(note || (draft ? message : "設定未取得"));
+  $("#retry").hidden = !pending || dirty;
+  $("#discard").disabled = $("#save").disabled = busy || !dirty;
+  $("#retry").disabled = $("#refresh").disabled = $("#status").disabled = busy;
+  main.inert = $("nav").inert = busy;
 }
 function showDialog(heading, text, confirmLabel, onConfirm) {
   $("#question").textContent = heading;
@@ -258,7 +232,7 @@ main.onclick = e => {
     case "target": return navigate("chains",id);
     case "new": {
       if (tab === "triggers" && !draft.chains.length) return showDialog("実行先がありません","先にChainを作成してください。");
-      const key = String(nextId++);
+      const key = crypto.randomUUID();
       draft[tab].push(tab === "chains" ? chain(key,"新しいChain") : trigger(key,"新しいTrigger","/",selected.chains));
       navigate(tab,key);
       const name = $('main input[type=text],main input:not([type])');
@@ -313,19 +287,154 @@ main.ondrop = e => {
   main.ondragend();
   if (dest) move(from,Number(dest.dataset.index));
 };
-$("#status").onclick = () => showDialog("状態詳細（ダミー）",
-  `Receiving · 適用世代 ${generation}\n実行中のChain：0\n設定エラー：なし\nログ：${saved.settings.log}・正常\n\n実際のOSC通信やファイル保存は行いません。ページを再読み込みすると初期状態に戻ります。`);
-$("#discard").onclick = () => showDialog("変更を破棄","全タブの変更を破棄し、最後に保存した状態に戻しますか？","破棄する",() => {
+function resetDraft() {
   draft = structuredClone(saved);
   for (const key of Object.keys(selected)) {
     if (!draft[key].some(x => x.id === selected[key])) selected[key] = draft[key][0]?.id;
   }
   navigate(tab);
+}
+
+function notice(message = "") {
+  $("#notice").textContent = message;
+  $("#notice").hidden = !message;
+  if (message) window.scrollTo(0,0);
+}
+
+async function status(details = false) {
+  const button = $("#status");
+  try {
+    const s = await api("status");
+    const settings = s.generation === base?.generation && appliedSettings;
+    const address = settings && s.receiving ?
+      `${settings.receive === "Local Only" ? "127.0.0.1" : "0.0.0.0"}:${settings.port}` : "";
+    button.classList.toggle("fault", !s.receiving || !!s.log_error);
+    button.innerHTML = `${s.receiving ? "Receiving" : "受信停止"} <small>${esc(address)}</small>${icon("down")}`;
+    if (details) showDialog("動作状態", [
+      s.phase, address, s.busy ? "設定処理中" : "", `実行中のChain：${s.active}`,
+      `OSC受信：${s.received}（不正：${s.invalid}）`,
+      `ログ：${s.log_error || "正常"}・欠落 ${s.log_drops} 件${s.log_dropping ? "（欠落中）" : ""}`,
+      `設定処理：${s.disk_result}`,
+      base && s.generation !== base.generation ? "適用世代が変わりました。設定を再取得してください。" : ""
+    ].filter(Boolean).join("\n"));
+    return s;
+  } catch (e) {
+    button.textContent = "状態取得失敗";
+    button.classList.add("fault");
+    if (details) showDialog("状態取得失敗",e.message);
+  }
+}
+
+async function load() {
+  busy = true;
+  updateBar("設定を取得中…");
+  try {
+    const view = await api("config");
+    if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
+    saved = decode(view.config);
+    base = {generation:view.generation, revision:view.revision};
+    appliedSettings = view.applied && decode(view.applied).settings;
+    const s = await status();
+    pending = JSON.stringify(view.config) !== JSON.stringify(view.applied) || s?.receiving === false;
+    resetDraft();
+    notice(pending ? "保存済み設定が適用中の設定と異なるか、受信が停止しています。内容を確認して再適用してください。" : "");
+  } catch (e) {
+    if (!draft) main.textContent = "「設定を再取得」で再試行できます。";
+    notice(`設定取得失敗：${e.message}`);
+    await status();
+  } finally {
+    busy = false;
+    updateBar();
+  }
+}
+
+function validationError(e) {
+  const match = /^(chains|triggers)\[(\d+)\](?:\.actions\[(\d+)\])?/.exec(e.path);
+  if (match) {
+    navigate(match[1],draft[match[1]][match[2]].id);
+    if (match[3]) {
+      expanded = Number(match[3]);
+      render();
+    }
+  } else if (e.path.startsWith("osc.")) navigate("settings");
+  ($(".card.open") || $("main section")).classList.add("invalid");
+  const names = draft.triggers.filter(t => e.related_triggers.includes(t.id)).map(t => title(t,draft.triggers));
+  notice(`入力エラー：${e.path} — ${e.message}` + (names.length ? `\n関連Trigger：${names.join("、")}` : ""));
+}
+
+async function submit(retry) {
+  busy = true;
+  updateBar(retry ? "再適用中…" : "保存・適用中…");
+  let note;
+  try {
+    // B3 publishes the exact raw JSON token. Bind subsequent edits to these
+    // bytes, never to a later read that could include another editor's work.
+    let revision = base.revision;
+    let body = JSON.stringify(base);
+    if (!retry) {
+      const text = JSON.stringify(encode(draft),null,2);
+      const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text));
+      revision = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
+      body = `{"base":${body},"config":${text}}`;
+    }
+    let result;
+    try {
+      result = await api(retry ? "config/reapply" : "config/apply",body);
+    } catch (e) {
+      if (e.error !== "apply") throw e;
+      result = e;
+    }
+    if (result.saved) {
+      saved = structuredClone(draft);
+      base.revision = revision;
+    }
+    pending = result.applied_generation === null;
+    if (pending) {
+      notice(`${retry ? "再適用失敗" : "保存成功・適用失敗"}：${result.message}\n保存済み設定は動作に反映されていません。原因を解消して再適用するか、設定を修正してください。`);
+    } else {
+      base.generation = result.applied_generation;
+      appliedSettings = saved.settings;
+      notice();
+      note = retry ? "保存済み設定を再適用しました" : "全タブの設定を保存・適用しました";
+    }
+    render();
+  } catch (e) {
+    switch (e.error) {
+      case "validation": validationError(e); break;
+      case "conflict": notice("設定が競合しました。上書きしていません。編集内容を控えてから「設定を再取得」してください。"); break;
+      case "busy": notice("別の設定処理が進行中です。完了後に再試行してください。"); break;
+      case "save": notice(`保存失敗・適用なし：${e.message}`); break;
+      case "read": notice(`再適用の読み込み失敗：${e.message}`); break;
+      default: notice(`処理結果を確認できません。編集内容を控え、設定を再取得してください。\n${e.message}`);
+    }
+  } finally {
+    await status();
+    busy = false;
+    updateBar(note);
+  }
+}
+
+$("#status").onclick = async () => {
+  busy = true;
+  updateBar();
+  await status(true);
+  busy = false;
+  updateBar();
+};
+$("#refresh").onclick = () => dirty ?
+  showDialog("設定を再取得","取得に成功すると全タブの未保存の変更が失われます。","再取得",load) : load();
+$("#discard").onclick = () => showDialog("変更を破棄","全タブの変更を破棄し、編集前の状態に戻しますか？","破棄する",() => {
+  notice();
+  resetDraft();
 });
 $("#save").innerHTML = icon("save") + "保存・適用";
-$("#save").onclick = () => {
-  saved = structuredClone(draft);
-  generation++;
-  updateBar("全タブの設定を保存・適用しました（モック）");
-};
-render();
+const warning = "適用すると、実行中のすべてのChainが停止します。";
+$("#save").onclick = () => showDialog("全タブの設定を保存・適用",warning,"保存・適用",() => submit(false));
+$("#retry").onclick = () => showDialog("保存済み設定を再適用",warning,"再適用",() => submit(true));
+window.addEventListener("beforeunload", e => {
+  if (dirty || busy) {
+    e.preventDefault();
+    e.returnValue = true;
+  }
+});
+load();

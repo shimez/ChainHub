@@ -14,14 +14,10 @@
   if (!response.ok) throw new Error("Session unavailable");
   sessionStorage.setItem("chainhub-session", token);
 
-  // Keep the standalone B1 preview unchanged; load its body only after authentication.
   const page = new DOMParser().parseFromString(await response.text(), "text/html");
   document.title = page.title;
   document.body.replaceWith(page.body);
-  const script = document.createElement("script");
-  script.src = "/app.js";
-  script.onerror = failed;
-  document.head.append(script);
+  await import("/app.js");
 })().catch(failed);
 
 function failed() {

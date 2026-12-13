@@ -181,14 +181,18 @@ fn router(session: Arc<Session>, api: api::Api) -> Router {
         )
         .route(
             "/app.js",
-            get(async || script(include_str!("../mockup/b1/app.js"))),
+            get(async || script(include_str!("webui/app.js"))),
+        )
+        .route(
+            "/config.js",
+            get(async || script(include_str!("webui/config.js"))),
         )
         .route(
             "/style.css",
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../mockup/b1/style.css"),
+                    include_str!("webui/style.css"),
                 )
             }),
         );
@@ -196,7 +200,7 @@ fn router(session: Arc<Session>, api: api::Api) -> Router {
         .routes()
         .route(
             "/session",
-            post(async || Html(include_str!("../mockup/b1/index.html"))),
+            post(async || Html(include_str!("webui/index.html"))),
         )
         .route_layer(middleware::from_fn_with_state(
             session.clone(),
