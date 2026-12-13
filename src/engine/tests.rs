@@ -3,6 +3,7 @@ use chainhub::{config::RawConfig, value::ValueSource};
 use std::{fs, num::NonZeroUsize};
 
 mod calls;
+mod loops;
 
 fn arg(n: usize) -> ValueSource {
     ValueSource::InputArgument {

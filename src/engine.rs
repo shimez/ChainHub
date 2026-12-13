@@ -30,12 +30,47 @@ enum Phase {
     Sending(Vec<u8>, Endpoint, Registration),
 }
 struct Frame<'a> {
-    chain: &'a Chain,
+    chain: ChainId,
+    actions: &'a [Action],
     pc: usize,
+    iteration: Option<Iteration>,
+}
+struct Iteration {
+    index: Value,
+    count: i32,
+}
+impl<'a> Frame<'a> {
+    fn start(chain: &'a Chain) -> Self {
+        Self {
+            chain: chain.id(),
+            actions: &chain.actions,
+            pc: 0,
+            iteration: None,
+        }
+    }
+    fn index(&self) -> Option<&Value> {
+        self.iteration.as_ref().map(|it| &it.index)
+    }
+    // Parents end at the immediate enclosing block. A Chain frame starts
+    // a fresh position path even when the call itself is inside a Loop.
+    fn position(&self, parents: &[Frame<'_>], f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut start = parents.len();
+        if self.iteration.is_some() {
+            start = parents.iter().rposition(|p| p.iteration.is_none()).unwrap();
+        }
+        for frame in &parents[start..] {
+            write!(f, "{}.", frame.pc + 1)?;
+        }
+        write!(f, "{}", self.pc + 1)?;
+        if let Some(Value::Int32(n)) = self.index() {
+            write!(f, " iteration={n}")?;
+        }
+        Ok(())
+    }
 }
 struct Run<'a> {
     current: Frame<'a>,
-    callers: Vec<Frame<'a>>,
+    parents: Vec<Frame<'a>>,
     key: Ticket,
     input: Rc<[Value]>,
     phase: Phase,
@@ -73,24 +108,25 @@ impl<'a> Engine<'a> {
     }
     fn event(&self, log: &mut Log, level: &str, run: &Run<'_>, msg: impl fmt::Display) {
         let frame = &run.current;
-        let caller = if level == "ERROR" || level == "DEBUG" {
-            run.callers.last().map(|f| (f.chain.id(), f.pc + 1))
-        } else {
-            None
-        };
         log.record(
             level,
             "engine",
             format_args!(
-                "exec={}:{} root={:?} chain={:?} action={}{} {msg}",
+                "exec={}:{} root={:?} chain={:?} action={} {msg}",
                 self.session,
                 run.key.serial,
                 run.key.chain,
-                frame.chain.id(),
-                frame.pc + 1,
-                fmt::from_fn(|f| match caller {
-                    Some((id, pos)) => write!(f, " caller={id:?}:{pos}"),
-                    None => Ok(()),
+                frame.chain,
+                fmt::from_fn(|f| {
+                    frame.position(&run.parents, f)?;
+                    if matches!(level, "ERROR" | "DEBUG")
+                        && let Some(i) = run.parents.iter().rposition(|p| p.chain != frame.chain)
+                    {
+                        let caller = &run.parents[i];
+                        write!(f, " caller={:?}:", caller.chain)?;
+                        caller.position(&run.parents[..i], f)?;
+                    }
+                    Ok(())
                 })
             ),
         );
@@ -150,8 +186,8 @@ impl<'a> Engine<'a> {
             serial: self.next,
         };
         let run = Run {
-            current: Frame { chain, pc: 0 },
-            callers: Vec::new(),
+            current: Frame::start(chain),
+            parents: Vec::new(),
             key,
             input,
             phase: Phase::Ready,
@@ -160,7 +196,7 @@ impl<'a> Engine<'a> {
         self.schedule(run, log);
     }
     fn schedule(&mut self, mut run: Run<'a>, log: &mut Log) {
-        if run.callers.is_empty() && run.current.pc == run.current.chain.actions.len() {
+        if run.parents.is_empty() && run.current.pc == run.current.actions.len() {
             self.event(log, "INFO", &run, "completed");
             return;
         }
@@ -267,12 +303,34 @@ impl<'a> Engine<'a> {
         };
         let mut run = self.runs.remove(&key.chain).expect("ready registration");
         debug_assert_eq!(run.key, key);
-        // Returning is itself a FIFO step, including for empty callees.
-        let Some(action) = run.current.chain.actions.get(run.current.pc) else {
-            if self.debug() {
-                self.event(log, "DEBUG", &run, "return");
+        // Each next iteration or return consumes one FIFO step.
+        let Some(action) = run.current.actions.get(run.current.pc) else {
+            if let Some(Iteration {
+                index: Value::Int32(n),
+                count,
+            }) = &mut run.current.iteration
+                && *n < *count
+            {
+                *n += 1;
+                run.current.pc = 0;
+                if self.debug() {
+                    self.event(log, "DEBUG", &run, "next iteration");
+                }
+                self.schedule(run, log);
+                return;
             }
-            run.current = run.callers.pop().expect("only callees queue a return");
+            if self.debug() {
+                let msg = if run.current.iteration.is_some() {
+                    "loop ended"
+                } else {
+                    "return"
+                };
+                self.event(log, "DEBUG", &run, msg);
+            }
+            run.current = run
+                .parents
+                .pop()
+                .expect("only nested frames queue a return");
             self.advance(run, log);
             return;
         };
@@ -280,13 +338,39 @@ impl<'a> Engine<'a> {
             self.event(log, "DEBUG", &run, "action started")
         }
         match action {
+            Action::Loop { count, actions } => {
+                let count = match count.resolve(&run.input).and_then(Value::loop_count) {
+                    Ok(n) => n,
+                    Err(e) => return self.event(log, "ERROR", &run, e),
+                };
+                let chain = run.current.chain;
+                run.parents.push(run.current);
+                run.current = Frame {
+                    chain,
+                    actions,
+                    pc: 0,
+                    iteration: Some(Iteration {
+                        index: Value::Int32(1),
+                        count,
+                    }),
+                };
+                if self.debug() {
+                    self.event(
+                        log,
+                        "DEBUG",
+                        &run,
+                        format_args!("loop started count={count}"),
+                    );
+                }
+                self.schedule(run, log);
+            }
             Action::CallChain { chain_id } => {
                 let chain = self
                     .config
                     .chain(*chain_id)
                     .expect("validated call reference");
-                run.callers.push(run.current);
-                run.current = Frame { chain, pc: 0 };
+                run.parents.push(run.current);
+                run.current = Frame::start(chain);
                 if self.debug() {
                     self.event(log, "DEBUG", &run, "call");
                 }
@@ -303,7 +387,10 @@ impl<'a> Engine<'a> {
                 }
             }
             Action::Wait { duration_ms } => {
-                match duration_ms.resolve(&run.input).and_then(Value::wait_ms) {
+                match duration_ms
+                    .resolve_in(&run.input, run.current.index())
+                    .and_then(Value::wait_ms)
+                {
                     Ok(ms) => {
                         if self.debug() {
                             self.event(
@@ -333,7 +420,7 @@ impl<'a> Engine<'a> {
                 }
                 let mut values = Vec::with_capacity(arguments.len());
                 for source in arguments {
-                    match source.resolve(&run.input) {
+                    match source.resolve_in(&run.input, run.current.index()) {
                         Ok(v) => values.push(v),
                         Err(e) => {
                             self.event(log, "ERROR", &run, e);

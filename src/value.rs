@@ -24,6 +24,14 @@ pub enum Value {
 }
 
 impl Value {
+    pub fn loop_count(&self) -> Result<i32, ResolveError> {
+        match self {
+            Self::Int32(n @ 1..=10_000) => Ok(*n),
+            Self::Int32(_) => Err(ResolveError::LoopRange),
+            _ => Err(ResolveError::LoopType),
+        }
+    }
+
     pub fn wait_ms(&self) -> Result<u32, ResolveError> {
         match self {
             Value::Int32(ms @ 1..=3_600_000) => Ok(*ms as u32),
@@ -38,11 +46,20 @@ impl Value {
 pub enum ValueSource {
     Fixed { value: Value },
     InputArgument { index: NonZeroUsize },
+    LoopIndex,
 }
 
 impl ValueSource {
     pub fn resolve<'a>(&'a self, input: &'a [Value]) -> Result<&'a Value, ResolveError> {
+        self.resolve_in(input, None)
+    }
+    pub fn resolve_in<'a>(
+        &'a self,
+        input: &'a [Value],
+        index: Option<&'a Value>,
+    ) -> Result<&'a Value, ResolveError> {
         match self {
+            Self::LoopIndex => index.ok_or(ResolveError::LoopScope),
             Self::Fixed { value } => Ok(value),
             Self::InputArgument { index } => {
                 input
@@ -61,6 +78,9 @@ pub enum ResolveError {
     MissingArgument { index: usize, count: usize },
     WaitType,
     WaitRange,
+    LoopType,
+    LoopRange,
+    LoopScope,
 }
 
 impl fmt::Display for ResolveError {
@@ -71,6 +91,9 @@ impl fmt::Display for ResolveError {
             }
             Self::WaitType => f.write_str("Wait requires int32"),
             Self::WaitRange => f.write_str("Wait requires 1..=3600000 ms"),
+            Self::LoopType => f.write_str("Loop count requires int32"),
+            Self::LoopRange => f.write_str("Loop count requires 1..=10000"),
+            Self::LoopScope => f.write_str("Loop Index requires an enclosing Loop in this Chain"),
         }
     }
 }

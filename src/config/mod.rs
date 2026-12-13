@@ -64,6 +64,10 @@ pub enum Action {
         duration_ms: ValueSource,
     },
     StopAllChains,
+    Loop {
+        count: ValueSource,
+        actions: Vec<Action>,
+    },
     CallChain {
         chain_id: ChainId,
     },
@@ -222,6 +226,30 @@ fn check_name(name: &str, path: String) -> Result<(), ConfigError> {
     Ok(())
 }
 
+fn check_loop_depth(depth: usize, path: &str) -> Result<(), ConfigError> {
+    if depth >= 8 {
+        return Err(ConfigError::new(path, "Loop depth exceeds 8"));
+    }
+    Ok(())
+}
+
+fn walk_actions(
+    actions: &[Action],
+    parent: &str,
+    depth: usize,
+    visit: &mut impl FnMut(&Action, &str, usize) -> Result<(), ConfigError>,
+) -> Result<(), ConfigError> {
+    for (i, action) in actions.iter().enumerate() {
+        let path = format!("{parent}.actions[{i}]");
+        visit(action, &path, depth)?;
+        if let Action::Loop { actions, .. } = action {
+            check_loop_depth(depth, &path)?;
+            walk_actions(actions, &path, depth + 1, visit)?;
+        }
+    }
+    Ok(())
+}
+
 impl RawConfig {
     pub fn from_json(input: &str) -> Result<Self, ConfigError> {
         json::parse(input)
@@ -242,16 +270,20 @@ impl RawConfig {
             });
         }
         for (i, caller) in self.chains.iter().enumerate() {
-            if let Some(j) = caller
-                .actions
-                .iter()
-                .position(|a| matches!(a, Action::CallChain { chain_id } if *chain_id == id))
-            {
-                return Err(ConfigError::new(
-                    format!("chains[{i}].actions[{j}].chain_id"),
-                    format!("chain {} is called by {}", id.0, caller.id.0),
-                ));
-            }
+            walk_actions(
+                &caller.actions,
+                &format!("chains[{i}]"),
+                0,
+                &mut |a, p, _| {
+                    if matches!(a, Action::CallChain { chain_id } if *chain_id == id) {
+                        return Err(ConfigError::new(
+                            format!("{p}.chain_id"),
+                            format!("chain {} is called by {}", id.0, caller.id.0),
+                        ));
+                    }
+                    Ok(())
+                },
+            )?;
         }
         Ok(self
             .chains
@@ -268,17 +300,40 @@ impl RawConfig {
             ));
         }
         let mut chains = HashMap::new();
-        let mut has_calls = false;
+        let mut edges = vec![Vec::new(); self.chains.len()];
         for (i, chain) in self.chains.iter().enumerate() {
             let p = format!("chains[{i}]");
             if chains.insert(chain.id, i).is_some() {
                 return Err(ConfigError::new(format!("{p}.id"), "duplicate chain UUID"));
             }
             check_name(&chain.name, format!("{p}.name"))?;
-            for (j, action) in chain.actions.iter().enumerate() {
-                let p = format!("{p}.actions[{j}]");
+            walk_actions(&chain.actions, &p, 0, &mut |action, p, depth| {
                 match action {
-                    Action::CallChain { .. } => has_calls = true,
+                    Action::CallChain { chain_id } => {
+                        edges[i].push((*chain_id, format!("{p}.chain_id")))
+                    }
+                    Action::Loop { count, actions } => {
+                        if actions.is_empty() {
+                            return Err(ConfigError::new(
+                                format!("{p}.actions"),
+                                "empty Loop body",
+                            ));
+                        }
+                        match count {
+                            ValueSource::LoopIndex => {
+                                return Err(ConfigError::new(
+                                    format!("{p}.count.source"),
+                                    "Loop Index cannot specify Loop count",
+                                ));
+                            }
+                            ValueSource::Fixed { value } => {
+                                value
+                                    .loop_count()
+                                    .map_err(|e| ConfigError::new(format!("{p}.count.value"), e))?;
+                            }
+                            ValueSource::InputArgument { .. } => {}
+                        }
+                    }
                     Action::Osc {
                         address, arguments, ..
                     } => {
@@ -286,6 +341,11 @@ impl RawConfig {
                         for (k, source) in arguments.iter().enumerate() {
                             if let ValueSource::Fixed { value } = source {
                                 check_value(value, format!("{p}.arguments[{k}].value.value"))?
+                            } else if depth == 0 && matches!(source, ValueSource::LoopIndex) {
+                                return Err(ConfigError::new(
+                                    format!("{p}.arguments[{k}].source"),
+                                    crate::value::ResolveError::LoopScope,
+                                ));
                             }
                         }
                     }
@@ -297,14 +357,20 @@ impl RawConfig {
                             .map_err(|e| ConfigError::new(format!("{p}.duration_ms.value"), e))?;
                     }
                     Action::Wait {
-                        duration_ms: ValueSource::InputArgument { .. },
+                        duration_ms: ValueSource::LoopIndex,
+                    } if depth == 0 => {
+                        return Err(ConfigError::new(
+                            format!("{p}.duration_ms.source"),
+                            crate::value::ResolveError::LoopScope,
+                        ));
                     }
-                    | Action::StopAllChains => {}
+                    Action::Wait { .. } | Action::StopAllChains => {}
                 }
-            }
+                Ok(())
+            })?;
         }
-        if has_calls {
-            calls::validate(&self.chains, &chains)?;
+        if edges.iter().any(|e| !e.is_empty()) {
+            calls::validate(&self.chains, &chains, &edges)?;
         }
         let mut ids = HashSet::new();
         let mut by_address: HashMap<String, Vec<usize>> = HashMap::new();

@@ -1,18 +1,18 @@
 use super::*;
 
-fn call(chain: &Chain) -> Action {
+pub(super) fn call(chain: &Chain) -> Action {
     Action::CallChain {
         chain_id: chain.id(),
     }
 }
 
-fn chain(actions: Vec<Action>) -> Chain {
+pub(super) fn chain(actions: Vec<Action>) -> Chain {
     let mut c = Chain::new("test".into());
     c.actions = actions;
     c
 }
 
-fn validated(chains: Vec<Chain>) -> ValidatedConfig {
+pub(super) fn validated(chains: Vec<Chain>) -> ValidatedConfig {
     RawConfig {
         chains,
         ..Default::default()
@@ -21,7 +21,7 @@ fn validated(chains: Vec<Chain>) -> ValidatedConfig {
     .unwrap()
 }
 
-fn drain(e: &mut Engine<'_>, log: &mut Log) -> Vec<osc::Message> {
+pub(super) fn drain(e: &mut Engine<'_>, log: &mut Log) -> Vec<osc::Message> {
     let mut out = vec![];
     for _ in 0..100 {
         if !e.has_ready() {

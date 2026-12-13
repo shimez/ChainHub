@@ -124,6 +124,7 @@ fn source(node: Node) -> Result<ValueSource, ConfigError> {
     let mut o = node.object()?;
     let tag = o.take("source")?;
     let s = match tag.read::<String>()?.as_str() {
+        "loop_index" => ValueSource::LoopIndex,
         "fixed" => ValueSource::Fixed {
             value: value(o.take("value")?)?,
         },
@@ -158,10 +159,17 @@ fn condition(node: Node) -> Result<Match, ConfigError> {
     };
     o.finish(m)
 }
-fn action(node: Node) -> Result<Action, ConfigError> {
+fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
     let mut o = node.object()?;
     let tag = o.take("kind")?;
     let action = match tag.read::<String>()?.as_str() {
+        "loop" => {
+            check_loop_depth(depth, &o.path)?;
+            Action::Loop {
+                count: source(o.take("count")?)?,
+                actions: o.take("actions")?.array(|child| action(child, depth + 1))?,
+            }
+        }
         "osc" => Action::Osc {
             address: o.read("address")?,
             arguments: o.take("arguments")?.array(source)?,
@@ -204,7 +212,7 @@ fn chain(node: Node) -> Result<Chain, ConfigError> {
         id: ChainId(uuid(o.take("id")?)?),
         name: o.read("name")?,
         retrigger: o.take("retrigger")?.string_enum()?,
-        actions: o.take("actions")?.array(action)?,
+        actions: o.take("actions")?.array(|node| action(node, 0))?,
     };
     o.finish(c)
 }
