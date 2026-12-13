@@ -12,6 +12,7 @@ export const osc = (address = "/", ...args) => ({
 export const wait = ms => ({ kind:"Wait", duration:fixed("Int32", ms) });
 export const stop = () => ({ kind:"Stop All Chains" });
 export const callChain = (target = "") => ({ kind:"Call Chain", target });
+export const loop = (count = fixed("Int32","2"), actions = []) => ({ kind:"Loop", count, actions });
 export const chain = (id, name, actions = [], mode = "Ignore") => ({ id, name, actions, mode });
 export const trigger = (id, name, address, target, enabled = true) => ({
   id, name, address, target, enabled, mode:"Exact Match", args:[fixed()]
@@ -21,13 +22,18 @@ function readValue(v) {
   return fixed(types[v.type], v.type === "bool" ? label(String(v.value)) : text(v.value));
 }
 function readSource(v) {
-  return v.source === "fixed" ? readValue(v.value) :
-    {...fixed(), source:"Input Argument", index:String(v.index)};
+  switch (v.source) {
+    case "fixed": return readValue(v.value);
+    case "input_argument": return {...fixed(), source:"Input Argument", index:String(v.index)};
+    case "loop_index": return {...fixed(), source:"Loop Index"};
+    default: throw new Error(`未対応の値の指定：${v.source}`);
+  }
 }
 function readAction(a) {
   switch (a.kind) {
     case "stop_all_chains": return stop();
     case "call_chain": return callChain(a.chain_id);
+    case "loop": return loop(readSource(a.count),a.actions.map(readAction));
     case "wait": return {kind:"Wait", duration:readSource(a.duration_ms)};
     case "osc": {
       const item = osc(a.address);
@@ -70,13 +76,18 @@ function writeValue(arg) {
   return {type,value};
 }
 function writeSource(arg) {
-  return arg.source === "Input Argument" ? {source:"input_argument",index:numeric(arg.index)} :
-    {source:"fixed",value:writeValue(arg)};
+  switch (arg.source) {
+    case "Loop Index": return {source:"loop_index"};
+    case "Input Argument": return {source:"input_argument",index:numeric(arg.index)};
+    case "Fixed Value": return {source:"fixed",value:writeValue(arg)};
+    default: throw new Error(`未対応の値の指定：${arg.source}`);
+  }
 }
 function writeAction(a) {
   switch (a.kind) {
     case "Stop All Chains": return {kind:"stop_all_chains"};
     case "Call Chain": return {kind:"call_chain",chain_id:a.target};
+    case "Loop": return {kind:"loop",count:writeSource(a.count),actions:a.actions.map(writeAction)};
     case "Wait": return {kind:"wait",duration_ms:writeSource(a.duration)};
     case "OSC": return {
       kind:"osc",address:a.address,arguments:a.args.map(writeSource),

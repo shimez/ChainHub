@@ -1,9 +1,9 @@
-import {api, decode, encode, fixed, osc, wait, stop, callChain, chain, trigger} from "./config.js";
+import {api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 
 let saved, draft, base, appliedSettings;
 let busy = false, pending = false, dirty = false;
 let unsupported = false;
-let tab = "chains", expanded = -1;
+let tab = "chains", expanded = "";
 const selected = {chains:null,triggers:null};
 const $ = selector => document.querySelector(selector);
 const main = $("main");
@@ -20,6 +20,7 @@ const paths = {
   Wait:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
   "Stop All Chains":"M5 5h14v14H5z",
   "Call Chain":"M4 4v6a3 3 0 0 0 3 3h13m-5-5 5 5-5 5",
+  Loop:"M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4m14-1v2a3 3 0 0 1-3 3H3",
   trash:"M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
   close:"M6 6l12 12M6 18 18 6", check:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0m-13 0 3 3 5-6",
   save:"M4 3h13l4 4v14H3V3h1m3 0v6h9V3M7 21v-8h10v8",
@@ -36,19 +37,34 @@ function title(item, group) {
   // Keep the distinguishing part visible even in a narrow sidebar.
   return group === draft.chains ? `#${group.indexOf(item)+1} · ${name}` : `${name} (#${item.id})`;
 }
+// Zero-based paths are local to a Chain. Only the displayed positions start at 1.
+const childPath = (parent,i) => parent ? `${parent}.${i}` : String(i);
+const parentPath = path => path.split(".").slice(0,-1).join(".");
+const position = path => path.split(".").map(i => Number(i)+1).join(".");
+const depth = path => path ? path.split(".").length : 0;
+const inside = (path,ancestor) => path === ancestor || path.startsWith(ancestor+".");
+const at = path => path ? path.split(".").reduce((node,i) => node.actions[i],current()) : current();
+const cardAt = path => $(`[data-index="${path}"]`);
+function* walk(node, parent = "") {
+  for (const [i,action] of node.actions.entries()) {
+    const path = childPath(parent,i);
+    yield {action,path};
+    if (action.kind === "Loop") yield* walk(action,path);
+  }
+}
 function callReferences() {
   const byTarget = new Map();
   for (const caller of draft.chains) {
-    caller.actions.forEach((action,index) => {
-      if (action.kind !== "Call Chain" || !action.target) return;
+    for (const {action,path} of walk(caller)) {
+      if (action.kind !== "Call Chain" || !action.target) continue;
       if (!byTarget.has(action.target)) byTarget.set(action.target,[]);
-      byTarget.get(action.target).push({caller,index});
-    });
+      byTarget.get(action.target).push({caller,path});
+    }
   }
   return byTarget;
 }
-function callSite({caller,index}) {
-  return `${title(caller,draft.chains)} · Action ${index+1}`;
+function callSite({caller,path}) {
+  return `${title(caller,draft.chains)} · Action ${position(path)}`;
 }
 function callEditor(action, references) {
   // Walk incoming edges once: every ancestor would close a cycle.
@@ -115,57 +131,78 @@ function sidebar() {
         : `${item.enabled ? "有効" : "無効"} · ${esc(item.address)}`}</small></span>${icon("right")}</button>`).join("")}
     ${button("new",chains ? "Chainを追加" : "Triggerを追加","plus","add")}</aside>`;
 }
-const argText = arg => arg.source === "Input Argument" ? `Arg #${arg.index}` :
+const argText = arg => arg.source === "Loop Index" ? arg.source : arg.source === "Input Argument" ? `Arg #${arg.index}` :
   arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
 function summary(a) {
   if (a.kind === "Call Chain") {
     const target = draft.chains.find(c => c.id === a.target);
     return target ? title(target,draft.chains) : "呼び出し先を選択してください";
   }
-  if (a.kind === "Wait") return a.duration.source === "Input Argument" ? argText(a.duration) : `${a.duration.value} ms`;
+  if (a.kind === "Loop") return `${a.count.source === "Fixed Value" ? a.count.value : argText(a.count)} 回 · ${a.actions.length} Actions`;
+  if (a.kind === "Wait") return a.duration.source !== "Fixed Value" ? argText(a.duration) : `${a.duration.value} ms`;
   if (a.kind === "OSC") return `${a.address}  ${a.args.map(argText).join(", ")}${a.override ? ` → ${a.ip}:${a.port}` : ""}`;
   return "自身以外のChainを停止";
 }
-function argumentsEditor(item, isTrigger = false) {
+function sources(v,parent) {
+  const options = ["Fixed Value","Input Argument"];
+  if (parent || v.source === "Loop Index") options.push("Loop Index");
+  return options;
+}
+function indexHint(parent,unit = "") {
+  return parent ? `<span class="hint">Loop ${position(parent)} の現在番号（Int32・1始まり${unit}）</span>` :
+    '<span class="call-error">参照範囲外です。Loop内へ移動するか、値の指定を変更してください。</span>';
+}
+function argumentsEditor(item, isTrigger = false, parent = "") {
   return `<h3 class="rule">Arguments <span class="count">${item.args.length}</span></h3>
     ${item.args.map((arg,i) => `<div class="args"><span class="number">${i+1}</span>
-      ${isTrigger ? "" : field(arg,"source","値の指定",["Fixed Value","Input Argument"],true)}
-      ${arg.source === "Input Argument" ? field(arg,"index","参照番号（1始まり）") :
+      ${isTrigger ? "" : field(arg,"source","値の指定",sources(arg,parent),true)}
+      ${arg.source === "Loop Index" ? indexHint(parent) : arg.source === "Input Argument" ? field(arg,"index","参照番号（1始まり）") :
         field(arg,"type","型",["Int32","Float32","String","Bool"],true) +
         field(arg,"value","値",arg.type === "Bool" ? ["True","False"] : null,true)}
       ${tool(`removeArg:${i}`,"引数を削除","close")}</div>`).join("")}
     ${button("addArg","引数を追加","plus","mini")}`;
 }
-function details(a, references) {
+function details(a, references, path) {
+  const parent = parentPath(path);
+  if (a.kind === "Loop") {
+    const v = a.count;
+    return `<div class="fields">${field(v,"source","回数の指定",["Fixed Value","Input Argument"])}
+      ${v.source === "Fixed Value" ? field(v,"value","反復回数（1～10,000）") : field(v,"index","参照番号（1始まり・Int32）")}</div>
+      <div class="loop-body"><h3>Loop ${position(path)} <span class="count">${a.actions.length}</span></h3>
+      ${a.actions.map((child,i) => card(child,i,references,path)).join("") || '<p class="hint">本体にActionを追加してください。</p>'}
+      ${button(`add:${path}`,"Loop内にActionを追加","plus","add")}</div>`;
+  }
   if (a.kind === "Call Chain") return callEditor(a,references);
   if (a.kind === "Wait") {
     const v = a.duration;
-    return `<div class="fields">${field(v,"source","値の指定",["Fixed Value","Input Argument"])}
-      ${v.source === "Fixed Value" ? field(v,"value","待機時間（1～3,600,000 ms）") : field(v,"index","参照番号（1始まり・Int32）")}</div>`;
+    return `<div class="fields">${field(v,"source","値の指定",sources(v,parent))}
+      ${v.source === "Loop Index" ? indexHint(parent,"・ms") : v.source === "Fixed Value" ? field(v,"value","待機時間（1～3,600,000 ms）") : field(v,"index","参照番号（1始まり・Int32）")}</div>`;
   }
   if (a.kind !== "OSC") return "<p>他の実行中のChainを停止し、このChainの後続Actionは継続します。</p>";
-  return field(a,"address","OSC Address") + argumentsEditor(a) +
+  return field(a,"address","OSC Address") + argumentsEditor(a,false,parent) +
     field(a,"override","Destination Override（送信先を個別に指定）") +
     (a.override ? `<div class="fields">${field(a,"ip","IPv4")}${field(a,"port","ポート")}</div>` :
       `<p class="hint">既定の送信先：${esc(draft.settings.ip)}:${esc(draft.settings.destination)}</p>`);
 }
-function card(a,i,references) {
-  const open = expanded === i;
-  const tile = ({"Wait":"wait","Stop All Chains":"stop","Call Chain":"call"})[a.kind] || "";
-  return `<article class="card ${open ? "open" : ""}" data-index="${i}">
+function card(a,i,references,parent = "") {
+  const path = childPath(parent,i);
+  const open = inside(expanded,path);
+  const tile = ({"Wait":"wait","Stop All Chains":"stop","Call Chain":"call","Loop":"loop"})[a.kind] || "";
+  return `<article class="card ${open ? "open" : ""} ${tile === "loop" ? "block" : ""}" data-index="${path}">
     <div class="card-head">
       <span class="handle" draggable="true" title="ドラッグで並べ替え">${icon("grip")}</span>
       <span class="number">${String(i+1).padStart(2,"0")}</span>
-      <button data-action="expand:${i}" class="summary" aria-expanded="${open}">
+      <button data-action="expand:${path}" class="summary" aria-expanded="${open}">
         <span class="tile ${tile}">${icon(a.kind)}</span>
         <b>${a.kind}</b><span class="detail">${esc(summary(a))}</span>
       </button>
-      ${tool(`up:${i}`,"上へ移動","moveUp",i === 0)}
-      ${tool(`down:${i}`,"下へ移動","moveDown",i === current().actions.length-1)}
-      ${tool(`expand:${i}`,open ? "折りたたむ" : "展開する",open ? "up" : "down")}
+      ${tool(`up:${path}`,"上へ移動","moveUp",i === 0)}
+      ${tool(`down:${path}`,"下へ移動","moveDown",i === at(parent).actions.length-1)}
+      ${tool(`expand:${path}`,open ? "折りたたむ" : "展開する",open ? "up" : "down")}
     </div>
-    ${open ? `<div class="editor">${details(a,references)}<div class="row rule">${button(`remove:${i}`,"削除","trash","plain danger")}
-      ${button("collapse","編集完了",null,"push")}</div></div>` : ""}
+    ${open ? `<div class="editor">${details(a,references,path)}<div class="row rule">${button(`remove:${path}`,"削除","trash","plain danger")}
+      ${parent || current().actions.some(x => x.kind === "Loop" && x !== a) ? button(`move:${path}`,"移動先…",null,"mini") : ""}
+      ${button(`expand:${path}`,"編集完了",null,"push")}</div></div>` : ""}
   </article>`;
 }
 function chainEditor(c) {
@@ -178,7 +215,7 @@ function chainEditor(c) {
     ${c.actions.map((a,i) => card(a,i,calls)).join("") || '<p class="empty">No Actions</p>'}
     ${button("add","Actionを追加","plus","add")}
     ${callers.length ? `<div class="pills callers"><span class="hint">呼び出し元Chain（${callers.length}か所）</span>
-      ${callers.map(site => button(`caller:${site.caller.id}:${site.index}`,esc(callSite(site)),"Call Chain")).join("")}</div>` : ""}
+      ${callers.map(site => button(`caller:${site.caller.id}:${site.path}`,esc(callSite(site)),"Call Chain")).join("")}</div>` : ""}
     <div class="pills"><span class="hint">参照元Trigger（${references.length}）</span>
     ${references.map(t => button(`ref:${t.id}`,esc(title(t,draft.triggers)) + (t.enabled ? "" : "（無効）"),"triggers")).join("")}</div>`;
 }
@@ -215,32 +252,83 @@ function render(note) {
   }
   updateBar(note);
 }
-function navigate(page,id,index = -1) {
+function navigate(page,id,path = "") {
   tab = page;
   if (id) selected[tab] = id;
-  expanded = index;
+  expanded = path;
   render();
-  if (expanded >= 0) $(".open").scrollIntoView({block:"center"});
+  if (expanded) cardAt(expanded).querySelector(".card-head").scrollIntoView({block:"center"});
   else window.scrollTo(0,0);
 }
-function move(from,to) {
-  const list = current().actions;
-  const open = list[expanded];
-  list.splice(to,0,list.splice(from,1)[0]);
-  expanded = list.indexOf(open);
-  render();
-  $(`[data-index="${to}"] .card-head`).scrollIntoView({block:"nearest"});
+const maxDepth = 8;
+const lastIndex = path => Number(path.split(".").at(-1));
+function height(a) {
+  if (a.kind !== "Loop") return 0;
+  return 1 + a.actions.reduce((n,child) => Math.max(n,height(child)),0);
 }
-function addAction() {
-  showDialog("Actionを追加","",null);
-  for (const action of [osc("/",fixed()),wait("500"),stop(),callChain()]) {
+function move(from,parent,to) {
+  const action = at(from), source = parentPath(from);
+  if (inside(parent,from)) return showDialog("移動できません","Loop自身の中には移動できません。");
+  if (depth(parent)+height(action) > maxDepth) return showDialog("移動できません","Loopは最大8段です。");
+  // Resolve both containers before removing anything: sibling paths can shift.
+  const list = at(source).actions, dest = at(parent).actions;
+  const apply = () => {
+    const open = expanded && at(expanded);
+    list.splice(lastIndex(from),1);
+    dest.splice(to,0,action);
+    let moved;
+    for (const entry of walk(current())) {
+      if (entry.action === action) moved = entry.path;
+      if (entry.action === open) expanded = entry.path;
+    }
+    if (source !== parent && !inside(expanded,moved)) expanded = moved;
+    render();
+    cardAt(moved).querySelector(".card-head").scrollIntoView({block:"nearest"});
+  };
+  const usesIndex = [action.duration,...(action.args || [])].some(v => v?.source === "Loop Index");
+  if (source !== parent && usesIndex) {
+    const scope = p => p ? `Loop ${position(p)}` : "範囲外";
+    return showDialog("Loop Indexの参照範囲が変わります",
+      `移動前の位置での参照先：${scope(source)} → ${scope(parent)}\n` +
+      (parent ? "移動先のLoopの番号を使用します。" : "値は保持されますが、範囲外のままでは保存できません。"),"移動",apply);
+  }
+  apply();
+}
+function moveDialog(from) {
+  const source = parentPath(from);
+  const levels = height(at(from));
+  showDialog("移動先を選択","選択した場所の末尾に移動します。");
+  const destination = (path,label) => {
+    if (path === source || inside(path,from)) return;
     const option = document.createElement("button");
-    option.innerHTML = icon(action.kind) + action.kind;
+    option.textContent = label;
+    option.disabled = depth(path)+levels > maxDepth;
+    if (option.disabled) option.textContent += "（8段を超過）";
     option.onclick = () => {
       dialog.close();
-      expanded = current().actions.push(action)-1;
+      move(from,path,at(path).actions.length);
+    };
+    $("#description").append(option);
+  };
+  destination("","Chain直下");
+  for (const {action,path} of walk(current())) {
+    if (action.kind === "Loop") destination(path,`Loop ${position(path)} · ${summary(action)}`);
+  }
+}
+function addAction(parent = "") {
+  showDialog("Actionを追加","",null);
+  for (const action of [osc("/",fixed()),wait("500"),stop(),callChain(),loop()]) {
+    const option = document.createElement("button");
+    option.innerHTML = icon(action.kind) + action.kind;
+    if (action.kind === "Loop" && depth(parent) >= maxDepth) {
+      option.disabled = true;
+      option.append("（最大8段）");
+    }
+    option.onclick = () => {
+      dialog.close();
+      expanded = childPath(parent,at(parent).actions.push(action)-1);
       render();
-      $(".open").scrollIntoView({block:"nearest"});
+      cardAt(expanded).scrollIntoView({block:"nearest"});
     };
     $("#description").append(option);
   }
@@ -261,7 +349,8 @@ main.oninput = e => {
     $(`[data-field="${id}"]`)?.focus({preventScroll:true});
   } else {
     if (tab !== "settings") $("aside").outerHTML = sidebar();
-    if (tab === "chains" && expanded >= 0) $(".open .detail").textContent = summary(current().actions[expanded]);
+    const path = e.target.closest(".card")?.dataset.index;
+    if (path) cardAt(path).querySelector(".detail").textContent = summary(at(path));
     updateBar();
   }
 };
@@ -274,7 +363,7 @@ main.onclick = e => {
     case "select": return navigate(tab,id);
     case "ref": return navigate("triggers",id);
     case "target": return navigate("chains",id);
-    case "caller": return navigate("chains",id,Number(position));
+    case "caller": return navigate("chains",id,position);
     case "new": {
       if (tab === "triggers" && !draft.chains.length) return showDialog("実行先がありません","先にChainを作成してください。");
       const key = crypto.randomUUID();
@@ -298,14 +387,22 @@ main.onclick = e => {
         selected[tab] = draft[tab][0]?.id;
         navigate(tab);
       });
-    case "add": return addAction();
-    case "expand": expanded = expanded === i ? -1 : i; break;
-    case "collapse": expanded = -1; break;
-    case "up": return move(i,i-1);
-    case "down": return move(i,i+1);
-    case "remove": item.actions.splice(i,1); expanded = -1; break;
+    case "add": return addAction(id);
+    case "expand": expanded = inside(expanded,id) ? parentPath(id) : id; break;
+    case "move": return moveDialog(id);
+    case "up": return move(id,parentPath(id),lastIndex(id)-1);
+    case "down": return move(id,parentPath(id),lastIndex(id)+1);
+    case "remove": {
+      const remove = () => {
+        expanded = parentPath(id);
+        at(expanded).actions.splice(lastIndex(id),1);
+        render();
+      };
+      if (at(id).actions?.length) return showDialog("Loopの削除","本体のActionと入れ子のLoopもすべて削除しますか？","削除",remove);
+      return remove();
+    }
     case "addArg": case "removeArg": {
-      const args = (tab === "chains" ? item.actions[expanded] : item).args;
+      const args = (tab === "chains" ? at(target.closest(".card").dataset.index) : item).args;
       if (action === "addArg") args.push(fixed());
       else args.splice(i,1);
       break;
@@ -316,7 +413,7 @@ main.onclick = e => {
 let dragging = null;
 main.ondragstart = e => {
   if (!e.target.closest(".handle")) return;
-  dragging = Number(e.target.closest(".card").dataset.index);
+  dragging = e.target.closest(".card").dataset.index;
   e.dataTransfer.setData("text/plain",String(dragging));
   e.dataTransfer.effectAllowed = "move";
 };
@@ -324,7 +421,7 @@ main.ondragover = e => {
   if (dragging === null) return;
   e.preventDefault();
   $(".over")?.classList.remove("over");
-  e.target.closest(".card")?.classList.add("over");
+  e.target.closest(".add,.card")?.classList.add("over");
 };
 main.ondragend = () => {
   dragging = null;
@@ -333,9 +430,15 @@ main.ondragend = () => {
 main.ondrop = e => {
   if (dragging === null) return;
   e.preventDefault();
-  const from = dragging, dest = e.target.closest(".card");
+  const from = dragging, dest = e.target.closest(".add,.card");
   main.ondragend();
-  if (dest) move(from,Number(dest.dataset.index));
+  if (dest?.classList.contains("card")) {
+    const path = dest.dataset.index;
+    if (from !== path) move(from,parentPath(path),lastIndex(path));
+  } else if (dest?.dataset.action.startsWith("add")) {
+    const parent = dest.dataset.action.split(":")[1] || "";
+    move(from,parent,at(parent).actions.length);
+  }
 };
 function resetDraft() {
   draft = structuredClone(saved);
@@ -404,23 +507,37 @@ async function load() {
 }
 
 function validationError(e) {
-  const match = /^(chains|triggers)\[(\d+)\](?:\.actions\[(\d+)\])?/.exec(e.path);
+  const match = /^(chains|triggers)\[(\d+)\]/.exec(e.path);
   if (match) {
-    navigate(match[1],draft[match[1]][match[2]].id,match[3] === undefined ? -1 : Number(match[3]));
+    const path = Array.from(e.path.matchAll(/\.actions\[(\d+)\]/g),m => m[1]).join(".");
+    navigate(match[1],draft[match[1]][match[2]].id,path);
   } else if (e.path.startsWith("osc.")) navigate("settings");
-  ($(".card.open") || $("main section")).classList.add("invalid");
-  if (expanded >= 0 && current().actions[expanded].kind === "Call Chain") {
-    const select = $(".open select");
-    const reason = !select.value ? "呼び出し先Chainを選択してください。" :
-      e.message.includes("depth exceeds") ? "呼び出し深度が上限の16段を超えています。" : e.message;
-    select.setAttribute("aria-invalid","true");
+  const card = match && expanded && cardAt(expanded);
+  (card || $("main section")).classList.add("invalid");
+  if (card) {
+    const a = at(expanded);
+    const editor = card.querySelector(".editor");
+    const arg = /\.arguments\[(\d+)\]/.exec(e.path);
+    const group = arg ? editor.querySelectorAll(".args")[Number(arg[1])] : editor;
+    const field = e.path.split(".").at(-1);
+    const control = [...group.querySelectorAll("[data-field]")].find(el => bindings[el.dataset.field].key === field)
+      || group.querySelector("input,select");
+    let reason = e.message;
+    if (a.kind === "Call Chain" && !a.target) reason = "呼び出し先Chainを選択してください。";
+    else if (e.message.includes("call depth exceeds")) reason = "呼び出し深度が上限の16段を超えています。";
+    else if (e.path.endsWith(".actions")) reason = "Loop本体にActionを追加してください。";
+    else if (e.path.endsWith(".index")) reason = "参照番号には1以上の整数を指定してください。";
+    else if (a.kind === "Loop") reason = "反復回数は1～10,000の整数で指定してください。";
+    else if (e.message.includes("Loop Index")) reason = "Loop IndexはLoop内でのみ使用できます。";
+    if (!e.path.endsWith(".actions")) control?.setAttribute("aria-invalid","true");
     const error = document.createElement("p");
     error.className = "call-error";
     error.setAttribute("role","alert");
-    error.textContent = `入力エラー：${reason}`;
-    select.closest("label").after(error);
+    error.textContent = `Action ${position(expanded)}：${reason}`;
+    if (arg) group.after(error);
+    else editor.prepend(error);
     notice();
-    $(".open").scrollIntoView({block:"center"});
+    error.scrollIntoView({block:"center"});
     return;
   }
   const names = draft.triggers.filter(t => e.related_triggers.includes(t.id)).map(t => title(t,draft.triggers));

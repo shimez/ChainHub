@@ -74,6 +74,24 @@ input[type=checkbox] { width:17px; height:17px; margin:0 }
 .wait { background:#483929; color:#ffc574 }
 .stop { background:#4b303b; color:#ffa8b2 }
 .call { background:#30385a; color:#b4c4ff }
+.loop { background:#40335b; color:#d4b7ff }
+.block.open { border-color:#9874cb }
+.block>.editor { padding:0 12px 10px }
+.loop-body { border-left:2px solid #9874cb; padding-left:10px }
+.loop-body>h3 { color:#d4b7ff; font-size:13px; margin:10px 0 }
+.loop-body .block>.editor { padding-inline:5px }
+.loop-body .loop-body { padding-left:5px }
+.loop-body .add { color:#d4b7ff; border-color:#766193 }
+.add.over { background:#364660; border-style:solid }
+.editor>.row { flex-wrap:wrap }
+.fields>span { align-self:center }
+.card-head,.call-error { scroll-margin-block:100px }
+@media(max-width:900px) {
+  .block>.editor,.loop-body .block>.editor { padding-inline:2px }
+  .loop-body,.loop-body .loop-body { padding-left:2px }
+  .loop-body .card-head { flex-wrap:wrap }
+  .loop-body .summary { flex-basis:105px }
+}
 .call-error { color:#ffb59b; overflow-wrap:anywhere }
 .callers button { max-width:100%; overflow-wrap:anywhere; text-align:left }
 .summary b { min-width:60px }
