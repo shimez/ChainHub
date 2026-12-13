@@ -36,6 +36,14 @@ Phase 1-C（統合検証）が完了し、2026年12月13日に人間がPhase 1-C
 
 実装方式は[技術設計書](docs/phase1-technical-design.md)、実装順序・作業範囲・レビュー到達点は[開発計画](docs/phase1-development-plan.md)、検証方法・判定基準・受け入れ条件は[検証計画](docs/phase1-verification-plan.md)を参照する。
 
+### Phase 2の正式受け入れ
+
+2026年12月14日に人間がPhase 2-F（統合検証）およびPhase 2全体（2-A～2-F）を正式に受け入れた。対象HEADは `1753d957550ab137eb14c2720e4746623e5b928f`。総合技術評価はPASS。[基本仕様](docs/phase2-specification.md)の全6項目に適合し、[検証計画](docs/phase2-verification-plan.md)の全10分類と人間によるCall Chain・LoopのWebUI操作確認はPASS。
+
+長時間稼働時の資源安定性、大規模負荷時の性能・遅延、最大回数と最大ネストを組み合わせた全件完走、Phase 1から継承した残存リスクは、統合検証完了報告どおりの取り扱いを承認済み。短時間の観測結果は長期的な資源安定性を保証しない。
+
+UI-01（Loop内のドロップ可能領域の明示）、UI-02（循環参照となるCall Chain候補の表示方法）、UI-03（Phase 1-Bで保留したUI調整）、UI-04（OSC Action限定のVRChat OSC Address入力補助）は受け入れ条件に含めず、後続の改善候補とする。各候補の仕様・実装範囲・着手、Phase 3への着手、正式公開には別途承認を要する。
+
 ## 協業の共通原則
 
 - AIは、承認された目的・対象・作業範囲の中で自律的に作業する。調査・提案・レビューだけの依頼を、実装や修正の承認とみなさない。
