@@ -1,7 +1,7 @@
 # ChainHub
 
 ChainHubは、OSC受信をきっかけにAction Chainを実行するWindows常駐アプリです。\
-2026年12月13日、Phase 1-A（コア機能）とPhase 1-B（設定用WebUI）が正式に受け入れられました。OSC送信、Wait、Stop All Chainsに対応しています。
+2026年12月13日、コア機能（1-A）・設定用WebUI（1-B）・統合検証（1-C）が完了し、Phase 1全体が正式に受け入れられました。OSC送信、Wait、Stop All Chainsに対応しています。
 
 WindowsのRust開発環境（stable MSVC、Visual C++ビルドツールとWindows SDK）で、
 プロジェクト直下から `cargo build --release --locked` を実行します。
