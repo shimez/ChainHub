@@ -1,4 +1,8 @@
-use super::{Notifications, WEB_ERROR};
+mod api;
+#[cfg(test)]
+mod api_tests;
+
+use super::{Notifications, WEB_ERROR, core::Status};
 use axum::{
     Router,
     extract::{Request, State},
@@ -7,6 +11,7 @@ use axum::{
     response::{Html, Response},
     routing::{get, post},
 };
+use chainhub::startup;
 use hyper::server::conn::http1;
 use hyper_util::{rt::TokioIo, service::TowerToHyperService};
 use std::{
@@ -35,7 +40,12 @@ pub(super) struct Server {
 }
 
 impl Server {
-    pub fn open(slot: &mut Option<Self>, gui: Arc<Notifications>) -> io::Result<()> {
+    pub fn open(
+        slot: &mut Option<Self>,
+        gui: Arc<Notifications>,
+        status: Arc<Status>,
+        commands: mpsc::Sender<startup::Request>,
+    ) -> io::Result<()> {
         if let Some(server) = slot {
             match server.open.try_send(()) {
                 Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => return Ok(()),
@@ -50,7 +60,13 @@ impl Server {
                     .enable_io()
                     .enable_time()
                     .build()
-                    .and_then(|rt| rt.block_on(serve(requests, &gui)));
+                    .and_then(|rt| {
+                        let api = api::Api::new(status, commands, startup::folder()?);
+                        let result = rt.block_on(serve(requests, &gui, api));
+                        // A pending read-only file operation must not delay tray Exit.
+                        rt.shutdown_background();
+                        result
+                    });
                 if result.is_err() {
                     notify_error(&gui, false);
                 }
@@ -107,17 +123,24 @@ struct Session {
     bearer: String,
 }
 
-async fn serve(mut requests: mpsc::Receiver<()>, gui: &Arc<Notifications>) -> io::Result<()> {
+async fn serve(
+    mut requests: mpsc::Receiver<()>,
+    gui: &Arc<Notifications>,
+    api: api::Api,
+) -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let host = listener.local_addr()?.to_string();
     let origin = format!("http://{host}");
     let token = uuid::Uuid::new_v4();
     let url = format!("{origin}/#{token}");
-    let app = router(Arc::new(Session {
-        host,
-        origin,
-        bearer: format!("Bearer {token}"),
-    }));
+    let app = router(
+        Arc::new(Session {
+            host,
+            origin,
+            bearer: format!("Bearer {token}"),
+        }),
+        api,
+    );
     let mut clients = JoinSet::new();
     if !requests.is_closed() {
         launch(&url, gui);
@@ -149,7 +172,7 @@ async fn serve(mut requests: mpsc::Receiver<()>, gui: &Arc<Notifications>) -> io
     }
 }
 
-fn router(session: Arc<Session>) -> Router {
+fn router(session: Arc<Session>, api: api::Api) -> Router {
     let public = Router::new()
         .route("/", get(async || Html(include_str!("webui/entry.html"))))
         .route(
@@ -169,7 +192,8 @@ fn router(session: Arc<Session>) -> Router {
                 )
             }),
         );
-    let private = Router::new()
+    let private = api
+        .routes()
         .route(
             "/session",
             post(async || Html(include_str!("../mockup/b1/index.html"))),
@@ -201,7 +225,7 @@ async fn local_only(
     next: Next,
 ) -> Result<Response, StatusCode> {
     let headers = request.headers();
-    // B2 never reads a request body. Only origin-form requests are supported.
+    // Only origin-form requests are supported.
     if request.uri().authority().is_some()
         || !matches_one(headers, header::HOST, &session.host)
         || (headers.contains_key(header::ORIGIN)
@@ -209,9 +233,10 @@ async fn local_only(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    if headers.contains_key(header::TRANSFER_ENCODING)
-        || (headers.contains_key(header::CONTENT_LENGTH)
-            && !matches_one(headers, header::CONTENT_LENGTH, "0"))
+    if !api::takes_body(request.uri().path())
+        && (headers.contains_key(header::TRANSFER_ENCODING)
+            || (headers.contains_key(header::CONTENT_LENGTH)
+                && !matches_one(headers, header::CONTENT_LENGTH, "0")))
     {
         return Err(StatusCode::PAYLOAD_TOO_LARGE);
     }
@@ -235,7 +260,11 @@ async fn authenticate(
     request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
-    if !matches_one(request.headers(), header::ORIGIN, &session.origin) {
+    // Browsers normally omit Origin on same-origin GET. local_only checks it
+    // whenever present; require it unconditionally for POST.
+    if request.method() != axum::http::Method::GET
+        && !matches_one(request.headers(), header::ORIGIN, &session.origin)
+    {
         return Err(StatusCode::FORBIDDEN);
     }
     if !matches_one(request.headers(), header::AUTHORIZATION, &session.bearer) {
@@ -255,11 +284,15 @@ mod tests {
         let host = "127.0.0.1:54321";
         let origin = "http://127.0.0.1:54321";
         let token = "Bearer current";
-        let service = TowerToHyperService::new(router(Arc::new(Session {
-            host: host.into(),
-            origin: origin.into(),
-            bearer: token.into(),
-        })));
+        let api = api::Api::new(Status::new(|| {}), mpsc::channel(1).0, std::env::temp_dir());
+        let service = TowerToHyperService::new(router(
+            Arc::new(Session {
+                host: host.into(),
+                origin: origin.into(),
+                bearer: token.into(),
+            }),
+            api,
+        ));
         for (authority, source, auth, expected) in [
             (host, Some(origin), Some(token), 200),
             ("localhost:54321", Some(origin), Some(token), 403),

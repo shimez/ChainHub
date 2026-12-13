@@ -1,12 +1,15 @@
-use crate::config::{RawConfig, ValidatedConfig};
+use crate::config::{ConfigError, RawConfig, ValidatedConfig};
 use std::{
     fs,
-    io::{self, Write},
-    os::windows::ffi::OsStrExt,
+    io::{self, Read, Write},
+    os::windows::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
 };
 use uuid::Uuid;
-use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
+use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_SHARE_READ, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+};
 
 pub enum Request {
     Reload,
@@ -15,13 +18,113 @@ pub enum Request {
         json: String,
         reply: tokio::sync::oneshot::Sender<io::Result<()>>,
     },
+    Apply {
+        base_generation: u64,
+        revision: String,
+        // None means reapply exactly the file inspected by the editor.
+        json: Option<String>,
+        reply: ApplyReply,
+    },
 }
+
+pub type ApplyReply = tokio::sync::oneshot::Sender<Result<u64, ApplyError>>;
+
+#[derive(Debug)]
+pub enum ApplyError {
+    Busy,
+    Conflict,
+    Invalid(ConfigError),
+    Prepare(io::Error),
+    Switch(String),
+}
+
+pub fn folder() -> io::Result<std::path::PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|root| std::path::PathBuf::from(root).join("ChainHub"))
+        .ok_or_else(|| io::Error::other("LOCALAPPDATA unavailable"))
+}
+
+// Hash the original bytes, not a parsed/normalized configuration.
+pub fn revision(bytes: &[u8]) -> io::Result<String> {
+    let len = u32::try_from(bytes.len()).map_err(io::Error::other)?;
+    let mut digest = [0u8; 32];
+    // Windows CNG's SHA-256 pseudo-handle needs no provider lifetime management.
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            bytes.as_ptr(),
+            len,
+            digest.as_mut_ptr(),
+            digest.len() as u32,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!("SHA-256 failed: {status:#x}")));
+    }
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    Ok(text)
+}
+
+pub fn prepare_apply(
+    folder: &Path,
+    expected: &str,
+    json: Option<&str>,
+) -> Result<ValidatedConfig, ApplyError> {
+    let file = folder.join("config.json");
+    let checked_read = || {
+        // Exclude writers during comparison. MoveFileExW requires closing
+        // this handle before replacement, so this is not an atomic CAS.
+        let mut guard = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&file)?;
+        let mut bytes = Vec::new();
+        guard.read_to_end(&mut bytes)?;
+        if revision(&bytes)? != expected {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "configuration changed",
+            ));
+        }
+        Ok(bytes)
+    };
+    let classify = |e: io::Error| match e.kind() {
+        io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound => ApplyError::Conflict,
+        _ => ApplyError::Prepare(e),
+    };
+    if let Some(json) = json {
+        let config = ValidatedConfig::from_json(json).map_err(ApplyError::Invalid)?;
+        // Check after syncing the temporary file, immediately before replacement.
+        // Apply this validated candidate, never a second read of the target.
+        publish(
+            folder,
+            &folder.join(format!("{}.tmp", Uuid::new_v4())),
+            json,
+            true,
+            || checked_read().map(drop),
+        )
+        .map_err(classify)?;
+        Ok(config)
+    } else {
+        let bytes = checked_read().map_err(classify)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|e| ApplyError::Prepare(io::Error::other(e)))?;
+        ValidatedConfig::from_json(text).map_err(ApplyError::Invalid)
+    }
+}
+
 fn publish(
     folder: &Path,
     temp: &Path,
     content: &str,
     replace: bool,
-    before_publish: impl FnOnce(),
+    before_publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     publish_with(
         folder,
@@ -39,23 +142,25 @@ fn publish_with(
     temp: &Path,
     replace: bool,
     write_and_sync: impl FnOnce(&mut fs::File) -> io::Result<()>,
-    before_publish: impl FnOnce(),
+    before_publish: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let mut file = fs::File::create_new(temp)?;
     let result = (|| {
         write_and_sync(&mut file)?;
         drop(file);
-        before_publish();
         let wide = |p: &Path| {
             p.as_os_str()
                 .encode_wide()
                 .chain(Some(0))
                 .collect::<Vec<_>>()
         };
+        let source = wide(temp);
+        let destination = wide(&folder.join("config.json"));
+        before_publish()?;
         if unsafe {
             MoveFileExW(
-                wide(temp).as_ptr(),
-                wide(&folder.join("config.json")).as_ptr(),
+                source.as_ptr(),
+                destination.as_ptr(),
                 if replace {
                     MOVEFILE_REPLACE_EXISTING
                 } else {
@@ -80,7 +185,7 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
         &folder.join(format!("{}.tmp", Uuid::new_v4())),
         json,
         true,
-        || {},
+        || Ok(()),
     )
 }
 
@@ -105,7 +210,10 @@ fn load_with_temp(
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let initial = RawConfig::default().validate().map_err(io::Error::other)?;
             let temp = folder.join(temp_name());
-            let result = publish(folder, &temp, &initial.to_json()?, false, before_publish);
+            let result = publish(folder, &temp, &initial.to_json()?, false, || {
+                before_publish();
+                Ok(())
+            });
             if let Err(err) = result {
                 if err.kind() == io::ErrorKind::AlreadyExists {
                     return ValidatedConfig::from_json(&fs::read_to_string(path)?)
@@ -164,6 +272,7 @@ mod tests {
             publish(&dir, &dir.join("owned.tmp"), &text, true, || {
                 ready.send(()).unwrap();
                 continue_now.recv().unwrap();
+                Ok(())
             })
         });
         wait.recv().unwrap();

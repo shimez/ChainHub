@@ -1,5 +1,5 @@
 use crate::{engine::Engine, logging::Log};
-use chainhub::startup::{self, Request};
+use chainhub::startup::{self, ApplyError, ApplyReply, Request};
 use chainhub::{
     config::{ChainId, LogMode, ValidatedConfig},
     osc,
@@ -21,11 +21,28 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 struct State {
+    generation: u64,
+    applied: Option<Arc<ValidatedConfig>>,
     phase: String,
     log_error: Option<String>,
     last_log_error: Option<String>,
     metrics: Option<crate::logging::Metrics>,
     disk_result: &'static str,
+}
+
+#[derive(serde::Serialize)]
+pub struct Snapshot {
+    phase: String,
+    receiving: bool,
+    generation: u64,
+    busy: bool,
+    received: u64,
+    invalid: u64,
+    active: u64,
+    disk_result: &'static str,
+    log_error: Option<String>,
+    log_drops: u64,
+    log_dropping: bool,
 }
 
 pub struct MenuStatus {
@@ -49,6 +66,8 @@ impl Status {
         Arc::new(Self {
             config_busy: AtomicBool::new(false),
             state: Mutex::new(State {
+                generation: 0,
+                applied: None,
                 phase: "Starting".into(),
                 log_error: None,
                 last_log_error: None,
@@ -90,6 +109,31 @@ impl Status {
     }
     pub fn config_busy(&self) -> bool {
         self.config_busy.load(Ordering::Acquire)
+    }
+    pub fn configuration(&self) -> (u64, Option<Arc<ValidatedConfig>>) {
+        let state = self.state.lock().unwrap();
+        (state.generation, state.applied.clone())
+    }
+    pub fn snapshot(&self) -> Snapshot {
+        let state = self.state.lock().unwrap();
+        let (_, _, log_drops, log_dropping) = state
+            .metrics
+            .as_ref()
+            .map(|m| m.snapshot())
+            .unwrap_or_default();
+        Snapshot {
+            phase: state.phase.clone(),
+            receiving: state.phase.starts_with("Receiving"),
+            generation: state.generation,
+            busy: self.config_busy(),
+            received: self.received.load(Ordering::Relaxed),
+            invalid: self.invalid.load(Ordering::Relaxed),
+            active: self.active.load(Ordering::Relaxed),
+            disk_result: state.disk_result,
+            log_error: state.log_error.clone(),
+            log_drops,
+            log_dropping,
+        }
     }
     pub fn tooltip(&self) -> String {
         let state = self.state.lock().unwrap();
@@ -216,11 +260,17 @@ async fn run(
     halt: &mut mpsc::Receiver<()>,
     reload: mpsc::Receiver<Request>,
 ) -> io::Result<()> {
-    let folder = PathBuf::from(
-        std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| io::Error::other("LOCALAPPDATA unavailable"))?,
-    )
-    .join("ChainHub");
+    let folder = startup::folder()?;
+    run_in(folder, status, stop, halt, reload).await
+}
+
+pub(super) async fn run_in(
+    folder: PathBuf,
+    status: &Arc<Status>,
+    stop: &mut watch::Receiver<bool>,
+    halt: &mut mpsc::Receiver<()>,
+    reload: mpsc::Receiver<Request>,
+) -> io::Result<()> {
     let log_status = status.clone();
     let mut log = Log::open(folder.join("logs"), move |err| log_status.log_error(err))?;
     let notify = status.clone();
@@ -229,7 +279,7 @@ async fn run(
     let mut lifecycle = Lifecycle::new(folder, reload);
     lifecycle.prepare(status, true, Request::Reload);
     let mut sequence = (uuid::Uuid::new_v4(), 0);
-    let mut applied = None;
+    let mut applied: Option<Arc<ValidatedConfig>> = None;
     let mut sockets = None;
     while !*stop.borrow() && stop.has_changed().is_ok() {
         if let (Some(cfg), Some((socket, sender))) = (&applied, &mut sockets) {
@@ -247,8 +297,7 @@ async fn run(
             .await
             {
                 Ok(Some(next)) if !*stop.borrow() => {
-                    applied = Some(next);
-                    lifecycle.applied(status, &mut log);
+                    applied = Some(lifecycle.applied(status, &mut log, next));
                 }
                 Ok(_) => break,
                 Err(error) => {
@@ -269,7 +318,10 @@ async fn run(
                             Err(e)=>Err(e),
                         };
                         match prepared{
-                            Ok(pair) if !*stop.borrow()=>{sockets=Some(pair);applied=Some(next);lifecycle.applied(status,&mut log);}
+                            Ok(pair) if !*stop.borrow()=>{
+                                sockets=Some(pair);
+                                applied=Some(lifecycle.applied(status,&mut log,next));
+                            }
                             Ok(_)=>break,
                             Err(error)=>lifecycle.failure(false,error,status,&mut log),
                         }
@@ -296,7 +348,12 @@ async fn run(
     Ok(())
 }
 
-type Candidate = (u64, u64, io::Result<Option<ValidatedConfig>>);
+type Candidate = (u64, u64, Result<Option<ValidatedConfig>, ApplyError>);
+enum Work {
+    Reload,
+    Save(String, tokio::sync::oneshot::Sender<io::Result<()>>),
+    Apply(String, Option<String>),
+}
 struct Lifecycle {
     folder: PathBuf,
     reload: mpsc::Receiver<Request>,
@@ -306,6 +363,7 @@ struct Lifecycle {
     generation: u64,
     worker: Option<thread::JoinHandle<()>>,
     saving: bool,
+    reply: Option<ApplyReply>,
     done: std::sync::mpsc::Receiver<()>,
     phase: String,
 }
@@ -321,29 +379,56 @@ impl Lifecycle {
             generation: 0,
             worker: None,
             saving: false,
+            reply: None,
             done: std::sync::mpsc::channel().1,
             phase: "Starting".into(),
         }
     }
     fn prepare(&mut self, status: &Status, initial: bool, op: Request) {
-        if self.worker.is_some() {
-            if let Request::Save { reply, .. } = op {
-                let _ = reply.send(Err(io::Error::other("busy")));
+        if status.config_busy() {
+            match op {
+                Request::Save { reply, .. } => {
+                    let _ = reply.send(Err(io::Error::other("busy")));
+                }
+                Request::Apply { reply, .. } => {
+                    let _ = reply.send(Err(ApplyError::Busy));
+                }
+                Request::Reload => {}
             }
             return;
         }
-        if let Request::Save {
-            base_generation, ..
-        } = &op
-            && *base_generation != self.generation
-        {
-            if let Request::Save { reply, .. } = op {
-                let _ = reply.send(Err(io::Error::other("stale generation")));
+        self.saving = matches!(
+            &op,
+            Request::Save { .. } | Request::Apply { json: Some(_), .. }
+        );
+        let work = match op {
+            Request::Apply {
+                base_generation,
+                revision,
+                json,
+                reply,
+            } => {
+                if base_generation != self.generation {
+                    let _ = reply.send(Err(ApplyError::Conflict));
+                    return;
+                }
+                self.reply = Some(reply);
+                Work::Apply(revision, json)
             }
-            return;
-        }
+            Request::Reload => Work::Reload,
+            Request::Save {
+                base_generation,
+                json,
+                reply,
+            } => {
+                if base_generation != self.generation {
+                    let _ = reply.send(Err(io::Error::other("stale generation")));
+                    return;
+                }
+                Work::Save(json, reply)
+            }
+        };
         self.request += 1;
-        self.saving = matches!(&op, Request::Save { .. });
         status.config_busy.store(true, Ordering::Release);
         let (request, generation) = (self.request, self.generation);
         let path = self.folder.clone();
@@ -354,21 +439,25 @@ impl Lifecycle {
         match thread::Builder::new()
             .name("ChainHub config".into())
             .spawn(move || {
-                let candidate = match op {
-                    Request::Reload => if initial {
+                let candidate = match work {
+                    Work::Apply(revision, json) => {
+                        startup::prepare_apply(&path, &revision, json.as_deref()).map(Some)
+                    }
+                    Work::Reload => if initial {
                         startup::load(&path)
                     } else {
                         startup::read(&path)
                     }
-                    .map(Some),
-                    Request::Save { json, reply, .. } => {
+                    .map(Some)
+                    .map_err(ApplyError::Prepare),
+                    Work::Save(json, reply) => {
                         let result = startup::save(&path, &json);
                         let outcome = result
                             .as_ref()
                             .map(|_| None)
                             .map_err(|e| io::Error::new(e.kind(), e.to_string()));
                         let _ = reply.send(result);
-                        outcome
+                        outcome.map_err(ApplyError::Prepare)
                     }
                 };
                 let _ = tx.try_send((request, generation, candidate));
@@ -376,7 +465,9 @@ impl Lifecycle {
             }) {
             Ok(worker) => self.worker = Some(worker),
             Err(error) => {
-                let _ = self.tx.try_send((request, generation, Err(error)));
+                let _ = self
+                    .tx
+                    .try_send((request, generation, Err(ApplyError::Prepare(error))));
             }
         }
     }
@@ -405,6 +496,11 @@ impl Lifecycle {
             }
         };
         status.phase(self.phase.clone());
+        if self.worker.is_none()
+            && let Some(reply) = self.reply.take()
+        {
+            let _ = reply.send(Err(ApplyError::Switch(error.to_string())));
+        }
     }
     fn candidate(
         &mut self,
@@ -416,6 +512,12 @@ impl Lifecycle {
         self.worker.take();
         if (id, base) != (self.request, self.generation) {
             status.config_busy.store(false, Ordering::Release);
+            if let Some(reply) = self.reply.take() {
+                let error = result
+                    .err()
+                    .unwrap_or_else(|| ApplyError::Switch("stale request".into()));
+                let _ = reply.send(Err(error));
+            }
             return None;
         }
         match result {
@@ -432,6 +534,25 @@ impl Lifecycle {
                 Some(c)
             }
             Err(e) => {
+                if let Some(reply) = self.reply.take() {
+                    status.config_busy.store(false, Ordering::Release);
+                    if matches!(e, ApplyError::Prepare(_)) {
+                        status.state.lock().unwrap().disk_result = if self.saving {
+                            "save failed"
+                        } else {
+                            "read failed"
+                        };
+                    }
+                    if !matches!(e, ApplyError::Conflict) {
+                        log.record("ERROR", "config", format_args!("request={id} {e:?}"));
+                    }
+                    status.phase(self.phase.clone());
+                    let _ = reply.send(Err(e));
+                    return None;
+                }
+                let ApplyError::Prepare(e) = e else {
+                    unreachable!()
+                };
                 if self.saving {
                     status.config_busy.store(false, Ordering::Release);
                     status.state.lock().unwrap().disk_result = "save failed";
@@ -445,8 +566,13 @@ impl Lifecycle {
             }
         }
     }
-    fn applied(&mut self, status: &Status, log: &mut Log) {
-        status.config_busy.store(false, Ordering::Release);
+    fn applied(
+        &mut self,
+        status: &Status,
+        log: &mut Log,
+        config: ValidatedConfig,
+    ) -> Arc<ValidatedConfig> {
+        let config = Arc::new(config);
         self.generation += 1;
         self.phase = format!("Receiving | generation {}", self.generation);
         log.record(
@@ -457,7 +583,18 @@ impl Lifecycle {
                 self.request, self.generation
             ),
         );
-        status.phase(self.phase.clone());
+        {
+            let mut state = status.state.lock().unwrap();
+            state.generation = self.generation;
+            state.applied = Some(config.clone());
+            state.phase = self.phase.clone();
+            status.config_busy.store(false, Ordering::Release);
+        }
+        status.changed();
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Ok(self.generation));
+        }
+        config
     }
 }
 
@@ -717,7 +854,7 @@ mod tests {
         let mut log = Log::open(folder.join("logs"), |_| {}).unwrap();
         let (_tx, reload) = mpsc::channel(1);
         let mut life = Lifecycle::new(folder.clone(), reload);
-        life.applied(&status, &mut log);
+        life.applied(&status, &mut log, startup::read(&folder).unwrap());
         let save = |base| {
             let (reply, rx) = tokio::sync::oneshot::channel();
             (
@@ -783,7 +920,11 @@ mod tests {
             let (_halt, mut halt) = mpsc::channel(1);
             let (_reload, reload) = mpsc::channel(1);
             let mut life = Lifecycle::new(folder.clone(), reload);
-            life.applied(&status, &mut log);
+            life.applied(
+                &status,
+                &mut log,
+                ValidatedConfig::from_json(&cfg.to_json().unwrap()).unwrap(),
+            );
             let (exit, mut stop) = watch::channel(false);
             let mut rx = Receiver::new(cfg.config().osc.receive.clone()).unwrap();
             let tx = Sender::new().await.unwrap();
@@ -806,8 +947,8 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(next.is_some(), !exit_first);
-            if next.is_some() {
-                life.applied(&status, &mut log);
+            if let Some(next) = next {
+                life.applied(&status, &mut log, next);
                 exit.send_replace(true);
                 assert!(
                     listen(

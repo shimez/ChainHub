@@ -162,7 +162,14 @@ unsafe fn show_menu(hwnd: HWND) {
                     && !*app.exit.borrow()
                 {
                     app.web_error = None;
-                    if webui::Server::open(&mut app.web, app.notifications.clone()).is_err() {
+                    if webui::Server::open(
+                        &mut app.web,
+                        app.notifications.clone(),
+                        app.status.clone(),
+                        app.reload.clone(),
+                    )
+                    .is_err()
+                    {
                         PostMessageW(hwnd, WEB_ERROR, 0, 0);
                     }
                 }
