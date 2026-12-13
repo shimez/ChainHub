@@ -2,6 +2,7 @@ import {api, decode, encode, fixed, osc, wait, stop, chain, trigger} from "./con
 
 let saved, draft, base, appliedSettings;
 let busy = false, pending = false, dirty = false;
+let unsupported = false;
 let tab = "chains", expanded = -1;
 const selected = {chains:null,triggers:null};
 const $ = selector => document.querySelector(selector);
@@ -59,9 +60,10 @@ function updateBar(note) {
   $("#message").innerHTML = icon(dirty || pending ? "edit" : "check") +
     esc(note || (draft ? message : "設定未取得"));
   $("#retry").hidden = !pending || dirty;
-  $("#discard").disabled = $("#save").disabled = busy || !dirty;
-  $("#retry").disabled = $("#refresh").disabled = $("#status").disabled = busy;
-  main.inert = $("nav").inert = busy;
+  $("#discard").disabled = $("#save").disabled = busy || unsupported || !dirty;
+  $("#retry").disabled = busy || unsupported;
+  $("#refresh").disabled = $("#status").disabled = busy;
+  main.inert = $("nav").inert = busy || unsupported;
 }
 function showDialog(heading, text, confirmLabel, onConfirm) {
   $("#question").textContent = heading;
@@ -331,16 +333,21 @@ async function load() {
   try {
     const view = await api("config");
     if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
-    saved = decode(view.config);
+    // Never bind an older draft to a new revision on a partial decode failure.
+    unsupported = true;
+    const disk = decode(view.config);
+    const applied = view.applied && decode(view.applied);
+    unsupported = false;
+    saved = disk;
     base = {generation:view.generation, revision:view.revision};
-    appliedSettings = view.applied && decode(view.applied).settings;
+    appliedSettings = applied?.settings;
     const s = await status();
     pending = JSON.stringify(view.config) !== JSON.stringify(view.applied) || s?.receiving === false;
     resetDraft();
     notice(pending ? "保存済み設定が適用中の設定と異なるか、受信が停止しています。内容を確認して再適用してください。" : "");
   } catch (e) {
     if (!draft) main.textContent = "「設定を再取得」で再試行できます。";
-    notice(`設定取得失敗：${e.message}`);
+    notice(`設定取得失敗：${e.message}` + (unsupported ? "\nこの画面では編集・保存できません。設定を確認して再取得してください。" : ""));
     await status();
   } finally {
     busy = false;

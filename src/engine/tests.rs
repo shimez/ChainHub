@@ -2,6 +2,8 @@ use super::*;
 use chainhub::{config::RawConfig, value::ValueSource};
 use std::{fs, num::NonZeroUsize};
 
+mod calls;
+
 fn arg(n: usize) -> ValueSource {
     ValueSource::InputArgument {
         index: NonZeroUsize::new(n).unwrap(),
@@ -195,9 +197,9 @@ fn restart_removes_deadline_before_new_context() {
             assert_eq!(e.counts(), [1, 0, 1, 0]);
         }
         e.expire(now + Duration::from_millis(3_600_001), log);
-        assert_eq!(e.runs[&id].key.pc, 0);
+        assert_eq!(e.runs[&id].current.pc, 0);
         e.expire(e.deadline().unwrap(), log);
-        assert_eq!(e.runs[&id].key.pc, 1);
+        assert_eq!(e.runs[&id].current.pc, 1);
         e.stop("tray", || false, log);
         assert_eq!(e.counts(), [0; 4]);
     });
@@ -223,7 +225,7 @@ fn stale_write_hint_retries_only_current_bytes_and_success_advances_once() {
             log,
         );
         assert_eq!(e.counts(), [1, 0, 0, 1]);
-        assert_eq!((e.runs[&id].key.serial, e.runs[&id].key.pc), (2, 0));
+        assert_eq!((e.runs[&id].key.serial, e.runs[&id].current.pc), (2, 0));
         e.writable(
             |b, _| {
                 check(b);
@@ -232,7 +234,7 @@ fn stale_write_hint_retries_only_current_bytes_and_success_advances_once() {
             log,
         );
         e.writable(no_send, log);
-        assert_eq!(e.runs[&id].key.pc, 1);
+        assert_eq!(e.runs[&id].current.pc, 1);
         assert_eq!(e.counts(), [1, 1, 0, 0]);
     });
 }
@@ -262,7 +264,7 @@ fn both_orders_of_wakeup_and_stop() {
                 );
                 assert_eq!(sent, usize::from(!timer && !stop_first));
                 if !stop_first {
-                    assert_eq!(e.runs[&id].key.pc, 1);
+                    assert_eq!(e.runs[&id].current.pc, 1);
                     e.stop("tray", || false, log)
                 }
                 e.step(now, || false, no_send, log);
@@ -290,7 +292,7 @@ fn stop_action_winner_follows_ready_order_and_exit_never_restarts() {
             e.request(b, input(32), log);
             e.step(now, || false, no_send, log);
             assert_eq!(e.counts(), [1, 1, 0, 0]);
-            assert_eq!(e.runs[&a].key.pc, 1);
+            assert_eq!(e.runs[&a].current.pc, 1);
             e.step(
                 now,
                 || false,

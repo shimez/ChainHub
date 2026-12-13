@@ -175,6 +175,9 @@ fn action(node: Node) -> Result<Action, ConfigError> {
             duration_ms: source(o.take("duration_ms")?)?,
         },
         "stop_all_chains" => Action::StopAllChains,
+        "call_chain" => Action::CallChain {
+            chain_id: ChainId(uuid(o.take("chain_id")?)?),
+        },
         _ => return Err(ConfigError::new(tag.path, "unknown action kind")),
     };
     o.finish(action)

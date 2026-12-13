@@ -15,21 +15,27 @@ use uuid::Uuid;
 #[cfg(test)]
 mod tests;
 
-/// Tickets never cross an Engine (one immutable configuration). pc and serial
-/// distinguish retries of this action from actions of a replacement execution.
+/// One ticket per root execution, never shared between configuration generations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ticket {
     chain: ChainId,
     serial: u64,
-    pc: usize,
 }
+// Each new suspension gets a fresh identity, even on a second visit to
+// the same callee and action. Retries keep the original registration.
+type Registration = Rc<Ticket>;
 enum Phase {
     Ready,
-    Waiting(Instant),
-    Sending(Vec<u8>, Endpoint),
+    Waiting(Instant, Registration),
+    Sending(Vec<u8>, Endpoint, Registration),
+}
+struct Frame<'a> {
+    chain: &'a Chain,
+    pc: usize,
 }
 struct Run<'a> {
-    chain: &'a Chain,
+    current: Frame<'a>,
+    callers: Vec<Frame<'a>>,
     key: Ticket,
     input: Rc<[Value]>,
     phase: Phase,
@@ -40,8 +46,8 @@ pub struct Engine<'a> {
     next: u64,
     runs: HashMap<ChainId, Run<'a>>,
     ready: VecDeque<Ticket>,
-    deadlines: BTreeMap<(Instant, u64), Ticket>,
-    writes: VecDeque<Ticket>,
+    deadlines: BTreeMap<(Instant, u64), Registration>,
+    writes: VecDeque<Registration>,
     exiting: bool,
 }
 
@@ -65,16 +71,27 @@ impl<'a> Engine<'a> {
             exiting: false,
         }
     }
-    fn event(&self, log: &mut Log, level: &str, key: Ticket, msg: impl fmt::Display) {
+    fn event(&self, log: &mut Log, level: &str, run: &Run<'_>, msg: impl fmt::Display) {
+        let frame = &run.current;
+        let caller = if level == "ERROR" || level == "DEBUG" {
+            run.callers.last().map(|f| (f.chain.id(), f.pc + 1))
+        } else {
+            None
+        };
         log.record(
             level,
             "engine",
             format_args!(
-                "exec={}:{} chain={:?} action={} {msg}",
+                "exec={}:{} root={:?} chain={:?} action={}{} {msg}",
                 self.session,
-                key.serial,
-                key.chain,
-                key.pc + 1
+                run.key.serial,
+                run.key.chain,
+                frame.chain.id(),
+                frame.pc + 1,
+                fmt::from_fn(|f| match caller {
+                    Some((id, pos)) => write!(f, " caller={id:?}:{pos}"),
+                    None => Ok(()),
+                })
             ),
         );
     }
@@ -110,19 +127,19 @@ impl<'a> Engine<'a> {
         if let Some(old) = self.runs.get(&id) {
             if chain.retrigger == Retrigger::Ignore {
                 if self.debug() {
-                    self.event(log, "DEBUG", old.key, "ignore")
+                    self.event(log, "DEBUG", old, "ignore")
                 }
                 return;
             }
             let old = self.runs.remove(&id).unwrap();
             match old.phase {
                 Phase::Ready => self.ready.retain(|k| *k != old.key),
-                Phase::Waiting(d) => {
+                Phase::Waiting(d, _) => {
                     self.deadlines.remove(&(d, old.key.serial));
                 }
-                Phase::Sending(..) => self.writes.retain(|k| *k != old.key),
+                Phase::Sending(..) => self.writes.retain(|k| **k != old.key),
             }
-            self.event(log, "INFO", old.key, "stopped: restart");
+            self.event(log, "INFO", &old, "stopped: restart");
         }
         self.next = self
             .next
@@ -131,22 +148,20 @@ impl<'a> Engine<'a> {
         let key = Ticket {
             chain: id,
             serial: self.next,
-            pc: 0,
         };
-        self.event(log, "INFO", key, "started");
-        self.schedule(
-            Run {
-                chain,
-                key,
-                input,
-                phase: Phase::Ready,
-            },
-            log,
-        );
+        let run = Run {
+            current: Frame { chain, pc: 0 },
+            callers: Vec::new(),
+            key,
+            input,
+            phase: Phase::Ready,
+        };
+        self.event(log, "INFO", &run, "started");
+        self.schedule(run, log);
     }
     fn schedule(&mut self, mut run: Run<'a>, log: &mut Log) {
-        if run.key.pc == run.chain.actions.len() {
-            self.event(log, "INFO", run.key, "completed");
+        if run.callers.is_empty() && run.current.pc == run.current.chain.actions.len() {
+            self.event(log, "INFO", &run, "completed");
             return;
         }
         run.phase = Phase::Ready;
@@ -155,9 +170,9 @@ impl<'a> Engine<'a> {
     }
     fn advance(&mut self, mut run: Run<'a>, log: &mut Log) {
         if self.debug() {
-            self.event(log, "DEBUG", run.key, "action completed")
+            self.event(log, "DEBUG", &run, "action completed")
         }
-        run.key.pc += 1;
+        run.current.pc += 1;
         self.schedule(run, log);
     }
     pub fn stop(&mut self, reason: &str, exiting: impl Fn() -> bool, log: &mut Log) {
@@ -166,7 +181,7 @@ impl<'a> Engine<'a> {
         self.deadlines.clear();
         for (_, run) in std::mem::take(&mut self.runs) {
             self.exiting |= exiting();
-            self.event(log, "INFO", run.key, format_args!("stopped: {reason}"))
+            self.event(log, "INFO", &run, format_args!("stopped: {reason}"))
         }
     }
     pub fn terminate(&mut self, reason: &str, log: &mut Log) {
@@ -174,33 +189,48 @@ impl<'a> Engine<'a> {
         self.stop(reason, || true, log)
     }
     pub fn expire(&mut self, now: Instant, log: &mut Log) {
-        let Some((&(deadline, serial), &key)) = self.deadlines.first_key_value() else {
+        let Some(deadline) = self.deadline() else {
             return;
         };
         if now < deadline {
             return;
         }
-        self.deadlines.remove(&(deadline, serial));
-        if self
-            .runs
-            .get(&key.chain)
-            .is_some_and(|r| r.key == key && matches!(r.phase,Phase::Waiting(d) if d==deadline))
+        let (_, key) = self.deadlines.pop_first().unwrap();
+        self.finish_wait(deadline, key, log);
+    }
+    fn finish_wait(&mut self, deadline: Instant, key: Registration, log: &mut Log) {
+        if let Some(run) = self.runs.get(&key.chain)
+            && run.key == *key
+            && let Phase::Waiting(d, reg) = &run.phase
+            && *d == deadline
+            && Rc::ptr_eq(reg, &key)
         {
             let run = self.runs.remove(&key.chain).unwrap();
             if self.debug() {
-                self.event(log, "DEBUG", key, "wait ended")
+                self.event(log, "DEBUG", &run, "wait ended")
             }
             self.advance(run, log)
         }
     }
-    fn send(&mut self, run: Run<'a>, result: io::Result<()>, log: &mut Log) {
+    fn send(
+        &mut self,
+        mut run: Run<'a>,
+        send: impl FnOnce(&[u8], &Endpoint) -> io::Result<()>,
+        bytes: Vec<u8>,
+        target: Endpoint,
+        retry: Option<Registration>,
+        log: &mut Log,
+    ) {
+        let result = send(&bytes, &target);
         match result {
             Ok(()) => self.advance(run, log),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                self.writes.push_back(run.key);
+                let reg = retry.unwrap_or_else(|| Rc::new(run.key));
+                self.writes.push_back(reg.clone());
+                run.phase = Phase::Sending(bytes, target, reg);
                 self.runs.insert(run.key.chain, run);
             }
-            Err(e) => self.event(log, "ERROR", run.key, format_args!("send failed: {e}")),
+            Err(e) => self.event(log, "ERROR", &run, format_args!("send failed: {e}")),
         }
     }
     pub fn writable(
@@ -212,12 +242,17 @@ impl<'a> Engine<'a> {
             return;
         };
         if let Some(run) = self.runs.get(&key.chain)
-            && run.key == key
-            && let Phase::Sending(bytes, target) = &run.phase
+            && run.key == *key
+            && let Phase::Sending(_, _, reg) = &run.phase
+            && Rc::ptr_eq(reg, &key)
         {
-            let result = send(bytes, target);
-            let run = self.runs.remove(&key.chain).unwrap();
-            self.send(run, result, log);
+            let mut run = self.runs.remove(&key.chain).unwrap();
+            let Phase::Sending(bytes, target, reg) =
+                std::mem::replace(&mut run.phase, Phase::Ready)
+            else {
+                unreachable!()
+            };
+            self.send(run, send, bytes, target, Some(reg), log);
         }
     }
     pub fn step(
@@ -232,17 +267,37 @@ impl<'a> Engine<'a> {
         };
         let mut run = self.runs.remove(&key.chain).expect("ready registration");
         debug_assert_eq!(run.key, key);
-        let action = &run.chain.actions[key.pc];
+        // Returning is itself a FIFO step, including for empty callees.
+        let Some(action) = run.current.chain.actions.get(run.current.pc) else {
+            if self.debug() {
+                self.event(log, "DEBUG", &run, "return");
+            }
+            run.current = run.callers.pop().expect("only callees queue a return");
+            self.advance(run, log);
+            return;
+        };
         if self.debug() {
-            self.event(log, "DEBUG", key, "action started")
+            self.event(log, "DEBUG", &run, "action started")
         }
         match action {
+            Action::CallChain { chain_id } => {
+                let chain = self
+                    .config
+                    .chain(*chain_id)
+                    .expect("validated call reference");
+                run.callers.push(run.current);
+                run.current = Frame { chain, pc: 0 };
+                if self.debug() {
+                    self.event(log, "DEBUG", &run, "call");
+                }
+                self.schedule(run, log);
+            }
             Action::StopAllChains => {
                 // The issuing slot is held locally until all other slots are gone.
                 self.stop("stop action", &exiting, log);
                 if self.exiting || exiting() {
                     self.exiting = true;
-                    self.event(log, "INFO", key, "stopped: exit")
+                    self.event(log, "INFO", &run, "stopped: exit")
                 } else {
                     self.advance(run, log);
                 }
@@ -254,16 +309,17 @@ impl<'a> Engine<'a> {
                             self.event(
                                 log,
                                 "DEBUG",
-                                key,
+                                &run,
                                 format_args!("resolved {duration_ms:?}={ms}; wait started"),
                             )
                         }
                         let until = now + Duration::from_millis(ms.into());
-                        run.phase = Phase::Waiting(until);
-                        self.deadlines.insert((until, key.serial), key);
+                        let reg = Rc::new(key);
+                        run.phase = Phase::Waiting(until, reg.clone());
+                        self.deadlines.insert((until, key.serial), reg);
                         self.runs.insert(key.chain, run);
                     }
-                    Err(e) => self.event(log, "ERROR", key, e),
+                    Err(e) => self.event(log, "ERROR", &run, e),
                 }
             }
             Action::Osc {
@@ -272,7 +328,7 @@ impl<'a> Engine<'a> {
                 destination_override,
             } => {
                 if arguments.len() > osc::MAX_DATAGRAM {
-                    self.event(log, "ERROR", key, "message too large");
+                    self.event(log, "ERROR", &run, "message too large");
                     return;
                 }
                 let mut values = Vec::with_capacity(arguments.len());
@@ -280,7 +336,7 @@ impl<'a> Engine<'a> {
                     match source.resolve(&run.input) {
                         Ok(v) => values.push(v),
                         Err(e) => {
-                            self.event(log, "ERROR", key, e);
+                            self.event(log, "ERROR", &run, e);
                             return;
                         }
                     }
@@ -292,7 +348,7 @@ impl<'a> Engine<'a> {
                     self.event(
                         log,
                         "DEBUG",
-                        key,
+                        &run,
                         format_args!(
                             "resolved {arguments:?} -> {values:?}; send {}:{} {address}",
                             target.ip, target.port
@@ -300,12 +356,8 @@ impl<'a> Engine<'a> {
                     )
                 }
                 match osc::encode_values(address, values.iter().copied()) {
-                    Ok(bytes) => {
-                        let result = send(&bytes, target);
-                        run.phase = Phase::Sending(bytes, target.clone());
-                        self.send(run, result, log);
-                    }
-                    Err(e) => self.event(log, "ERROR", key, e),
+                    Ok(bytes) => self.send(run, send, bytes, target.clone(), None, log),
+                    Err(e) => self.event(log, "ERROR", &run, e),
                 }
             }
         }

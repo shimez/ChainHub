@@ -1,3 +1,4 @@
+mod calls;
 mod json;
 
 use crate::value::{Value, ValueSource};
@@ -63,6 +64,9 @@ pub enum Action {
         duration_ms: ValueSource,
     },
     StopAllChains,
+    CallChain {
+        chain_id: ChainId,
+    },
 }
 
 impl Action {
@@ -237,6 +241,18 @@ impl RawConfig {
                 related_triggers,
             });
         }
+        for (i, caller) in self.chains.iter().enumerate() {
+            if let Some(j) = caller
+                .actions
+                .iter()
+                .position(|a| matches!(a, Action::CallChain { chain_id } if *chain_id == id))
+            {
+                return Err(ConfigError::new(
+                    format!("chains[{i}].actions[{j}].chain_id"),
+                    format!("chain {} is called by {}", id.0, caller.id.0),
+                ));
+            }
+        }
         Ok(self
             .chains
             .iter()
@@ -252,6 +268,7 @@ impl RawConfig {
             ));
         }
         let mut chains = HashMap::new();
+        let mut has_calls = false;
         for (i, chain) in self.chains.iter().enumerate() {
             let p = format!("chains[{i}]");
             if chains.insert(chain.id, i).is_some() {
@@ -261,6 +278,7 @@ impl RawConfig {
             for (j, action) in chain.actions.iter().enumerate() {
                 let p = format!("{p}.actions[{j}]");
                 match action {
+                    Action::CallChain { .. } => has_calls = true,
                     Action::Osc {
                         address, arguments, ..
                     } => {
@@ -284,6 +302,9 @@ impl RawConfig {
                     | Action::StopAllChains => {}
                 }
             }
+        }
+        if has_calls {
+            calls::validate(&self.chains, &chains)?;
         }
         let mut ids = HashSet::new();
         let mut by_address: HashMap<String, Vec<usize>> = HashMap::new();
