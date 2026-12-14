@@ -5,6 +5,8 @@ ChainHubは、OSC受信をきっかけにAction Chainを実行するWindows常�
 
 2026年12月14日、統合検証（2-F）が完了し、Phase 2全体が正式に受け入れられました。WebUIで、別のChainを呼び出す「Call Chain」と、指定回数だけ処理を繰り返す「Loop」を組み合わせて設定できます。
 
+2026年12月14日、WebUIの改善と統合確認（2.1-F）が完了し、Phase 2.1全体が正式に受け入れられました。次工程はPhase 3（OBS WebSocket対応）で、着手承認待ちです。
+
 WindowsのRust開発環境（stable MSVC、Visual C++ビルドツールとWindows SDK）で、
 プロジェクト直下から `cargo build --release --locked` を実行します。
 `target\release\chainhub.exe` を起動すると、ウィンドウを開かず通知領域に常駐します。
@@ -13,4 +15,7 @@ WindowsのRust開発環境（stable MSVC、Visual C++ビルドツールとWindow
 
 `Open WebUI` を選ぶと、このPCからのみアクセスできる設定画面が既定のブラウザで開きます。
 `Action Chains`、`Triggers`、`Settings` の3タブで設定を編集し、画面右上で動作状態を確認できます。
+`Action Chains` では階層番号と挿入ガイドを見ながらActionやLoopをドラッグ＆ドロップで移動でき、Loopは中身ごと複製できます。Call Chainの候補には循環参照で選べない理由が表示され、入力エラー時には修正箇所を確認できます。
+OSC ActionのAddressは自由入力のほか、VRChat用カタログ（11カテゴリ・112件）から選べます。複数引数にも対応し、推奨構成の生成や引数の上下移動ができます。
+
 「保存・適用」で全タブの変更を一括保存し、適用時に実行中のすべてのChainを停止します。保存に成功して適用に失敗した場合は、原因を解消してから保存済み設定を再適用できます。
