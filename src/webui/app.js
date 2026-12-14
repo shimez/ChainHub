@@ -1,4 +1,5 @@
 import {api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
+import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
 
 let saved, draft, base, appliedSettings;
 let busy = false, pending = false, stopped = false, dirty = false;
@@ -188,7 +189,9 @@ function details(a, references, path) {
       ${v.source === "Loop Index" ? indexHint(parent,"・ms") : v.source === "Fixed Value" ? field(v,"value","待機時間（1～3,600,000 ms）") : field(v,"index","参照番号（1始まり・Int32）")}</div>`;
   }
   if (a.kind !== "OSC") return "<p>他の実行中のChainを停止し、このChainの後続Actionは継続します。</p>";
-  return field(a,"address","OSC Address") + argumentsEditor(a,false,parent) +
+  return `<div class="osc-address">${field(a,"address","OSC Address")}
+      ${button(`pick:${path}`,"一覧から選択",null,"mini")}</div>
+    <p class="osc-hint">${esc(addressHint(a))}</p>` + argumentsEditor(a,false,parent) +
     field(a,"override","Destination Override（送信先を個別に指定）") +
     (a.override ? `<div class="fields">${field(a,"ip","IPv4")}${field(a,"port","ポート")}</div>` :
       `<p class="hint">既定の送信先：${esc(draft.settings.ip)}:${esc(draft.settings.destination)}</p>`);
@@ -374,6 +377,7 @@ main.oninput = e => {
     if (tab !== "settings") $("aside").outerHTML = sidebar();
     const path = e.target.closest(".card")?.dataset.index;
     if (path) cardAt(path).querySelector(".detail").textContent = summary(at(path));
+    if (path && key === "address") cardAt(path).querySelector(".osc-hint").textContent = addressHint(obj);
     updateBar();
   }
 };
@@ -383,6 +387,17 @@ main.onclick = e => {
   const [action,id,position] = target.dataset.action.split(":");
   const i = Number(id), item = current();
   switch (action) {
+    case "pick":
+      return openPicker(at(id),change => {
+        const finish = apply => {
+          apply();
+          render();
+          cardAt(id).querySelector(".osc-address button").focus();
+        };
+        if (change.replace) return confirmStructure(change,finish);
+        if (change.confirmation) showDialog("引数型と値の変更",change.confirmation,"変更する",() => finish(change.apply));
+        else finish(change.apply);
+      });
     case "select": return navigate(tab,id);
     case "ref": return navigate("triggers",id);
     case "target": return navigate("chains",id);
@@ -719,7 +734,7 @@ function validationError(e) {
   control.closest(".card,section").classList.add("invalid");
   control.setAttribute("aria-invalid","true");
   control.setAttribute("aria-describedby",error.id);
-  (control.closest(".args,.fields") || control.closest("label") || control).after(error);
+  (control.closest(".args,.fields,.osc-address") || control.closest("label") || control).after(error);
   control.scrollIntoView({block:"center"});
 }
 

@@ -188,6 +188,14 @@ fn router(session: Arc<Session>, api: api::Api) -> Router {
             get(async || script(include_str!("webui/config.js"))),
         )
         .route(
+            "/osc-catalog.js",
+            get(async || script(include_str!("webui/osc-catalog.js"))),
+        )
+        .route(
+            "/osc-picker.js",
+            get(async || script(include_str!("webui/osc-picker.js"))),
+        )
+        .route(
             "/style.css",
             get(async || {
                 (

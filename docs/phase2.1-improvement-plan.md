@@ -87,9 +87,9 @@ ChainPad `8227229` の `web/loop-editor.js` と `web/index.html` の挿入領域
 
 ### 2.1-D｜UI-04：VRChat OSC Address入力補助（Q5：B案）
 
-ChainPad `8227229` の `web/osc-addresses.js`、`web/action-ui.js`、`web/index.html` を移植基準とする。対象はLoop内を含む**OSC Actionのみ**。自由入力を維持し、「一覧から選択」で87件・11カテゴリの固定候補を開く。日本語名・Address・説明文の部分一致検索（英字の大小を区別しない）とカテゴリ絞り込みを併用できる。件数・該当なし・推奨型・値の例や値域・操作上の注意を表示し、自由入力でもAddressの完全一致時に説明を表示する。
+ChainPad `8227229` の `web/osc-addresses.js`、`web/action-ui.js`、`web/index.html` を移植基準とする。対象はLoop内を含む**OSC Actionのみ**。自由入力を維持し、「一覧から選択」で既存の単一引数87件と追加の複数引数25件（計112件・11カテゴリ）を開く。日本語名・Address・説明文の部分一致検索（英字の大小を区別しない）とカテゴリ絞り込みを併用できる。件数・該当なし・推奨型・値の例や値域・操作上の注意を表示し、自由入力でもAddressの完全一致時に説明を表示する。
 
-`int` / `float` / `bool` / `string` は Int32 / Float32 / Bool / String に対応させる。選択を確定するまで編集内容に書き込まない。次表は候補選択時だけに適用し、自由入力では引数を変更しない。
+`int` / `float` / `bool` / `string` は Int32 / Float32 / Bool / String に対応させる。選択を確定するまで編集内容に書き込まない。次表は単一引数候補の選択時だけに適用し、自由入力では引数を変更しない。
 
 | 現在の引数 | Addressとともに反映する内容 |
 |---|---|
@@ -102,11 +102,17 @@ ChainPad `8227229` の `web/osc-addresses.js`、`web/action-ui.js`、`web/index.
 
 型別初期値はInt32／Float32が `0`、Boolが `false`、Stringが空文字。推奨値とは区別する。一覧・型変更確認の取消時はAddressも引数も変更せず、未保存状態を維持する。Destination Override等には触れない。選択だけでは保存・適用・OSC送信しない。
 
+**複数引数の追加承認：** カタログ内で引数を順序付きで定義し、一覧と完全一致時に個数・型・意味・必須／任意・使用例・注意を表示する。設定形式は変更しない。
+
+- 引数なしなら必須分をFixed Valueで生成する。`/chatbox/input` は本文（String）と即時送信（Bool）の2個。通知音（Bool）は即時送信時のみ有効なので省略し、VRChat既定のtrueを使う。視線のゼロベクトル・距離ゼロを避け、視線ベクトルのZと注視距離だけは1で初期化する。
+- 全てFixed Valueで個数・順序・型が適合すれば、任意引数の有無を問わず値を保持する。それ以外は変更前後の構成・値・参照と破棄の影響を示し、「Addressのみ変更」を既定に、推奨構成への置換・取消を選べるようにする。Input Argument・Loop Indexを含め、明示的な置換時のみ引数を作り直す。取消時は未保存状態を含め変更しない。
+- 追加調査（2026-12-14）：下記Wiki 71908と公式Docs（2025-11-13版）の[チャット](https://docs.vrchat.com/docs/osc-as-input-controller)、[トラッカー](https://docs.vrchat.com/docs/osc-trackers)（1～8・headのposition/rotationを具体化）、[視線](https://docs.vrchat.com/docs/osc-eye-tracking)6方式、および[2026.1.2](https://docs.vrchat.com/docs/vrchat-202612)の頭部補正を参照。入力方向と型順の明確なもののみ採用。[2025.3.3](https://docs.vrchat.com/docs/vrchat-202533)とWikiで方向の記載が異なる `/usercamera/Pose`、読取専用の `/tracking/vrsystem/…/pose`、[単一Blobの顔入力](https://creators.vrchat.com/avatars/face-tracking/osc)は除外。
+
 カタログデータと検索・描画・反映処理を分け、既存の静的配信とブラウザ内処理を使う。Press / Release前提の説明は送信値と操作順に書き換え、実機未確認・条件付きの注記を保つ。VRChat固有の型や値域は補助情報とし、コアの制約にしない。
 
 再利用コードにはChainPadのMIT著作権・許諾表示を保持する。説明データには[VRChat Docs](https://docs.vrchat.com/docs/osc-as-input-controller)、[VRChat Wiki contributors（参照版71908）](https://wiki.vrchat.com/index.php?title=OSC&oldid=71908)、[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)を明示する。Wiki由来の説明の日本語要約・再構成とChainHub向け変更を記し、改変した当該データの同ライセンス表示を維持する。一覧から出典と変更内容を確認できるようにする。
 
-**完了条件・確認：** 件数・カテゴリ・Address重複なし・型対応、検索・絞り込み、上表6経路、取消、付随設定保持、権利表示を確認する。実ブラウザで自由入力・選択・確認取消・フォーカス復帰、Triggerに補助が出ないこと、保存・再取得を確認。代表4型の送信はFまでにループバックで一度確認する。87件のVRChat実機再検証は求めない。
+**完了条件・確認：** 件数・カテゴリ・Address重複なし・型対応、検索・絞り込み、上表6経路、取消、付随設定保持、権利表示を確認する。実ブラウザで自由入力・選択・確認取消・フォーカス復帰、Triggerに補助が出ないこと、保存・再取得を確認。複数引数は生成・任意引数の有無・参照保持・明示置換・取消を確認し、`/chatbox/input` を実ブラウザで保存・適用・再取得する。代表例のUDP引数数・順序・型・値をループバックで照合し、Fまでの代表4型の送信確認にも再利用する。全件のVRChat実機検証は求めない。
 
 ### 2.1-E｜UI-07：複製とOSC引数の並べ替え（Q6：A案）
 
