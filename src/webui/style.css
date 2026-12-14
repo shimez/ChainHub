@@ -38,8 +38,9 @@ button.primary:hover:not(:disabled) { background:#90efda; color:#10231f }
 #retry:not([hidden]) + #discard { display:none }
 .bar { flex-wrap:wrap }
 #message { overflow-wrap:anywhere }
-.card.invalid, [aria-invalid=true] { border-color:#ff9d99 }
-section.invalid { border-color:#ff9d99 }
+.card.invalid, section.invalid, main [aria-invalid=true] { border-color:#ff9d99 }
+#input-error { margin:8px 0; border-left:3px solid; padding:6px 10px; background:#422932; font-weight:600 }
+option:disabled { color:#909aaa }
 #status small { font:13px Consolas,monospace; margin-left:6px }
 nav { gap:24px; overflow:auto }
 nav button { border-radius:0; padding:12px 6px 14px; white-space:nowrap; font-size:15px; border-bottom:3px solid transparent }
@@ -59,6 +60,8 @@ aside>.add { margin-top:10px }
 section { padding:22px 24px }
 .fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr)); gap:14px; margin:18px 0 }
 .identity { grid-template-columns:minmax(0,2fr) minmax(142px,1fr) }
+.retrigger { grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr)); margin-bottom:6px }
+.retrigger + .hint { margin-top:0 }
 label { display:block; min-width:0 }
 input,select { width:100%; display:block; margin-top:6px; padding:8px 10px; height:40px; font-size:14px; color:var(--text); accent-color:var(--accent) }
 input[type=checkbox] { width:17px; height:17px; margin:0 }

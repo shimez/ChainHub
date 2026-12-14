@@ -1,7 +1,7 @@
 import {api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 
 let saved, draft, base, appliedSettings;
-let busy = false, pending = false, dirty = false;
+let busy = false, pending = false, stopped = false, dirty = false;
 let unsupported = false;
 let tab = "chains", expanded = "";
 // Keep sibling destinations visible while editing or dragging between Loops.
@@ -74,13 +74,20 @@ function callEditor(action, references) {
   for (const id of excluded) {
     for (const {caller} of references.get(id) || []) excluded.add(caller.id);
   }
-  const options = draft.chains.filter(c => !excluded.has(c.id)).map(c => [c.id,title(c,draft.chains)]);
-  const hint = options.length ? "受信引数をそのまま引き継ぎ、呼び出し先の完了後に次へ進みます。" :
-    "選択できるChainがありません。新しいChainを追加してください。";
-  if (!action.target) options.unshift(["","Chainを選択"]);
+  const options = draft.chains.filter(c => c.id !== selected.chains).map(c => {
+    const cycle = excluded.has(c.id);
+    return [c.id,title(c,draft.chains)+(cycle ? "（循環参照）" : ""),cycle];
+  });
+  const hint = options.some(([, ,disabled]) => !disabled) ?
+    "受信引数をそのまま引き継ぎ、呼び出し先の完了後に次へ進みます。" :
+    "選択できるChainがありません。新しいChainを追加するか、呼び出し関係を変更してください。";
+  // Keep an invalid reference in the draft without displaying the first valid target.
+  const selfReference = action.target === selected.chains;
+  if (selfReference) options.unshift(["","参照先が不正です。選び直してください。"]);
+  else if (!action.target) options.unshift(["","Chainを選択"]);
   return field(action,"target","呼び出し先Chain",options) +
     `<p class="hint">${hint}</p>` +
-    (action.target ? button(`target:${action.target}`,"呼び出し先を編集","chains","mini") : "");
+    (action.target && !selfReference ? button(`target:${action.target}`,"呼び出し先を編集","chains","mini") : "");
 }
 function button(action, text, symbol, cls = "", disabled = false) {
   return `<button data-action="${action}" class="${cls}" ${disabled ? "disabled" : ""}>${symbol ? icon(symbol) : ""}${text}</button>`;
@@ -96,8 +103,8 @@ function field(obj, key, label, options, compact = false) {
   if (typeof obj[key] === "boolean") return `<label class="choice"><input type="checkbox" ${attrs} ${obj[key] ? "checked" : ""}>${label}</label>`;
   const control = options
     ? `<select ${attrs}>${options.map(option => {
-      const [value,text] = Array.isArray(option) ? option : [option,option];
-      return `<option value="${esc(value)}" ${obj[key] === value ? "selected" : ""}>${esc(text)}</option>`;
+      const [value,text,disabled] = Array.isArray(option) ? option : [option,option];
+      return `<option value="${esc(value)}" ${obj[key] === value ? "selected" : ""} ${disabled ? "disabled" : ""}>${esc(text)}</option>`;
     }).join("")}</select>`
     : `<input ${attrs} value="${esc(obj[key])}" autocomplete="off" spellcheck="false">`;
   return `<label>${compact ? "" : label}${control}</label>`;
@@ -108,7 +115,7 @@ function updateBar(note) {
   const message = dirty ? "未保存の変更あり" : pending ? "保存済み・未適用" : "変更なし";
   $("#message").innerHTML = icon(dirty || pending ? "edit" : "check") +
     esc(note || (draft ? message : "設定未取得"));
-  $("#retry").hidden = !pending || dirty;
+  $("#retry").hidden = !(pending || stopped) || dirty || !saved;
   $("#discard").disabled = $("#save").disabled = busy || unsupported || !dirty;
   $("#retry").disabled = busy || unsupported;
   $("#refresh").disabled = $("#status").disabled = busy;
@@ -213,7 +220,10 @@ function chainEditor(c) {
   const calls = callReferences();
   const callers = calls.get(c.id) || [];
   return `<div class="row"><h2>Chainの編集</h2><span class="push"></span>${tool("delete","Chainを削除","trash")}</div>
-    <div class="fields identity">${field(c,"name","Chain名")}${field(c,"mode","再トリガー時",["Ignore","Restart"])}</div>
+    <div class="fields retrigger">${field(c,"name","Chain名")}${field(c,"mode","実行中に再度トリガーされた場合",[
+      ["Ignore","Ignore（現在の実行を継続）"],["Restart","Restart（先頭から再実行）"]
+    ])}</div>
+    <p class="hint">Triggerからの起点実行に適用されます。Call Chainによる内部呼び出しには適用されません。</p>
     <h3 class="rule">Actions <span class="count">${c.actions.length}</span></h3>
     ${c.actions.map((a,i) => card(a,i,calls)).join("") || '<p class="empty">No Actions</p>'}
     ${button("add","Actionを追加","plus","add")}
@@ -350,6 +360,9 @@ $("nav").onclick = e => {
 main.oninput = e => {
   const binding = bindings[e.target.dataset.field];
   if (!binding) return;
+  const invalid = main.querySelector("[aria-invalid=true]");
+  if (invalid === e.target || invalid?.closest(".args")?.contains(e.target) ||
+      main.querySelector("#input-error[data-duplicate]")) clearInputError();
   const {obj,key} = binding;
   obj[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
   if (key === "type") obj.value = ({Int32:"1",Float32:"1.0",String:"",Bool:"True"})[obj.type];
@@ -553,21 +566,31 @@ function notice(message = "") {
   if (message) window.scrollTo(0,0);
 }
 
+const diskLabels = new Map([
+  ["unread","未読込"],["validated","検証済み"],["saved","保存済み"],
+  ["read failed","読込失敗"],["read or validation failed","読込・検証失敗"],["save failed","保存失敗"]
+]);
+const refreshHint = "未保存の変更を控えてから「設定を再取得」してください。";
 async function status(details = false) {
   const button = $("#status");
   try {
     const s = await api("status");
+    stopped = !s.receiving;
     const settings = s.generation === base?.generation && appliedSettings;
     const address = settings && s.receiving ?
       `${settings.receive === "Local Only" ? "127.0.0.1" : "0.0.0.0"}:${settings.port}` : "";
     button.classList.toggle("fault", !s.receiving || !!s.log_error);
-    button.innerHTML = `${s.receiving ? "Receiving" : "受信停止"} <small>${esc(address)}</small>${icon("down")}`;
+    const reception = s.receiving ? "OSC受信中" : "OSC受信停止";
+    button.innerHTML = `${reception} <small>${esc(address)}</small>${icon("down")}`;
+    const phase = s.phase.replace(/^Receiving(?: \| generation \d+)?(?: \| )?/,"");
     if (details) showDialog("動作状態", [
-      s.phase, address, s.busy ? "設定処理中" : "", `実行中のChain：${s.active}`,
+      `${reception} ${address}`, phase, s.busy ? "設定処理中" : "",
+      `実行中の起点Chain：${s.active}（内部呼び出しを除く）`,
       `OSC受信：${s.received}（不正：${s.invalid}）`,
       `ログ：${s.log_error || "正常"}・欠落 ${s.log_drops} 件${s.log_dropping ? "（欠落中）" : ""}`,
-      `設定処理：${s.disk_result}`,
-      base && s.generation !== base.generation ? "適用世代が変わりました。設定を再取得してください。" : ""
+      `設定ファイル：${diskLabels.get(s.disk_result) || s.disk_result}`,
+      s.generation ? `適用中の設定世代：${s.generation}（設定の適用ごとに更新）` : "適用中の設定なし",
+      base && s.generation !== base.generation ? `適用中の設定が変わりました。${refreshHint}` : ""
     ].filter(Boolean).join("\n"));
     return s;
   } catch (e) {
@@ -591,10 +614,10 @@ async function load() {
     saved = disk;
     base = {generation:view.generation, revision:view.revision};
     appliedSettings = applied?.settings;
-    const s = await status();
-    pending = JSON.stringify(view.config) !== JSON.stringify(view.applied) || s?.receiving === false;
+    await status();
+    pending = JSON.stringify(view.config) !== JSON.stringify(view.applied);
     resetDraft();
-    notice(pending ? "保存済み設定が適用中の設定と異なるか、受信が停止しています。内容を確認して再適用してください。" : "");
+    notice(pending ? "保存済み設定は未適用です。内容を確認して再適用してください。" : "");
   } catch (e) {
     if (!draft) main.textContent = "「設定を再取得」で再試行できます。";
     notice(`設定取得失敗：${e.message}` + (unsupported ? "\nこの画面では編集・保存できません。設定を確認して再取得してください。" : ""));
@@ -605,42 +628,99 @@ async function load() {
   }
 }
 
-function validationError(e) {
-  const match = /^(chains|triggers)\[(\d+)\]/.exec(e.path);
-  if (match) {
-    const path = Array.from(e.path.matchAll(/\.actions\[(\d+)\]/g),m => m[1]).join(".");
-    navigate(match[1],draft[match[1]][match[2]].id,path);
-  } else if (e.path.startsWith("osc.")) navigate("settings");
-  const card = match && expanded && cardAt(expanded);
-  (card || $("main section")).classList.add("invalid");
-  if (card) {
-    const a = at(expanded);
-    const editor = card.querySelector(".editor");
-    const arg = /\.arguments\[(\d+)\]/.exec(e.path);
-    const group = arg ? editor.querySelectorAll(".args")[Number(arg[1])] : editor;
-    const field = e.path.split(".").at(-1);
-    const control = [...group.querySelectorAll("[data-field]")].find(el => bindings[el.dataset.field].key === field)
-      || group.querySelector("input,select");
-    let reason = e.message;
-    if (a.kind === "Call Chain" && !a.target) reason = "呼び出し先Chainを選択してください。";
-    else if (e.message.includes("call depth exceeds")) reason = "呼び出し深度が上限の16段を超えています。";
-    else if (e.path.endsWith(".actions")) reason = "Loop本体にActionを追加してください。";
-    else if (e.path.endsWith(".index")) reason = "参照番号には1以上の整数を指定してください。";
-    else if (a.kind === "Loop") reason = "反復回数は1～10,000の整数で指定してください。";
-    else if (e.message.includes("Loop Index")) reason = "Loop IndexはLoop内でのみ使用できます。";
-    if (!e.path.endsWith(".actions")) control?.setAttribute("aria-invalid","true");
-    const error = document.createElement("p");
-    error.className = "call-error";
-    error.setAttribute("role","alert");
-    error.textContent = `Action ${position(expanded)}：${reason}`;
-    if (arg) group.after(error);
-    else editor.prepend(error);
-    notice();
-    error.scrollIntoView({block:"center"});
-    return;
+function clearInputError() {
+  $("#input-error")?.remove();
+  main.querySelector(".invalid")?.classList.remove("invalid");
+  const control = main.querySelector("[aria-invalid=true]");
+  control?.removeAttribute("aria-invalid");
+  control?.removeAttribute("aria-describedby");
+}
+
+// Resolve the core's JSON path against the actual draft objects. Nested
+// editors can have several controls named "value", "index" or "port".
+function inputIssue(item, key, message, names) {
+  const issue = (field,reason,obj = item) => ({obj,field,reason});
+  const port = "ポートには1～65,535の整数を入力してください。";
+  const ip = "送信先をIPv4形式（例：127.0.0.1）で入力してください。";
+  switch (key) {
+    case "name": return issue("name","名前が空欄か空白のみです。名前を入力してください。");
+    case "address":
+    case "match.address": return issue("address","OSC Addressは / で始め、NUL文字を含めないでください。");
+    case "receive.port":
+    case "destination_override.port": return issue("port",port);
+    case "default_destination.port": return issue("destination",port);
+    case "default_destination.ip":
+    case "destination_override.ip": return issue("ip",ip);
+    case "actions":
+      if (item.kind === "Loop") return issue("add","Loop本体が空です。Actionを追加してください。");
+      break;
+    case "chain_id": {
+      if (message.startsWith("call cycle:")) return issue("target","循環参照になります。呼び出し先を変更してください。");
+      if (message.startsWith("call depth exceeds")) return issue("target","呼び出し深度が16段を超えています。呼び出し経路を短くしてください。");
+      const label = item.kind === "Call Chain" ? "呼び出し先" : "実行先";
+      return issue("target",item.target ? `${label}のChainが存在しません。選び直してください。` : `${label}のChainを選択してください。`);
+    }
+    case "match":
+      if (message === "duplicate enabled trigger") return {
+        ...issue("address",`同じ条件・実行先の有効なTriggerが重複しています。条件や実行先を変更するか、一方を無効にしてください。関連Trigger：${names.join("、")}`),
+        duplicate:true
+      };
   }
-  const names = draft.triggers.filter(t => e.related_triggers.includes(t.id)).map(t => title(t,draft.triggers));
-  notice(`入力エラー：${e.path} — ${e.message}` + (names.length ? `\n関連Trigger：${names.join("、")}` : ""));
+  const arg = /^(?:match\.)?arguments\[(\d+)\]\.(.+)$/.exec(key);
+  const source = /^(count|duration_ms)\.(.+)$/.exec(key);
+  const value = arg ? item.args?.[arg[1]] : source && (item.count || item.duration);
+  if (!value) return;
+  const part = (arg || source)[2];
+  const problem = (field,reason) => ({...issue(field,reason,value),argument:arg && Number(arg[1])+1});
+  if (part === "index") return problem("index","Input Argumentの参照番号には1以上の整数を入力してください。");
+  if (part === "source" && value.source === "Loop Index")
+    return problem("source","Loop Indexの参照範囲外です。Loop内へ移動するか、値の指定を変更してください。");
+  if (part !== "value" && part !== "value.value") return;
+  if (item.kind === "Wait") return problem("value","待機時間は1～3,600,000 msの整数で入力してください。");
+  if (item.kind === "Loop") return problem("value","反復回数は1～10,000の整数で入力してください。");
+  const reasons = {
+    Int32:"Int32は-2,147,483,648～2,147,483,647の整数で入力してください。",
+    Float32:"Float32で表せる有限の数値を入力してください（絶対値は約3.4×10³⁸以下）。",
+    String:"StringにNUL文字は使用できません。取り除いてください。",
+    Bool:"BoolはTrueまたはFalseを選択してください。"
+  };
+  if (reasons[value.type]) return problem("value",reasons[value.type]);
+}
+
+function validationError(e) {
+  clearInputError();
+  const names = draft.triggers.filter(t => e.related_triggers?.includes(t.id)).map(t => title(t,draft.triggers));
+  const fallback = () => notice(`入力エラー：${e.path} — ${e.message}` + (names.length ? `\n関連Trigger：${names.join("、")}` : ""));
+  const match = /^(chains|triggers)\[(\d+)\]((?:\.actions\[\d+\])*)\.(.+)$/.exec(e.path);
+  if (!match && !e.path.startsWith("osc.")) return fallback();
+  const page = match ? match[1] : "settings";
+  const owner = match ? draft[page][match[2]] : draft.settings;
+  const indices = match?.[3].match(/\d+/g) || [];
+  const item = indices.reduce((node,i) => node?.actions?.[i],owner);
+  if (!item) return fallback();
+  const path = indices.join(".");
+  const problem = inputIssue(item,match ? match[4] : e.path.slice(4),e.message,names);
+  if (!problem) return fallback();
+  navigate(page,owner.id,path);
+  const id = bindings.findIndex(b => b.obj === problem.obj && b.key === problem.field);
+  const control = problem.field === "add" ? $(`[data-action="add:${path}"]`) : $(`[data-field="${id}"]`);
+  if (!control) return fallback();
+  notice();
+  const location = [match ? title(owner,draft[page]) : "Settings"];
+  if (path) location.push(`Action ${position(path)}`);
+  if (problem.argument) location.push(`引数 ${problem.argument}`);
+  location.push(control.getAttribute("aria-label") || control.textContent);
+  const error = document.createElement("p");
+  error.id = "input-error";
+  error.className = "call-error";
+  error.setAttribute("role","alert");
+  if (problem.duplicate) error.dataset.duplicate = "";
+  error.textContent = `${location.join(" · ")}：${problem.reason}`;
+  control.closest(".card,section").classList.add("invalid");
+  control.setAttribute("aria-invalid","true");
+  control.setAttribute("aria-describedby",error.id);
+  (control.closest(".args,.fields") || control.closest("label") || control).after(error);
+  control.scrollIntoView({block:"center"});
 }
 
 async function submit(retry) {
@@ -671,18 +751,18 @@ async function submit(retry) {
     }
     pending = result.applied_generation === null;
     if (pending) {
-      notice(`${retry ? "再適用失敗" : "保存成功・適用失敗"}：${result.message}\n保存済み設定は動作に反映されていません。原因を解消して再適用するか、設定を修正してください。`);
+      notice(`${retry ? "再適用できませんでした。" : "保存しましたが、適用できませんでした。"}原因を解消して再適用してください。\n原因：${result.message}`);
     } else {
       base.generation = result.applied_generation;
       appliedSettings = saved.settings;
       notice();
-      note = retry ? "保存済み設定を再適用しました" : "全タブの設定を保存・適用しました";
+      note = retry ? "保存済み設定を再適用しました" : "全タブの設定を保存し、適用しました";
     }
     render();
   } catch (e) {
     switch (e.error) {
       case "validation": validationError(e); break;
-      case "conflict": notice("設定が競合しました。上書きしていません。編集内容を控えてから「設定を再取得」してください。"); break;
+      case "conflict": notice(`設定が競合したため、上書きしていません。${refreshHint}`); break;
       case "busy": notice("別の設定処理が進行中です。完了後に再試行してください。"); break;
       case "save": notice(`保存失敗・適用なし：${e.message}`); break;
       case "read": notice(`再適用の読み込み失敗：${e.message}`); break;
