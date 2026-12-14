@@ -65,7 +65,7 @@ input[type=checkbox] { width:17px; height:17px; margin:0 }
 .choice { margin:15px 0; color:var(--text); cursor:pointer }
 .rule { border-top:1px solid var(--line); padding-top:18px; margin-top:20px; margin-bottom:14px }
 .card { margin:10px 0; position:relative; border:1px solid #38485b; border-radius:10px; background:#202c3b }
-.card.open,.card.over { border-color:#56ad9c }
+.card.open { border-color:#56ad9c }
 .card-head { min-height:64px; padding:8px 12px; gap:7px }
 .handle { cursor:grab; display:flex; color:#8194ad; padding:6px 1px }
 .number { font:13px Consolas,monospace }
@@ -82,7 +82,20 @@ input[type=checkbox] { width:17px; height:17px; margin:0 }
 .loop-body .block>.editor { padding-inline:5px }
 .loop-body .loop-body { padding-left:5px }
 .loop-body .add { color:#d4b7ff; border-color:#766193 }
-.add.over { background:#364660; border-style:solid }
+.card-head>.number { flex:none; color:#b8c9dc; overflow-wrap:anywhere; max-width:32% }
+.drag-source { opacity:.45 }
+section .add { position:relative }
+/* Overlay the existing gap. Only the hit area extends onto the cards. */
+.drop-zone {
+  position:absolute; z-index:1; inset-inline:0; top:-6px; transform:translateY(-50%);
+  height:24px; display:flex; align-items:center; color:var(--accent);
+}
+.loop-body .drop-zone { color:#d4b7ff }
+.drop-zone::before { content:""; width:100%; border-top:2px dashed; opacity:.7 }
+.drop-active::before { border-top:4px solid; border-radius:3px; opacity:1; box-shadow:0 0 6px }
+.drop-active::after {
+  content:""; position:absolute; width:10px; height:10px; border-radius:50%; background:currentColor;
+}
 .editor>.row { flex-wrap:wrap }
 .fields>span { align-self:center }
 .card-head,.call-error { scroll-margin-block:100px }
@@ -127,6 +140,7 @@ dialog::backdrop { background:#050a12aa }
   .fields { margin:10px 0 }
   .rule { margin:12px 0 8px; padding-top:12px }
   .card { margin:7px 0 }
+  .drop-zone { top:-4.5px }
   .card-head { min-height:48px; padding:3px 9px }
   .list-item { padding:9px }
   .bar { min-height:60px; padding:8px 0 }

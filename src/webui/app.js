@@ -4,6 +4,8 @@ let saved, draft, base, appliedSettings;
 let busy = false, pending = false, dirty = false;
 let unsupported = false;
 let tab = "chains", expanded = "";
+// Keep sibling destinations visible while editing or dragging between Loops.
+const openLoops = new WeakSet();
 const selected = {chains:null,triggers:null};
 const $ = selector => document.querySelector(selector);
 const main = $("main");
@@ -149,7 +151,7 @@ function sources(v,parent) {
   return options;
 }
 function indexHint(parent,unit = "") {
-  return parent ? `<span class="hint">Loop ${position(parent)} の現在番号（Int32・1始まり${unit}）</span>` :
+  return parent ? `<span class="hint">Loop ${position(parent)} の現在の反復番号（Int32・1始まり${unit}）</span>` :
     '<span class="call-error">参照範囲外です。Loop内へ移動するか、値の指定を変更してください。</span>';
 }
 function argumentsEditor(item, isTrigger = false, parent = "") {
@@ -186,12 +188,13 @@ function details(a, references, path) {
 }
 function card(a,i,references,parent = "") {
   const path = childPath(parent,i);
-  const open = inside(expanded,path);
+  if (a.kind === "Loop" && inside(expanded,path)) openLoops.add(a);
+  const open = expanded === path || openLoops.has(a);
   const tile = ({"Wait":"wait","Stop All Chains":"stop","Call Chain":"call","Loop":"loop"})[a.kind] || "";
   return `<article class="card ${open ? "open" : ""} ${tile === "loop" ? "block" : ""}" data-index="${path}">
     <div class="card-head">
       <span class="handle" draggable="true" title="ドラッグで並べ替え">${icon("grip")}</span>
-      <span class="number">${String(i+1).padStart(2,"0")}</span>
+      <span class="number">${position(path)}</span>
       <button data-action="expand:${path}" class="summary" aria-expanded="${open}">
         <span class="tile ${tile}">${icon(a.kind)}</span>
         <b>${a.kind}</b><span class="detail">${esc(summary(a))}</span>
@@ -240,6 +243,7 @@ function settingsEditor(s) {
     <h3 class="rule">Logging</h3>${field(s,"log","ログレベル",["Normal","Debug"])}</section>`;
 }
 function render(note) {
+  endDrag();
   bindings = [];
   $("nav").innerHTML = Object.entries(tabs).map(([id,name]) =>
     `<button data-tab="${id}" ${tab === id ? "aria-current=page" : ""}>${icon(id)}${name}</button>`).join("");
@@ -266,12 +270,18 @@ function height(a) {
   if (a.kind !== "Loop") return 0;
   return 1 + a.actions.reduce((n,child) => Math.max(n,height(child)),0);
 }
-function move(from,parent,to) {
+// Boundaries refer to the original list, before removing the dragged subtree.
+function canInsert(from,parent,boundary,levels) {
+  if (inside(parent,from) || depth(parent)+levels > maxDepth) return false;
+  const i = lastIndex(from);
+  return parent !== parentPath(from) || (boundary !== i && boundary !== i+1);
+}
+function move(from,parent,boundary) {
   const action = at(from), source = parentPath(from);
-  if (inside(parent,from)) return showDialog("移動できません","Loop自身の中には移動できません。");
-  if (depth(parent)+height(action) > maxDepth) return showDialog("移動できません","Loopは最大8段です。");
+  if (!canInsert(from,parent,boundary,height(action))) return;
   // Resolve both containers before removing anything: sibling paths can shift.
   const list = at(source).actions, dest = at(parent).actions;
+  const to = list === dest && lastIndex(from) < boundary ? boundary-1 : boundary;
   const apply = () => {
     const open = expanded && at(expanded);
     list.splice(lastIndex(from),1);
@@ -286,11 +296,11 @@ function move(from,parent,to) {
     cardAt(moved).querySelector(".card-head").scrollIntoView({block:"nearest"});
   };
   const usesIndex = [action.duration,...(action.args || [])].some(v => v?.source === "Loop Index");
-  if (source !== parent && usesIndex) {
+  if (list !== dest && usesIndex) {
     const scope = p => p ? `Loop ${position(p)}` : "範囲外";
     return showDialog("Loop Indexの参照範囲が変わります",
       `移動前の位置での参照先：${scope(source)} → ${scope(parent)}\n` +
-      (parent ? "移動先のLoopの番号を使用します。" : "値は保持されますが、範囲外のままでは保存できません。"),"移動",apply);
+      (parent ? "移動先のLoopの反復番号を使用します。" : "値は保持されますが、範囲外のままでは保存できません。"),"移動",apply);
   }
   apply();
 }
@@ -302,7 +312,7 @@ function moveDialog(from) {
     if (path === source || inside(path,from)) return;
     const option = document.createElement("button");
     option.textContent = label;
-    option.disabled = depth(path)+levels > maxDepth;
+    option.disabled = !canInsert(from,path,at(path).actions.length,levels);
     if (option.disabled) option.textContent += "（8段を超過）";
     option.onclick = () => {
       dialog.close();
@@ -388,10 +398,14 @@ main.onclick = e => {
         navigate(tab);
       });
     case "add": return addAction(id);
-    case "expand": expanded = inside(expanded,id) ? parentPath(id) : id; break;
+    case "expand":
+      if (openLoops.delete(at(id))) {
+        if (inside(expanded,id)) expanded = parentPath(id);
+      } else expanded = expanded === id ? parentPath(id) : id;
+      break;
     case "move": return moveDialog(id);
     case "up": return move(id,parentPath(id),lastIndex(id)-1);
-    case "down": return move(id,parentPath(id),lastIndex(id)+1);
+    case "down": return move(id,parentPath(id),lastIndex(id)+2);
     case "remove": {
       const remove = () => {
         expanded = parentPath(id);
@@ -411,35 +425,120 @@ main.onclick = e => {
   render();
 };
 let dragging = null;
+function endDrag() {
+  if (!dragging) return;
+  stopScroll();
+  dragging.card.classList.remove("drag-source");
+  for (const zone of dragging.zones.values()) zone.remove();
+  dragging = null;
+}
+function highlight(zone) {
+  if (dragging.active === zone) return;
+  dragging.active?.classList.remove("drop-active");
+  dragging.active = zone;
+  zone?.classList.add("drop-active");
+}
+function insertionAt(x,y) {
+  const target = document.elementFromPoint(x,y);
+  if (!target) return;
+  const zone = target.closest(".drop-zone");
+  if (zone) return zone;
+  const head = target.closest(".card-head");
+  if (head) {
+    const card = head.closest(".card"), path = card.dataset.index;
+    const rect = head.getBoundingClientRect();
+    const lower = y >= rect.top + rect.height/2;
+    if (lower && card.matches(".block.open")) return dragging.zones.get(childPath(path,0));
+    return dragging.zones.get(childPath(parentPath(path),lastIndex(path)+Number(lower)));
+  }
+  const add = target.closest("section .add");
+  if (add) {
+    const parent = add.dataset.action.split(":")[1] || "";
+    return dragging.zones.get(childPath(parent,at(parent).actions.length));
+  }
+}
+function stopScroll() {
+  if (dragging.frame) cancelAnimationFrame(dragging.frame);
+  dragging.frame = 0;
+}
+function scrollDrag(now) {
+  const {x,y,speed,last} = dragging;
+  dragging.last = now;
+  window.scrollBy(0,speed * Math.min(40,Math.max(1,now-last))/1000);
+  highlight(insertionAt(x,y));
+  dragging.frame = atScrollLimit(speed) ? 0 : requestAnimationFrame(scrollDrag);
+}
+function atScrollLimit(speed) {
+  const root = document.scrollingElement;
+  return speed < 0 ? scrollY <= 0 : scrollY + root.clientHeight >= root.scrollHeight - 1;
+}
+function updateScroll(x,y) {
+  const {left,right} = main.querySelector("section").getBoundingClientRect();
+  const bottom = $("footer").getBoundingClientRect().top;
+  const edge = Math.min(72,bottom/3);
+  const distance = Math.min(y,bottom-y);
+  if (x < left || x > right || distance >= edge) return stopScroll();
+  const proximity = 1 - Math.max(0,distance)/edge;
+  dragging.speed = (y < edge ? -1 : 1) * (100 + 660*proximity*proximity);
+  if (atScrollLimit(dragging.speed)) return stopScroll();
+  if (!dragging.frame) {
+    dragging.last = performance.now();
+    dragging.frame = requestAnimationFrame(scrollDrag);
+  }
+}
 main.ondragstart = e => {
   if (!e.target.closest(".handle")) return;
-  dragging = e.target.closest(".card").dataset.index;
-  e.dataTransfer.setData("text/plain",String(dragging));
+  const card = e.target.closest(".card"), from = card.dataset.index;
+  const levels = height(at(from)), zones = new Map();
+  dragging = {card,from,zones};
+  e.dataTransfer.setData("application/x-chainhub-action",from);
   e.dataTransfer.effectAllowed = "move";
-};
-main.ondragover = e => {
-  if (dragging === null) return;
-  e.preventDefault();
-  $(".over")?.classList.remove("over");
-  e.target.closest(".add,.card")?.classList.add("over");
-};
-main.ondragend = () => {
-  dragging = null;
-  $(".over")?.classList.remove("over");
-};
-main.ondrop = e => {
-  if (dragging === null) return;
-  e.preventDefault();
-  const from = dragging, dest = e.target.closest(".add,.card");
-  main.ondragend();
-  if (dest?.classList.contains("card")) {
-    const path = dest.dataset.index;
-    if (from !== path) move(from,parentPath(path),lastIndex(path));
-  } else if (dest?.dataset.action.startsWith("add")) {
-    const parent = dest.dataset.action.split(":")[1] || "";
-    move(from,parent,at(parent).actions.length);
+  card.classList.add("drag-source");
+  // One boundary before each visible card and one at each list's end,
+  // including the only boundary in an empty Loop.
+  for (const anchor of main.querySelectorAll("section .card,section .add")) {
+    const path = anchor.dataset.index;
+    const parent = path ? parentPath(path) : anchor.dataset.action.split(":")[1] || "";
+    const length = at(parent).actions.length;
+    const i = path ? lastIndex(path) : length;
+    if (!canInsert(from,parent,i,levels)) continue;
+    const zone = document.createElement("span");
+    zone.className = "drop-zone";
+    zone.dataset.parent = parent;
+    zone.dataset.boundary = i;
+    const scope = parent ? `Loop ${position(parent)}` : "Chain直下";
+    const slot = !length ? "ここに挿入" : !i ? "先頭" : i === length ? "末尾" :
+      `${position(childPath(parent,i-1))} と ${position(path)} の間`;
+    zone.setAttribute("aria-label",`${scope} · ${slot}`);
+    zones.set(childPath(parent,i),zone);
+    anchor.append(zone);
   }
 };
+document.addEventListener("dragover",e => {
+  if (!dragging) return;
+  dragging.x = e.clientX;
+  dragging.y = e.clientY;
+  const zone = insertionAt(dragging.x,dragging.y);
+  highlight(zone);
+  updateScroll(dragging.x,dragging.y);
+  e.preventDefault();
+  e.dataTransfer.dropEffect = zone ? "move" : "none";
+});
+document.addEventListener("dragleave",e => {
+  if (dragging && !e.relatedTarget) {
+    stopScroll();
+    highlight(null);
+  }
+});
+document.addEventListener("dragend",endDrag);
+document.addEventListener("drop",e => {
+  if (!dragging) return;
+  e.preventDefault();
+  const {from,active} = dragging;
+  const zone = insertionAt(e.clientX,e.clientY);
+  endDrag();
+  if (zone && zone === active) move(from,zone.dataset.parent,Number(zone.dataset.boundary));
+});
 function resetDraft() {
   draft = structuredClone(saved);
   for (const key of Object.keys(selected)) {
