@@ -19,6 +19,7 @@ const paths = {
   plus:"M12 5v14M5 12h14", right:"m9 6 6 6-6 6", down:"m6 9 6 6 6-6", up:"m6 15 6-6 6 6",
   moveUp:"M12 20V4m-6 6 6-6 6 6", moveDown:"M12 4v16m-6-6 6 6 6-6",
   grip:"M9 5v1m6-1v1m-6 6v1m6-1v1m-6 6v1m6-1v1",
+  duplicate:"M9 9h12v12H9zM15 6V3H3v12h3",
   OSC:"M2 12h4l3-9 5 18 3-13 2 4h3",
   Wait:"M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
   "Stop All Chains":"M5 5h14v14H5z",
@@ -169,6 +170,10 @@ function argumentsEditor(item, isTrigger = false, parent = "") {
       ${arg.source === "Loop Index" ? indexHint(parent) : arg.source === "Input Argument" ? field(arg,"index","参照番号（1始まり）") :
         field(arg,"type","型",["Int32","Float32","String","Bool"],true) +
         field(arg,"value","値",arg.type === "Bool" ? ["True","False"] : null,true)}
+      ${isTrigger ? "" : `<div class="arg-moves">
+        ${tool(`argUp:${i}`,"引数を上へ移動","moveUp",i === 0)}
+        ${tool(`argDown:${i}`,"引数を下へ移動","moveDown",i === item.args.length-1)}
+      </div>`}
       ${tool(`removeArg:${i}`,"引数を削除","close")}</div>`).join("")}
     ${button("addArg","引数を追加","plus","mini")}`;
 }
@@ -209,6 +214,7 @@ function card(a,i,references,parent = "") {
         <span class="tile ${tile}">${icon(a.kind)}</span>
         <b>${a.kind}</b><span class="detail">${esc(summary(a))}</span>
       </button>
+      ${tool(`duplicate:${path}`,a.kind === "Loop" ? "Loop全体を複製" : "Actionを複製","duplicate")}
       ${tool(`up:${path}`,"上へ移動","moveUp",i === 0)}
       ${tool(`down:${path}`,"下へ移動","moveDown",i === at(parent).actions.length-1)}
       ${tool(`expand:${path}`,open ? "折りたたむ" : "展開する",open ? "up" : "down")}
@@ -426,6 +432,16 @@ main.onclick = e => {
         navigate(tab);
       });
     case "add": return addAction(id);
+    case "duplicate": {
+      const parent = parentPath(id), next = lastIndex(id)+1;
+      at(parent).actions.splice(next,0,structuredClone(at(id)));
+      expanded = childPath(parent,next);
+      render();
+      const head = cardAt(expanded).querySelector(".card-head");
+      head.querySelector(".summary").focus({preventScroll:true});
+      head.scrollIntoView({block:"nearest"});
+      return;
+    }
     case "expand":
       if (openLoops.delete(at(id))) {
         if (inside(expanded,id)) expanded = parentPath(id);
@@ -442,6 +458,18 @@ main.onclick = e => {
       };
       if (at(id).actions?.length) return showDialog("Loopの削除","本体のActionと入れ子のLoopもすべて削除しますか？","削除",remove);
       return remove();
+    }
+    case "argUp": case "argDown": {
+      const path = target.closest(".card").dataset.index;
+      const args = at(path).args;
+      const next = i + (action === "argUp" ? -1 : 1);
+      if (next < 0 || next >= args.length) return;
+      [args[i],args[next]] = [args[next],args[i]];
+      render();
+      const row = cardAt(path).querySelectorAll(".args")[next];
+      const same = row.querySelector(`[data-action="${action}:${next}"]`);
+      (same.disabled ? row.querySelector(".arg-moves button:enabled") : same).focus();
+      return;
     }
     case "addArg": case "removeArg": {
       const args = (tab === "chains" ? at(target.closest(".card").dataset.index) : item).args;

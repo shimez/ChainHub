@@ -119,6 +119,12 @@ section .add { position:relative }
 .args label { flex:1 1 92px }
 .args input,.args select { margin:0 }
 .args .number { width:17px }
+.arg-moves { display:flex; margin-left:auto; border-right:1px solid var(--line); padding-right:5px }
+.arg-moves .plain { padding:5px }
+.arg-moves button:disabled { opacity:.32 }
+.args:has(.arg-moves) label:first-of-type { flex-basis:114px }
+.args:has(.arg-moves) label:nth-of-type(n+2) { flex-basis:81px }
+.args:has(.arg-moves) .hint { flex:1 1 165px }
 .add { width:100%; background:transparent; color:var(--accent); border:1px dashed #47706f; padding:11px }
 .pills { flex-wrap:wrap; margin-top:18px }
 .pills button,.mini { font-size:13px; padding:5px 10px }
