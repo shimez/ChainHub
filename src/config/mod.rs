@@ -1,5 +1,7 @@
 mod calls;
 mod json;
+mod obs;
+pub use obs::{ObsAction, ObsConfig};
 
 use crate::value::{Value, ValueSource};
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,11 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ChainId(Uuid);
+impl ChainId {
+    pub fn uuid(self) -> Uuid {
+        self.0
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TriggerId(Uuid);
 
@@ -54,6 +61,7 @@ pub struct OscConfig {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
+    Obs(ObsAction),
     Osc {
         address: String,
         arguments: Vec<ValueSource>,
@@ -159,6 +167,7 @@ impl Trigger {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RawConfig {
     pub schema_version: u32,
+    pub obs: ObsConfig,
     pub osc: OscConfig,
     pub log_mode: LogMode,
     pub triggers: Vec<Trigger>,
@@ -168,6 +177,7 @@ impl Default for RawConfig {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            obs: ObsConfig::default(),
             osc: OscConfig {
                 receive: Receive {
                     interface: Interface::LocalOnly,
@@ -192,7 +202,7 @@ pub struct ConfigError {
     pub related_triggers: Vec<TriggerId>,
 }
 impl ConfigError {
-    fn new(path: impl Into<String>, reason: impl ToString) -> Self {
+    pub(crate) fn new(path: impl Into<String>, reason: impl ToString) -> Self {
         Self {
             path: path.into(),
             reason: reason.to_string(),
@@ -251,6 +261,9 @@ fn walk_actions(
 }
 
 impl RawConfig {
+    pub fn from_editor(input: &str) -> Result<Self, ConfigError> {
+        json::parse_editor(input)
+    }
     pub fn from_json(input: &str) -> Result<Self, ConfigError> {
         json::parse(input)
     }
@@ -299,6 +312,10 @@ impl RawConfig {
                 "unsupported schema version",
             ));
         }
+        if self.obs.ip.is_unspecified() || self.obs.ip.is_multicast() || self.obs.ip.is_broadcast()
+        {
+            return Err(ConfigError::new("obs.ip", "invalid OBS IPv4 address"));
+        }
         let mut chains = HashMap::new();
         let mut edges = vec![Vec::new(); self.chains.len()];
         for (i, chain) in self.chains.iter().enumerate() {
@@ -309,6 +326,7 @@ impl RawConfig {
             check_name(&chain.name, format!("{p}.name"))?;
             walk_actions(&chain.actions, &p, 0, &mut |action, p, depth| {
                 match action {
+                    Action::Obs(action) => action.validate(p)?,
                     Action::CallChain { chain_id } => {
                         edges[i].push((*chain_id, format!("{p}.chain_id")))
                     }

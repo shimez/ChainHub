@@ -105,21 +105,25 @@ async fn editor_round_trip_conflicts_and_recovery() {
         let base = json!({"generation":1,"revision":view["revision"]});
         let mut config = view["config"].clone();
         assert_eq!(
-            call(&app, "/api/config/validate", Some(config.to_string()), 200).await["valid"],
+            call(&app, "/api/config/validate", Some(json!({"format":"obs_v1","secret":{"action":"keep"},"base":base,"config":config}).to_string()), 200).await["valid"],
             true
         );
         let duplicate = config
             .to_string()
             .replacen('{', "{\"schema_version\":1,", 1);
-        let error = call(&app, "/api/config/validate", Some(duplicate.clone()), 422).await;
-        let invalid = format!(r#"{{"base":{base},"config":{duplicate}}}"#);
+        let invalid = format!(
+            r#"{{"format":"obs_v1","secret":{{"action":"keep"}},"base":{base},"config":{duplicate}}}"#
+        );
+        let error = call(&app, "/api/config/validate", Some(invalid.clone()), 422).await;
         assert_eq!(
             call(&app, "/api/config/apply", Some(invalid), 422).await,
             error
         );
         assert!(error["message"].as_str().unwrap().contains("duplicate"));
         config["log_mode"] = json!("debug");
-        let payload = json!({"base":base,"config":config}).to_string();
+        let payload =
+            json!({"format":"obs_v1","secret":{"action":"keep"},"base":base,"config":config})
+                .to_string();
         let original = fs::read(&file).unwrap();
         let lock = fs::OpenOptions::new()
             .read(true)
@@ -142,7 +146,8 @@ async fn editor_round_trip_conflicts_and_recovery() {
         // A whitespace-only external edit conflicts without advancing generation.
         let external = format!("{config}\n");
         fs::write(&file, &external).unwrap();
-        let stale = json!({"base":base,"config":initial});
+        let stale =
+            json!({"format":"obs_v1","secret":{"action":"keep"},"base":base,"config":initial});
         assert_eq!(
             call(&app, "/api/config/apply", Some(stale.to_string()), 409).await["error"],
             "conflict"
@@ -157,8 +162,12 @@ async fn editor_round_trip_conflicts_and_recovery() {
         let new = blocked.local_addr().unwrap();
         config["osc"]["receive"]["port"] = json!(new.port());
         let view = call(&app, "/api/config", None, 200).await;
-        let change = json!({"base":{"generation":2,"revision":view["revision"]},"config":config});
+        let change = json!({"format":"obs_v1","secret":{"action":"keep"},"base":{"generation":2,"revision":view["revision"]},"config":config});
         let failed = call(&app, "/api/config/apply", Some(change.to_string()), 409).await;
+        assert_eq!(
+            failed["revision"],
+            chainhub::startup::revision(&fs::read(&file).unwrap()).unwrap()
+        );
         assert_eq!(failed["saved"], true);
         assert_eq!(failed["error"], "apply");
         assert!(failed["applied_generation"].is_null());
@@ -179,7 +188,8 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert!(UdpSocket::bind(new).is_err());
         assert!(UdpSocket::bind(old).is_ok());
         // Second editor: unchanged file but stale applied generation.
-        let stale = json!({"base":base,"config":initial});
+        let stale =
+            json!({"format":"obs_v1","secret":{"action":"keep"},"base":base,"config":initial});
         assert_eq!(
             call(&app, "/api/config/apply", Some(stale.to_string()), 409).await["error"],
             "conflict"
@@ -197,5 +207,173 @@ async fn editor_round_trip_conflicts_and_recovery() {
     .await
     .unwrap();
     result.unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn credential_edits_are_private_transactional_and_bound_to_disk() {
+    const PASSWORD: &str = "test-only-obs-secret-313";
+    const CONFIG: &str = "/api/config";
+    const APPLY: &str = "/api/config/apply";
+    let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("config.json");
+    let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut legacy = json!(chainhub::config::RawConfig::default());
+    legacy.as_object_mut().unwrap().remove("obs");
+    legacy["osc"]["receive"]["port"] = json!(probe.local_addr().unwrap().port());
+    fs::write(&file, legacy.to_string()).unwrap();
+    drop(probe);
+    let (exit, mut stop) = watch::channel(false);
+    let (_halt, mut halt) = mpsc::channel(1);
+    let (tx, rx) = mpsc::channel(1);
+    let status = Status::new(|| {});
+    let app = routes(api::Api::new(status.clone(), tx, folder.clone()));
+    let core = crate::core::run_in(folder.clone(), &status, &mut stop, &mut halt, rx);
+    let update = |view: &Value, secret: Value| {
+        json!({
+            "format":"obs_v1","base":{"generation":view["generation"],"revision":view["revision"]},
+            "config":view["config"],"secret":secret
+        })
+    };
+    let keep = json!({"action":"keep"});
+    let replace = json!({"action":"replace","password":PASSWORD});
+    let disk = || serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap();
+    let client = async {
+        while status.configuration().0 == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let view = call(&app, CONFIG, None, 200).await;
+        assert_eq!(
+            view["config"]["obs"],
+            json!({"enabled":false,"ip":"127.0.0.1","port":4455})
+        );
+        assert_eq!(view["credential"], "unset");
+        let payload = update(&view, replace.clone());
+        call(&app, "/api/config/validate", Some(payload.to_string()), 400).await;
+        call(
+            &app,
+            "/api/config/validate",
+            Some(update(&view, json!({"action":"replace","provided":true})).to_string()),
+            200,
+        )
+        .await;
+        let saved = call(&app, APPLY, Some(payload.to_string()), 200).await;
+        assert_eq!(
+            saved["revision"],
+            chainhub::startup::revision(&fs::read(&file).unwrap()).unwrap()
+        );
+        let stored = disk();
+        let blob = stored["obs"]["password_dpapi"].as_str().unwrap();
+        assert!(!stored.to_string().contains(PASSWORD));
+        let view = call(&app, CONFIG, None, 200).await;
+        assert_eq!(view["credential"], "set");
+        assert_eq!(view["applied_credential"], "set");
+        assert_eq!(view["pending"], false);
+        for reply in [&saved, &view] {
+            let text = reply.to_string();
+            assert!(
+                !text.contains(PASSWORD)
+                    && !text.contains(blob)
+                    && !text.contains("password_dpapi")
+            );
+        }
+        let mut old = update(&view, keep.clone());
+        old.as_object_mut().unwrap().remove("format");
+        old.as_object_mut().unwrap().remove("secret");
+        call(&app, APPLY, Some(old.to_string()), 400).await;
+        call(&app, APPLY, Some(payload.to_string()), 409).await;
+        let mut injected = update(&view, keep.clone());
+        injected["config"]["obs"]["password_dpapi"] = json!(blob);
+        let err = call(&app, APPLY, Some(injected.to_string()), 422).await;
+        assert!(!err.to_string().contains(blob));
+        for (key, value) in [("ip", json!("127.0.0.2")), ("port", json!(4456))] {
+            let mut changed = update(&view, keep.clone());
+            changed["config"]["obs"][key] = value;
+            call(&app, APPLY, Some(changed.to_string()), 422).await;
+        }
+        let empty = update(&view, json!({"action":"replace","password":""}));
+        call(&app, APPLY, Some(empty.to_string()), 422).await;
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&file)
+            .unwrap();
+        call(
+            &app,
+            APPLY,
+            Some(update(&view, replace.clone()).to_string()),
+            500,
+        )
+        .await;
+        drop(lock);
+        assert!(disk() == stored);
+        assert!(
+            !fs::read_dir(&folder)
+                .unwrap()
+                .flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+        );
+        call(
+            &app,
+            APPLY,
+            Some(update(&view, keep.clone()).to_string()),
+            200,
+        )
+        .await;
+        assert!(disk() == stored);
+
+        // A disk-only credential change is invisible in both public DTOs.
+        let mut changed = stored.clone();
+        changed["obs"]["password_dpapi"] = json!("invalid-blob");
+        fs::write(&file, changed.to_string()).unwrap();
+        let view = call(&app, CONFIG, None, 200).await;
+        assert_eq!(view["config"], view["applied"]);
+        assert_eq!(view["pending"], true);
+        assert_eq!(view["credential"], "unavailable");
+        assert!(!view.to_string().contains("invalid-blob"));
+        let mut enable = update(&view, keep.clone());
+        enable["config"]["obs"]["enabled"] = json!(true);
+        call(&app, APPLY, Some(enable.to_string()), 200).await;
+        let status_view = loop {
+            let s = call(&app, "/api/status", None, 200).await;
+            if s["obs"]["state"] == "suspended" {
+                break s;
+            }
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(status_view["receiving"], true);
+        assert_eq!(status_view["obs"]["credential_unavailable"], true);
+        assert_eq!(disk()["obs"]["password_dpapi"], "invalid-blob");
+        let view = call(&app, CONFIG, None, 200).await;
+        let mut recover = update(&view, replace.clone());
+        recover["config"]["obs"]["enabled"] = json!(false);
+        call(&app, APPLY, Some(recover.to_string()), 200).await;
+        let view = call(&app, CONFIG, None, 200).await;
+        assert_eq!(view["credential"], "set");
+        let mut delete = update(&view, json!({"action":"delete"}));
+        delete["config"]["obs"]["port"] = json!(4567);
+        call(&app, APPLY, Some(delete.to_string()), 200).await;
+        assert!(disk()["obs"].get("password_dpapi").is_none());
+        let mut unknown = disk();
+        unknown["future"] = json!(true);
+        fs::write(&file, unknown.to_string()).unwrap();
+        let invalid = call(&app, CONFIG, None, 200).await;
+        assert!(invalid["config"].is_null());
+        let mut overwrite = update(&invalid, keep.clone());
+        overwrite["config"] = view["config"].clone();
+        call(&app, APPLY, Some(overwrite.to_string()), 422).await;
+        assert_eq!(disk(), unknown);
+        exit.send_replace(true);
+        blob.to_string()
+    };
+    let (result, blob) = timeout(Duration::from_secs(10), async {
+        tokio::join!(core, client)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    let log = fs::read_to_string(folder.join("logs/chainhub.log")).unwrap();
+    assert!(!log.contains(PASSWORD) && !log.contains(&blob) && !log.contains("invalid-blob"));
     fs::remove_dir_all(folder).unwrap();
 }

@@ -163,6 +163,7 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
     let mut o = node.object()?;
     let tag = o.take("kind")?;
     let action = match tag.read::<String>()?.as_str() {
+        "obs" => Action::Obs(obs_action(&mut o)?),
         "loop" => {
             check_loop_depth(depth, &o.path)?;
             Action::Loop {
@@ -189,6 +190,70 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
         _ => return Err(ConfigError::new(tag.path, "unknown action kind")),
     };
     o.finish(action)
+}
+fn obs_action(o: &mut Object<'_>) -> Result<ObsAction, ConfigError> {
+    let tag = o.take("operation")?;
+    Ok(match tag.read::<String>()?.as_str() {
+        "set_current_program_scene" => ObsAction::SetCurrentProgramScene {
+            scene_name: source(o.take("scene_name")?)?,
+        },
+        "set_scene_item_visibility" => {
+            let mode = o.take("mode")?;
+            ObsAction::SetSceneItemVisibility {
+                container_type: o.take("container_type")?.string_enum()?,
+                scene_name: o.read("scene_name")?,
+                scene_item_id: o.read("scene_item_id")?,
+                visibility: match mode.read::<String>()?.as_str() {
+                    "set" => obs::Visibility::Set {
+                        enabled: source(o.take("enabled")?)?,
+                    },
+                    "toggle" => obs::Visibility::Toggle,
+                    _ => return Err(ConfigError::new(mode.path, "unknown visibility mode")),
+                },
+            }
+        }
+        "set_input_mute" => ObsAction::SetInputMute {
+            input_name: source(o.take("input_name")?)?,
+            muted: source(o.take("muted")?)?,
+        },
+        "toggle_input_mute" => ObsAction::ToggleInputMute {
+            input_name: source(o.take("input_name")?)?,
+        },
+        "set_input_volume" => ObsAction::SetInputVolume {
+            input_name: source(o.take("input_name")?)?,
+            mode: o.take("mode")?.string_enum()?,
+            volume_db: source(o.take("volume_db")?)?,
+        },
+        "trigger_media_input_action" => ObsAction::TriggerMediaInputAction {
+            input_name: source(o.take("input_name")?)?,
+            media_action: o.take("media_action")?.string_enum()?,
+        },
+        _ => ObsAction::Output {
+            operation: tag.string_enum()?,
+        },
+    })
+}
+
+fn obs_config(node: Node) -> Result<ObsConfig, ConfigError> {
+    let mut o = node.object()?;
+    let ip = o.take("ip")?;
+    let config = ObsConfig {
+        enabled: o.read("enabled")?,
+        ip: ip
+            .read::<String>()?
+            .parse()
+            .map_err(|e| ConfigError::new(ip.path, e))?,
+        port: o.read("port")?,
+        password_dpapi: if o.fields.contains_key("password_dpapi") {
+            let n = o.take("password_dpapi")?;
+            Some(crate::obs::Protected(n.read().map_err(|_| {
+                ConfigError::new(n.path, "expected protected string")
+            })?))
+        } else {
+            None
+        },
+    };
+    o.finish(config)
 }
 fn uuid(node: Node) -> Result<Uuid, ConfigError> {
     node.read::<String>()?
@@ -217,6 +282,12 @@ fn chain(node: Node) -> Result<Chain, ConfigError> {
     o.finish(c)
 }
 pub(super) fn parse(input: &str) -> Result<RawConfig, ConfigError> {
+    parse_config(input, false)
+}
+pub(super) fn parse_editor(input: &str) -> Result<RawConfig, ConfigError> {
+    parse_config(input, true)
+}
+fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
     let mut root = Node {
         text: input,
         path: "$".into(),
@@ -243,6 +314,15 @@ pub(super) fn parse(input: &str) -> Result<RawConfig, ConfigError> {
     })?;
     let config = RawConfig {
         schema_version,
+        obs: if editor || root.fields.contains_key("obs") {
+            let obs = obs_config(root.take("obs")?)?;
+            if editor && obs.password_dpapi.is_some() {
+                return Err(ConfigError::new("obs.password_dpapi", "private field"));
+            }
+            obs
+        } else {
+            ObsConfig::default()
+        },
         osc,
         log_mode: root.take("log_mode")?.string_enum()?,
         triggers: root.take("triggers")?.array(trigger)?,

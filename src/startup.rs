@@ -22,12 +22,35 @@ pub enum Request {
         base_generation: u64,
         revision: String,
         // None means reapply exactly the file inspected by the editor.
-        json: Option<String>,
+        json: Option<Edit>,
         reply: ApplyReply,
     },
 }
 
-pub type ApplyReply = tokio::sync::oneshot::Sender<Result<u64, ApplyError>>;
+pub struct Edit {
+    pub config: String,
+    pub secret: SecretEdit,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SecretEdit {
+    Keep {},
+    Delete {},
+    Replace { password: crate::obs::Password },
+}
+
+pub fn check_target(old: &RawConfig, next: &RawConfig, keep: bool) -> Result<(), ConfigError> {
+    if keep && old.obs.password_dpapi.is_some() && old.obs.endpoint() != next.obs.endpoint() {
+        return Err(ConfigError::new(
+            "obs.ip",
+            "re-enter or delete the password for a new endpoint",
+        ));
+    }
+    Ok(())
+}
+
+pub type ApplyReply = tokio::sync::oneshot::Sender<Result<(u64, String), ApplyError>>;
 
 #[derive(Debug)]
 pub enum ApplyError {
@@ -35,7 +58,7 @@ pub enum ApplyError {
     Conflict,
     Invalid(ConfigError),
     Prepare(io::Error),
-    Switch(String),
+    Switch(String, String),
 }
 
 pub fn folder() -> io::Result<std::path::PathBuf> {
@@ -74,8 +97,21 @@ pub fn revision(bytes: &[u8]) -> io::Result<String> {
 pub fn prepare_apply(
     folder: &Path,
     expected: &str,
-    json: Option<&str>,
-) -> Result<ValidatedConfig, ApplyError> {
+    json: Option<Edit>,
+) -> Result<(ValidatedConfig, String), ApplyError> {
+    prepare_with(folder, expected, json, crate::obs::Password::seal, |_| {})
+}
+
+fn prepare_with(
+    folder: &Path,
+    expected: &str,
+    json: Option<Edit>,
+    seal: impl FnOnce(
+        crate::obs::Password,
+        std::net::SocketAddrV4,
+    ) -> Result<crate::obs::Protected, crate::obs::Failure>,
+    before_check: impl FnOnce(&Path),
+) -> Result<(ValidatedConfig, String), ApplyError> {
     let file = folder.join("config.json");
     let checked_read = || {
         // Exclude writers during comparison. MoveFileExW requires closing
@@ -98,24 +134,48 @@ pub fn prepare_apply(
         io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound => ApplyError::Conflict,
         _ => ApplyError::Prepare(e),
     };
-    if let Some(json) = json {
-        let config = ValidatedConfig::from_json(json).map_err(ApplyError::Invalid)?;
+    let bytes = checked_read().map_err(classify)?;
+    let text = std::str::from_utf8(&bytes).map_err(|e| ApplyError::Prepare(io::Error::other(e)))?;
+    let disk = ValidatedConfig::from_json(text).map_err(ApplyError::Invalid)?;
+    if let Some(edit) = json {
+        let mut raw = RawConfig::from_editor(&edit.config).map_err(ApplyError::Invalid)?;
+        check_target(
+            disk.config(),
+            &raw,
+            matches!(edit.secret, SecretEdit::Keep {}),
+        )
+        .map_err(ApplyError::Invalid)?;
+        let old = &disk.config().obs;
+        raw.obs.password_dpapi = match edit.secret {
+            SecretEdit::Keep {} => old.password_dpapi.clone(),
+            SecretEdit::Delete {} => None,
+            SecretEdit::Replace { ref password } if password.is_empty() => {
+                return Err(ApplyError::Invalid(ConfigError::new(
+                    "obs.password",
+                    "password required",
+                )));
+            }
+            SecretEdit::Replace { password } => Some(
+                seal(password, raw.obs.endpoint())
+                    .map_err(|e| ApplyError::Prepare(io::Error::other(e.description())))?,
+            ),
+        };
+        let config = raw.validate().map_err(ApplyError::Invalid)?;
+        let json = config
+            .to_json()
+            .map_err(|e| ApplyError::Prepare(io::Error::other(e)))?;
+        let saved_revision = revision(json.as_bytes()).map_err(ApplyError::Prepare)?;
         // Check after syncing the temporary file, immediately before replacement.
         // Apply this validated candidate, never a second read of the target.
-        publish(
-            folder,
-            &folder.join(format!("{}.tmp", Uuid::new_v4())),
-            json,
-            true,
-            || checked_read().map(drop),
-        )
+        let temp = folder.join(format!("{}.tmp", Uuid::new_v4()));
+        publish(folder, &temp, &json, true, || {
+            before_check(&temp);
+            checked_read().map(drop)
+        })
         .map_err(classify)?;
-        Ok(config)
+        Ok((config, saved_revision))
     } else {
-        let bytes = checked_read().map_err(classify)?;
-        let text =
-            std::str::from_utf8(&bytes).map_err(|e| ApplyError::Prepare(io::Error::other(e)))?;
-        ValidatedConfig::from_json(text).map_err(ApplyError::Invalid)
+        Ok((disk, expected.to_owned()))
     }
 }
 
@@ -179,13 +239,45 @@ fn publish_with(
     result
 }
 pub fn save(folder: &Path, json: &str) -> io::Result<()> {
-    ValidatedConfig::from_json(json).map_err(io::Error::other)?;
+    // This legacy internal save path has no credential intent or base revision.
+    // Never let it replace an OBS-bearing or unrecognized configuration.
+    let candidate = ValidatedConfig::from_json(json).map_err(io::Error::other)?;
+    let legacy = |cfg: &RawConfig| {
+        fn has_obs(actions: &[crate::config::Action]) -> bool {
+            use crate::config::Action;
+            actions.iter().any(|a| match a {
+                Action::Obs(_) => true,
+                Action::Loop { actions, .. } => has_obs(actions),
+                _ => false,
+            })
+        }
+        cfg.obs == Default::default() && !cfg.chains.iter().any(|c| has_obs(&c.actions))
+    };
+    let path = folder.join("config.json");
+    let disk = fs::read_to_string(&path)?;
+    if !legacy(candidate.config())
+        || !legacy(
+            ValidatedConfig::from_json(&disk)
+                .map_err(io::Error::other)?
+                .config(),
+        )
+    {
+        return Err(io::Error::other(
+            "OBS requires an explicit configuration update",
+        ));
+    }
     publish(
         folder,
         &folder.join(format!("{}.tmp", Uuid::new_v4())),
         json,
         true,
-        || Ok(()),
+        || {
+            if fs::read_to_string(&path)? == disk {
+                Ok(())
+            } else {
+                Err(io::Error::other("configuration changed"))
+            }
+        },
     )
 }
 
@@ -230,6 +322,53 @@ fn load_with_temp(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn protection_failure_and_late_conflict_preserve_existing_secrets() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        let config = load(&dir).unwrap().to_json().unwrap();
+        let file = dir.join("config.json");
+        let mut disk = RawConfig::default();
+        disk.obs.password_dpapi = Some(crate::obs::Protected("old-opaque-marker".into()));
+        let original = serde_json::to_string(&disk).unwrap();
+        fs::write(&file, &original).unwrap();
+        let base = revision(original.as_bytes()).unwrap();
+        let edit = || {
+            Some(Edit {
+                config: config.clone(),
+                secret: serde_json::from_str(
+                    r#"{"action":"replace","password":"unique-plain-marker"}"#,
+                )
+                .unwrap(),
+            })
+        };
+        let failure = prepare_with(
+            &dir,
+            &base,
+            edit(),
+            |_, _| Err(crate::obs::Failure::Protect),
+            |_| panic!("published after protection failure"),
+        );
+        assert!(matches!(failure, Err(ApplyError::Prepare(_))));
+        assert!(fs::read_to_string(&file).unwrap() == original);
+        let external = format!("{original}\n");
+        let result = prepare_with(&dir, &base, edit(), crate::obs::Password::seal, |temp| {
+            let text = fs::read_to_string(temp).unwrap();
+            assert!(!text.contains("unique-plain-marker") && !text.contains("old-opaque-marker"));
+            assert!(
+                ValidatedConfig::from_json(&text)
+                    .unwrap()
+                    .config()
+                    .obs
+                    .password_dpapi
+                    .is_some()
+            );
+            fs::write(&file, &external).unwrap();
+        });
+        assert!(matches!(result, Err(ApplyError::Conflict)));
+        assert!(fs::read_to_string(&file).unwrap() == external);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn failed_partial_write_or_sync_never_publishes() {
         let folder = std::env::temp_dir().join(Uuid::new_v4().to_string());

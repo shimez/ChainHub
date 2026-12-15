@@ -1,0 +1,631 @@
+//! The real run_in loop, independent UDP observer and a loopback OBS peer.
+use super::*;
+use chainhub::value::FiniteF32;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value as Json, json};
+use std::{fs, net::SocketAddr};
+use tokio::{
+    net::{TcpListener, TcpStream, UdpSocket},
+    time::timeout,
+};
+use tokio_tungstenite::{
+    WebSocketStream, accept_hdr_async,
+    tungstenite::{Message, handshake::server},
+};
+use uuid::Uuid;
+
+type Peer = WebSocketStream<TcpStream>;
+
+#[tokio::test]
+async fn consumed_terminal_cannot_complete_a_new_registration_at_the_same_position() {
+    let mut f = Fixture::new().await;
+    f.chain(
+        "/loop",
+        "restart",
+        json!([{"kind":"loop","count":fixed("int32",json!(2)),
+        "actions":[{"kind":"obs","operation":"pause_record"}]},marker("/done")]),
+    );
+    f.save();
+    let status = Status::new(|| {});
+    let (_tx, rx) = mpsc::channel(1);
+    let mut lifecycle = Lifecycle::new(f.folder.clone(), rx);
+    let mut log = Log::open(f.folder.join("logs"), |_| {}).unwrap();
+    let cfg = lifecycle.applied(&status, &mut log, startup::read(&f.folder).unwrap());
+    let test = async {
+        let mut peer = f.peer(&status).await;
+        let id = cfg.config().chains[0].id();
+        let mut engine = Engine::resume(&cfg, Uuid::new_v4(), 0);
+        engine.attach_obs(lifecycle.obs.clone(), 1);
+        engine.request(id, Rc::from([]), &mut log);
+        let drain = |e: &mut Engine<'_>, log: &mut Log| {
+            while e.has_ready() {
+                e.step(
+                    Instant::now(),
+                    || false,
+                    |_, _| panic!("unexpected continuation"),
+                    log,
+                );
+            }
+        };
+        drain(&mut engine, &mut log);
+        let first = read(&mut peer).await;
+        respond(&mut peer, &first, 100, json!({})).await;
+        let (registration, result) = engine.next_obs().await;
+        let duplicate = obs::Completion {
+            key: result.key,
+            generation: result.generation,
+            request: result.request,
+            stage: result.stage,
+            outcome: result.outcome,
+            candidates: None,
+        };
+        engine.finish_obs((registration.clone(), result), &mut log);
+        drain(&mut engine, &mut log);
+        let second = read(&mut peer).await;
+        engine.finish_obs((registration, duplicate), &mut log);
+        assert!(!engine.has_ready() && engine.has_obs());
+        respond(&mut peer, &second, 100, json!({})).await;
+        let late = engine.next_obs().await;
+        engine.request(id, Rc::from([]), &mut log);
+        drain(&mut engine, &mut log);
+        engine.finish_obs(late, &mut log);
+        assert!(engine.has_obs() && !engine.has_ready());
+        engine.terminate("exit", &mut log);
+        assert!(!engine.has_obs());
+    };
+    timeout(Duration::from_secs(6), test).await.unwrap();
+    log.finish(Duration::from_secs(1));
+}
+
+struct Fixture {
+    folder: PathBuf,
+    config: Json,
+    listener: TcpListener,
+    udp: UdpSocket,
+    input: SocketAddr,
+}
+
+fn arg(index: usize) -> Json {
+    json!({"source":"input_argument","index":index})
+}
+fn fixed(kind: &str, value: Json) -> Json {
+    json!({"source":"fixed","value":{"type":kind,"value":value}})
+}
+fn marker(address: &str) -> Json {
+    json!({"kind":"osc","address":address,"arguments":[]})
+}
+fn db(n: f32) -> Value {
+    Value::Float32(FiniteF32::new(n).unwrap())
+}
+fn text(s: &str) -> Value {
+    Value::String(s.into())
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        let folder = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        fs::create_dir(&folder).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let input = UdpSocket::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut config = json!(chainhub::config::RawConfig::default());
+        config["obs"]["enabled"] = json!(true);
+        config["obs"]["port"] = json!(listener.local_addr().unwrap().port());
+        config["osc"]["receive"]["port"] = json!(input.port());
+        config["osc"]["default_destination"]["port"] = json!(udp.local_addr().unwrap().port());
+        Self {
+            folder,
+            listener,
+            udp,
+            input,
+            config,
+        }
+    }
+    fn chain(&mut self, address: &str, mode: &str, actions: Json) -> Uuid {
+        let id = Uuid::new_v4();
+        self.config["chains"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id,"name":address,"retrigger":mode,"actions":actions}));
+        self.config["triggers"].as_array_mut().unwrap().push(json!({"id":Uuid::new_v4(),"name":address,"enabled":true,"match":{"mode":"address_only","address":address},"chain_id":id}));
+        id
+    }
+    fn save(&self) {
+        let valid = ValidatedConfig::from_json(&self.config.to_string()).unwrap();
+        let disk = valid.to_json().unwrap();
+        assert_eq!(
+            ValidatedConfig::from_json(&disk).unwrap().config(),
+            valid.config()
+        );
+        fs::write(self.folder.join("config.json"), disk).unwrap();
+    }
+    async fn trigger(&self, address: &str, args: Vec<Value>) {
+        let bytes = osc::encode(&osc::Message {
+            address: address.into(),
+            arguments: args,
+        })
+        .unwrap();
+        self.udp.send_to(&bytes, self.input).await.unwrap();
+    }
+    async fn output(&self, expected: &str) {
+        let mut buffer = [0; 128];
+        let n = self.udp.recv(&mut buffer).await.unwrap();
+        assert_eq!(osc::decode(&buffer[..n]).unwrap().address, expected);
+    }
+    async fn upgrade(&self) -> Peer {
+        let (tcp, _) = self.listener.accept().await.unwrap();
+        accept_hdr_async(tcp, |_: &server::Request, mut r: server::Response| {
+            r.headers_mut().insert(
+                "Sec-WebSocket-Protocol",
+                "obswebsocket.json".parse().unwrap(),
+            );
+            Ok(r)
+        })
+        .await
+        .unwrap()
+    }
+    async fn peer(&self, status: &Status) -> Peer {
+        let mut peer = self.upgrade().await;
+        send(
+            &mut peer,
+            json!({"op":0,"d":{"rpcVersion":1,"obsWebSocketVersion":"5.7.6"}}),
+        )
+        .await;
+        assert_eq!(read(&mut peer).await["op"], 1);
+        send(&mut peer, json!({"op":2,"d":{"negotiatedRpcVersion":1}})).await;
+        until(|| status.obs_status().state == "ready").await;
+        peer
+    }
+}
+
+#[tokio::test]
+async fn unusable_secret_isolated_and_authentication_recovers_on_apply() {
+    let mut f = Fixture::new().await;
+    f.chain("/osc", "ignore", json!([marker("/ok")]));
+    f.chain(
+        "/obs",
+        "ignore",
+        json!([{"kind":"obs","operation":"start_record"},marker("/unexpected")]),
+    );
+    f.config["obs"]["password_dpapi"] = json!("YWJj");
+    f.save();
+    let status = Status::new(|| {});
+    let (exit, mut stop) = watch::channel(false);
+    let (_tray, mut halt) = mpsc::channel(1);
+    let (tx, rx) = mpsc::channel(1);
+    let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+    let driver = async {
+        let challenge = json!({"op":0,"d":{"rpcVersion":1,"obsWebSocketVersion":"5.7.6","authentication":{"salt":"Salt","challenge":"Challenge"}}});
+        let mut bad = f.upgrade().await;
+        send(&mut bad, challenge.clone()).await;
+        until(|| status.obs_status().credential_unavailable).await;
+        f.trigger("/obs", vec![]).await;
+        f.trigger("/osc", vec![]).await;
+        f.output("/ok").await;
+        assert!(status.snapshot().obs_failure.unwrap().contains("NotReady"));
+        let file = f.folder.join("config.json");
+        let mut config = f.config.clone();
+        config["obs"]
+            .as_object_mut()
+            .unwrap()
+            .remove("password_dpapi");
+        let (reply, result) = tokio::sync::oneshot::channel();
+        tx.send(Request::Apply {
+            base_generation: 1,
+            revision: startup::revision(&fs::read(&file).unwrap()).unwrap(),
+            json: Some(startup::Edit {
+                config: config.to_string(),
+                secret: serde_json::from_value(json!({"action":"replace","password":"秘密abc"}))
+                    .unwrap(),
+            }),
+            reply,
+        })
+        .await
+        .unwrap();
+        let (generation, revision) = result.await.unwrap().unwrap();
+        assert_eq!(generation, 2);
+        let bytes = fs::read(&file).unwrap();
+        assert_eq!(revision, startup::revision(&bytes).unwrap());
+        assert!(!std::str::from_utf8(&bytes).unwrap().contains("秘密abc"));
+        let mut peer = f.upgrade().await;
+        send(&mut peer, challenge).await;
+        let identify = read(&mut peer).await;
+        assert!(identify["d"]["authentication"] == "D6G2+fxbmK7sh9n9uT3oOFxuLNifaE7gCWoQE1Dvo7U=");
+        send(&mut peer, json!({"op":2,"d":{"negotiatedRpcVersion":1}})).await;
+        until(|| status.obs_status().state == "ready").await;
+        // A new command is the first request: the failed one was not replayed.
+        f.trigger("/obs", vec![]).await;
+        let request = read(&mut peer).await;
+        expect(&request, "StartRecord", &Json::Null);
+        drop(peer);
+        until(|| status.snapshot().obs_failure.is_some()).await;
+        assert!(status.snapshot().obs_failure.unwrap().contains("Unknown"));
+        f.trigger("/osc", vec![]).await;
+        f.output("/ok").await;
+        exit.send_replace(true);
+    };
+    let (result, ()) = timeout(Duration::from_secs(8), async { tokio::join!(core, driver) })
+        .await
+        .unwrap();
+    result.unwrap();
+    let log = fs::read_to_string(f.folder.join("logs/chainhub.log")).unwrap();
+    assert!(!log.contains("秘密abc") && !log.contains("D6G2+fx") && !log.contains("YWJj"));
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[tokio::test]
+async fn interrupted_root_runs_and_stale_results() {
+    let mut f = Fixture::new().await;
+    let program = json!({"kind":"obs","operation":"set_current_program_scene","scene_name":arg(1)});
+    let relative = json!({"kind":"obs","operation":"set_input_volume","input_name":arg(1),"volume_db":arg(2),"mode":"relative"});
+    let child = f.chain("/child", "ignore", json!([program, marker("/child_done")]));
+    let repeat = json!({"kind":"loop","count":fixed("int32",json!(2)),"actions":[{"kind":"call_chain","chain_id":child}]});
+    f.chain("/root", "ignore", json!([repeat, marker("/root_done")]));
+    f.chain(
+        "/restart",
+        "restart",
+        json!([program, marker("/restart_done")]),
+    );
+    f.chain("/vol", "restart", json!([relative, marker("/vol_done")]));
+    f.chain(
+        "/independent",
+        "ignore",
+        json!([{"kind":"wait","duration_ms":fixed("int32",json!(2))},marker("/independent")]),
+    );
+    f.chain(
+        "/stop",
+        "ignore",
+        json!([{"kind":"stop_all_chains"},marker("/stop")]),
+    );
+    f.save();
+    let status = Status::new(|| {});
+    let (exit, mut stop) = watch::channel(false);
+    let (tray, mut halt) = mpsc::channel(1);
+    let (reload, rx) = mpsc::channel(1);
+    let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+    let driver = async {
+        let mut peer = f.peer(&status).await;
+        let barrier = || async {
+            f.trigger("/independent", vec![]).await;
+            f.output("/independent").await;
+        };
+        // A later marker orders observations without using silence as the oracle.
+        for args in [
+            vec![],
+            vec![text("A")],
+            vec![text(""), db(1.)],
+            vec![text("A"), Value::Int32(1)],
+            vec![text("A"), db(127.)],
+            vec![Value::Bool(false), db(1.)],
+        ] {
+            f.trigger("/vol", args).await;
+            barrier().await;
+        }
+        f.trigger("/root", vec![text("old")]).await;
+        let first = read(&mut peer).await;
+        expect(
+            &first,
+            "SetCurrentProgramScene",
+            &json!({"sceneName":"old"}),
+        );
+        f.trigger("/root", vec![text("ignored")]).await;
+        barrier().await;
+        respond(&mut peer, &first, 100, json!({})).await;
+        f.output("/child_done").await;
+        let second = read(&mut peer).await;
+        expect(
+            &second,
+            "SetCurrentProgramScene",
+            &json!({"sceneName":"old"}),
+        );
+        assert_ne!(first["d"]["requestId"], second["d"]["requestId"]);
+        respond(&mut peer, &first, 100, json!({})).await;
+        respond(&mut peer, &second, 500, json!({})).await;
+        until(|| status.snapshot().active == 0).await;
+        assert!(
+            status
+                .snapshot()
+                .obs_failure
+                .unwrap()
+                .contains("Rejected(500)")
+        );
+        barrier().await;
+        for code in [204, 207, 501, 600, 604] {
+            f.trigger("/root", vec![text("reject")]).await;
+            let req = read(&mut peer).await;
+            respond(&mut peer, &req, code, json!({})).await;
+            until(|| status.snapshot().active == 0).await;
+            assert!(
+                status
+                    .snapshot()
+                    .obs_failure
+                    .unwrap()
+                    .contains(&format!("Rejected({code})"))
+            );
+            barrier().await;
+        }
+        f.trigger("/restart", vec![text("old")]).await;
+        let old = read(&mut peer).await;
+        f.trigger("/restart", vec![text("new")]).await;
+        barrier().await;
+        respond(&mut peer, &old, 100, json!({})).await;
+        let new = read(&mut peer).await;
+        expect(&new, "SetCurrentProgramScene", &json!({"sceneName":"new"}));
+        barrier().await;
+        respond(&mut peer, &new, 100, json!({})).await;
+        f.output("/restart_done").await;
+        f.trigger("/vol", vec![text("Mic"), db(2.)]).await;
+        let get = read(&mut peer).await;
+        expect(&get, "GetInputVolume", &json!({"inputName":"Mic"}));
+        respond(&mut peer, &get, 600, json!({})).await;
+        until(|| status.snapshot().active == 0).await;
+        assert!(
+            status
+                .snapshot()
+                .obs_failure
+                .unwrap()
+                .contains("Rejected(600)")
+        );
+        f.trigger("/vol", vec![text("Mic"), db(3.)]).await;
+        let get = read(&mut peer).await;
+        expect(&get, "GetInputVolume", &json!({"inputName":"Mic"}));
+        respond(&mut peer, &get, 100, json!({"inputVolumeDb":-4.0})).await;
+        let set = read(&mut peer).await;
+        expect(
+            &set,
+            "SetInputVolume",
+            &json!({"inputName":"Mic","inputVolumeDb":-1.0}),
+        );
+        respond(&mut peer, &set, 402, json!({})).await;
+        until(|| status.snapshot().active == 0).await;
+        assert!(
+            status
+                .snapshot()
+                .obs_failure
+                .unwrap()
+                .contains("Rejected(402)")
+        );
+        barrier().await;
+        for reason in ["action", "tray", "reload"] {
+            f.trigger("/vol", vec![text("Mic"), db(1.)]).await;
+            let get = read(&mut peer).await;
+            expect(&get, "GetInputVolume", &json!({"inputName":"Mic"}));
+            f.trigger("/root", vec![text("cancel queued")]).await;
+            barrier().await;
+            match reason {
+                "action" => {
+                    f.trigger("/stop", vec![]).await;
+                    f.output("/stop").await;
+                }
+                "tray" => tray.send(()).await.unwrap(),
+                _ => {
+                    reload.send(Request::Reload).await.unwrap();
+                    until(|| status.configuration().0 == 2).await;
+                }
+            }
+            until(|| status.snapshot().active == 0).await;
+            respond(&mut peer, &get, 100, json!({"inputVolumeDb":0})).await;
+            barrier().await;
+        }
+        // A failed reload leaves the live Get, its input, and the connection intact.
+        f.trigger("/vol", vec![text("Mic"), db(-126.)]).await;
+        let get = read(&mut peer).await;
+        expect(&get, "GetInputVolume", &json!({"inputName":"Mic"}));
+        fs::write(f.folder.join("config.json"), "{}").unwrap();
+        reload.send(Request::Reload).await.unwrap();
+        until(|| status.snapshot().phase.contains("reload failed")).await;
+        assert_eq!(status.configuration().0, 2);
+        respond(&mut peer, &get, 100, json!({"inputVolumeDb":-3.0})).await;
+        let set = read(&mut peer).await;
+        expect(
+            &set,
+            "SetInputVolume",
+            &json!({"inputName":"Mic","inputVolumeDb":-100.0}),
+        );
+        respond(&mut peer, &set, 100, json!({})).await;
+        f.output("/vol_done").await;
+        f.trigger("/vol", vec![text("Mic"), db(1.)]).await;
+        let get = read(&mut peer).await;
+        respond(&mut peer, &get, 100, json!({"inputVolumeDb":"0"})).await;
+        until(|| status.snapshot().active == 0).await;
+        assert!(
+            status
+                .snapshot()
+                .obs_failure
+                .unwrap()
+                .contains("ReadFailed(Malformed)")
+        );
+        let mut peer = f.peer(&status).await;
+        barrier().await;
+        f.trigger("/root", vec![text("exit")]).await;
+        let _ = read(&mut peer).await;
+        exit.send_replace(true);
+        assert!(matches!(peer.next().await, Some(Ok(Message::Close(_)))));
+    };
+    let (result, ()) = timeout(Duration::from_secs(12), async {
+        tokio::join!(core, driver)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    let log = fs::read_to_string(f.folder.join("logs/chainhub.log")).unwrap();
+    assert!(
+        log.contains("caller=")
+            && log.contains("Rejected(500)")
+            && !log.contains("peer-private-marker")
+    );
+}
+async fn until(mut condition: impl FnMut() -> bool) {
+    while !condition() {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+}
+async fn read(peer: &mut Peer) -> Json {
+    let message = peer.next().await.unwrap().unwrap();
+    serde_json::from_str(message.to_text().unwrap()).unwrap()
+}
+async fn send(peer: &mut Peer, value: Json) {
+    peer.send(Message::text(value.to_string())).await.unwrap();
+}
+async fn respond(peer: &mut Peer, request: &Json, code: u32, data: Json) {
+    send(peer,json!({"op":7,"d":{"requestId":request["d"]["requestId"],"requestType":request["d"]["requestType"],"requestStatus":{"code":code,"result":code==100,"comment":"peer-private-marker"},"responseData":data}})).await;
+}
+fn expect(request: &Json, kind: &str, data: &Json) {
+    assert_eq!(request["op"], 6);
+    assert_eq!(request["d"]["requestType"], kind);
+    assert!(Uuid::parse_str(request["d"]["requestId"].as_str().unwrap()).is_ok());
+    if data.is_null() {
+        assert!(request["d"].get("requestData").is_none());
+    } else {
+        assert_eq!(&request["d"]["requestData"], data);
+    }
+}
+
+#[tokio::test]
+async fn all_choices_over_osc_with_independent_success_markers() {
+    let mut f = Fixture::new().await;
+    let mut cases = Vec::new();
+    let mut add = |mut action: Json, kind: &'static str, data: Json| {
+        let address = format!("/case{}", cases.len());
+        action["kind"] = json!("obs");
+        f.chain(&address, "ignore", json!([action, marker(&address)]));
+        cases.push((address, kind, data));
+    };
+    add(
+        json!({"operation":"set_current_program_scene","scene_name":arg(1)}),
+        "SetCurrentProgramScene",
+        json!({"sceneName":"対象"}),
+    );
+    for container in ["scene", "group"] {
+        for mode in ["show", "hide", "toggle"] {
+            let mut action = json!({"operation":"set_scene_item_visibility","container_type":container,"scene_name":container,"scene_item_id":17,"mode":"set"});
+            match mode {
+                "toggle" => action["mode"] = json!("toggle"),
+                "show" => action["enabled"] = arg(2),
+                _ => action["enabled"] = fixed("bool", json!(false)),
+            }
+            add(
+                action,
+                "SetSceneItemEnabled",
+                json!({"sceneName":container,"sceneItemId":17,"sceneItemEnabled":mode!="hide"}),
+            );
+        }
+    }
+    for muted in [true, false] {
+        add(
+            json!({"operation":"set_input_mute","input_name":arg(1),"muted":if muted{arg(2)}else{fixed("bool",json!(false))}}),
+            "SetInputMute",
+            json!({"inputName":"対象","inputMuted":muted}),
+        );
+    }
+    add(
+        json!({"operation":"toggle_input_mute","input_name":fixed("string",json!("Mic"))}),
+        "ToggleInputMute",
+        json!({"inputName":"Mic"}),
+    );
+    for mode in ["absolute", "relative"] {
+        add(
+            json!({"operation":"set_input_volume","input_name":arg(1),"mode":mode,"volume_db":arg(3)}),
+            "SetInputVolume",
+            json!({"inputName":"対象","inputVolumeDb":if mode=="absolute"{7.5}else{26.0}}),
+        );
+    }
+    for (action, suffix) in [
+        ("restart", "RESTART"),
+        ("stop", "STOP"),
+        ("pause", "PAUSE"),
+        ("play", "PLAY"),
+        ("next", "NEXT"),
+        ("previous", "PREVIOUS"),
+    ] {
+        add(
+            json!({"operation":"trigger_media_input_action","input_name":arg(1),"media_action":action}),
+            "TriggerMediaInputAction",
+            json!({"inputName":"対象","mediaAction":format!("OBS_WEBSOCKET_MEDIA_INPUT_ACTION_{suffix}")}),
+        );
+    }
+    for (operation, kind) in [
+        ("start_stream", "StartStream"),
+        ("stop_stream", "StopStream"),
+        ("start_record", "StartRecord"),
+        ("stop_record", "StopRecord"),
+        ("pause_record", "PauseRecord"),
+        ("resume_record", "ResumeRecord"),
+        ("start_virtual_cam", "StartVirtualCam"),
+        ("stop_virtual_cam", "StopVirtualCam"),
+        ("toggle_virtual_cam", "ToggleVirtualCam"),
+        ("start_replay_buffer", "StartReplayBuffer"),
+        ("stop_replay_buffer", "StopReplayBuffer"),
+        ("toggle_replay_buffer", "ToggleReplayBuffer"),
+        ("save_replay_buffer", "SaveReplayBuffer"),
+    ] {
+        add(json!({"operation":operation}), kind, Json::Null);
+    }
+    assert_eq!(cases.len(), 31);
+    f.chain("/barrier", "ignore", json!([marker("/barrier")]));
+    f.save();
+    let status = Status::new(|| {});
+    let (exit, mut stop) = watch::channel(false);
+    let (_halt, mut halt) = mpsc::channel(1);
+    let (_reload, rx) = mpsc::channel(1);
+    let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+    let driver = async {
+        let mut peer = f.peer(&status).await;
+        for (address, kind, data) in cases {
+            f.trigger(&address, vec![text("対象"), Value::Bool(true), db(7.5)])
+                .await;
+            let mut req = read(&mut peer).await;
+            if matches!(address.as_str(), "/case3" | "/case6" | "/case11") {
+                let volume = address == "/case11";
+                let target = if volume {
+                    json!({"inputName":"対象"})
+                } else {
+                    json!({"sceneName":data["sceneName"],"sceneItemId":17})
+                };
+                expect(
+                    &req,
+                    if volume {
+                        "GetInputVolume"
+                    } else {
+                        "GetSceneItemEnabled"
+                    },
+                    &target,
+                );
+                respond(
+                    &mut peer,
+                    &req,
+                    100,
+                    if volume {
+                        json!({"inputVolumeDb":24.0})
+                    } else {
+                        json!({"sceneItemEnabled":false})
+                    },
+                )
+                .await;
+                req = read(&mut peer).await;
+            }
+            expect(&req, kind, &data);
+            f.trigger("/barrier", vec![]).await;
+            f.output("/barrier").await;
+            respond(&mut peer, &req, 100, json!({})).await;
+            f.output(&address).await;
+        }
+        f.trigger("/barrier", vec![]).await;
+        f.output("/barrier").await;
+        exit.send_replace(true);
+    };
+    let (result, ()) = timeout(Duration::from_secs(12), async {
+        tokio::join!(core, driver)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+}

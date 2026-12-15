@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post},
 };
 use chainhub::{
-    config::{ConfigError, ValidatedConfig},
+    config::{ConfigError, RawConfig, ValidatedConfig},
     startup::{self, ApplyError, Request},
 };
 use serde::{Deserialize, Serialize};
@@ -77,7 +77,7 @@ impl Api {
         })
     }
 
-    async fn update(self, base: Base, json: Option<String>) -> Response {
+    async fn update(self, base: Base, json: Option<startup::Edit>) -> Response {
         let saving = json.is_some();
         let (reply, result) = oneshot::channel();
         let request = Request::Apply {
@@ -94,10 +94,10 @@ impl Api {
             );
         }
         match result.await {
-            Ok(Ok(generation)) => respond(
+            Ok(Ok((generation, revision))) => respond(
                 StatusCode::OK,
                 json!({
-                    "saved":saving,"applied_generation":generation,"error":null
+                    "saved":saving,"applied_generation":generation,"error":null,"revision":revision
                 }),
             ),
             Ok(Err(ApplyError::Busy)) => {
@@ -114,10 +114,10 @@ impl Api {
                 if saving { "save" } else { "read" },
                 e.to_string(),
             ),
-            Ok(Err(ApplyError::Switch(e))) => respond(
+            Ok(Err(ApplyError::Switch(e, revision))) => respond(
                 StatusCode::CONFLICT,
                 json!({
-                    "saved":saving,"applied_generation":null,"error":"apply","message":e
+                    "saved":saving,"applied_generation":null,"error":"apply","message":e,"revision":revision
                 }),
             ),
             // The worker may already have published the file. Never claim it didn't.
@@ -159,9 +159,49 @@ async fn status(State(api): State<Api>) -> Response {
     respond(StatusCode::OK, api.status.snapshot())
 }
 
+// Explicit allowlist: disk objects (including protected credentials) are
+// never serialized into either public configuration.
+#[derive(Serialize)]
+struct PublicConfig<'a> {
+    schema_version: u32,
+    osc: &'a chainhub::config::OscConfig,
+    obs: PublicObs,
+    log_mode: chainhub::config::LogMode,
+    triggers: &'a [chainhub::config::Trigger],
+    chains: &'a [chainhub::config::Chain],
+}
+#[derive(Serialize)]
+struct PublicObs {
+    enabled: bool,
+    ip: std::net::Ipv4Addr,
+    port: std::num::NonZeroU16,
+}
+fn public_config(raw: &RawConfig) -> PublicConfig<'_> {
+    PublicConfig {
+        schema_version: raw.schema_version,
+        osc: &raw.osc,
+        obs: PublicObs {
+            enabled: raw.obs.enabled,
+            ip: raw.obs.ip,
+            port: raw.obs.port,
+        },
+        log_mode: raw.log_mode,
+        triggers: &raw.triggers,
+        chains: &raw.chains,
+    }
+}
+
+fn credential(raw: &RawConfig, unavailable: bool) -> &'static str {
+    match &raw.obs.password_dpapi {
+        None => "unset",
+        Some(p) if unavailable || p.malformed() => "unavailable",
+        Some(_) => "set",
+    }
+}
+
 async fn configuration(State(api): State<Api>) -> Response {
     api.inspect(|api| {
-        let (generation, applied) = api.status.configuration();
+        let (generation, applied, obs) = api.status.editor_snapshot();
         let mut revision = None;
         let disk = fs::read(api.folder.join("config.json")).and_then(|bytes| {
             revision = Some(startup::revision(&bytes)?);
@@ -170,35 +210,94 @@ async fn configuration(State(api): State<Api>) -> Response {
         });
         // A failed reload can leave an invalid file or a valid but unapplied
         // configuration. Neither should be replaced by the running one.
+        let saved = disk.as_ref().ok().map(ValidatedConfig::config);
+        let active = applied.as_deref().map(ValidatedConfig::config);
+        let unavailable = obs.credential_unavailable;
         #[derive(Serialize)]
         struct View<'a> {
+            format: &'static str,
             generation: u64,
             revision: Option<String>,
-            config: Option<&'a chainhub::config::RawConfig>,
+            config: Option<PublicConfig<'a>>,
+            applied: Option<PublicConfig<'a>>,
             disk_error: Option<String>,
-            applied: Option<&'a chainhub::config::RawConfig>,
+            pending: bool,
+            credential: Option<&'static str>,
+            applied_credential: Option<&'static str>,
         }
         respond(
             StatusCode::OK,
             View {
+                format: "obs_v1",
                 generation,
                 revision,
-                config: disk.as_ref().ok().map(ValidatedConfig::config),
+                config: saved.map(public_config),
+                applied: active.map(public_config),
                 disk_error: disk.as_ref().err().map(ToString::to_string),
-                applied: applied.as_deref().map(ValidatedConfig::config),
+                pending: saved != active,
+                credential: saved
+                    .map(|c| credential(c, unavailable && active.is_some_and(|a| a.obs == c.obs))),
+                applied_credential: active.map(|c| credential(c, unavailable)),
             },
         )
     })
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Intent {
+    Keep {},
+    Delete {},
+    Replace { provided: bool },
+}
+
 async fn validate(State(api): State<Api>, body: Bytes) -> Response {
-    api.inspect(move |_| {
-        let Ok(text) = std::str::from_utf8(&body) else {
+    api.inspect(move |api| {
+        let Ok(change) = serde_json::from_slice::<Change<Intent>>(&body) else {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "request",
+                "Expected update intent without password",
+            );
+        };
+        if change.format != "obs_v1" {
+            return failure(StatusCode::BAD_REQUEST, "request", "Expected obs_v1");
+        }
+        if matches!(change.secret, Intent::Replace { provided: false }) {
+            return failure(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation",
+                "Password required",
+            );
+        }
+        let raw = match RawConfig::from_editor(change.config.get()).and_then(RawConfig::validate) {
+            Ok(valid) => valid,
+            Err(e) => return invalid(e),
+        };
+        let Ok(bytes) = fs::read(api.folder.join("config.json")) else {
+            return failure(StatusCode::CONFLICT, "conflict", "Disk unavailable");
+        };
+        if api.status.editor_snapshot().0 != change.base.generation
+            || startup::revision(&bytes).ok().as_ref() != Some(&change.base.revision)
+        {
+            return failure(
+                StatusCode::CONFLICT,
+                "conflict",
+                "Generation or disk content changed",
+            );
+        }
+        let Ok(text) = std::str::from_utf8(&bytes) else {
             return failure(StatusCode::BAD_REQUEST, "encoding", "Expected UTF-8");
         };
-        match ValidatedConfig::from_json(text) {
-            Ok(_) => respond(StatusCode::OK, json!({"valid":true})),
+        match ValidatedConfig::from_json(text).and_then(|old| {
+            startup::check_target(
+                old.config(),
+                raw.config(),
+                matches!(change.secret, Intent::Keep {}),
+            )
+        }) {
+            Ok(()) => respond(StatusCode::OK, json!({"valid":true})),
             Err(e) => invalid(e),
         }
     })
@@ -214,7 +313,9 @@ struct Base {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Change<'a> {
+struct Change<'a, S> {
+    format: String,
+    secret: S,
     base: Base,
     // Never round-trip a candidate through Value: the shared parser must
     // see duplicate keys and the original numeric tokens.
@@ -223,12 +324,21 @@ struct Change<'a> {
 }
 
 async fn apply(State(api): State<Api>, body: Bytes) -> Response {
-    match serde_json::from_slice::<Change>(&body) {
-        Ok(change) => {
-            api.update(change.base, Some(change.config.get().to_owned()))
-                .await
+    match serde_json::from_slice::<Change<startup::SecretEdit>>(&body) {
+        Ok(change) if change.format == "obs_v1" => {
+            let edit = startup::Edit {
+                config: change.config.get().to_owned(),
+                secret: change.secret,
+            };
+            let base = change.base;
+            drop(body);
+            api.update(base, Some(edit)).await
         }
-        Err(e) => failure(StatusCode::BAD_REQUEST, "request", e),
+        _ => failure(
+            StatusCode::BAD_REQUEST,
+            "request",
+            "Expected obs_v1 update with explicit secret action",
+        ),
     }
 }
 

@@ -118,6 +118,9 @@ pub(super) async fn connect(
     config: &Connection,
     identifying: impl FnOnce(),
 ) -> Result<Socket, Failure> {
+    if config.password.as_ref().is_some_and(Protected::malformed) {
+        return Err(Failure::InvalidBlob);
+    }
     let ip = config.endpoint.ip();
     if ip.is_unspecified() || ip.is_multicast() || ip.is_broadcast() || config.endpoint.port() == 0
     {
@@ -189,6 +192,49 @@ impl Frame {
 
     pub(super) fn first(operation: &Operation) -> Result<Self, Failure> {
         match operation {
+            Operation::Item {
+                container,
+                id,
+                enabled,
+            } => Self::new(
+                "SetSceneItemEnabled",
+                true,
+                Some(json!({"sceneName":container,"sceneItemId":id,"sceneItemEnabled":enabled})),
+            ),
+            Operation::Mute(name, muted) => Self::new(
+                "SetInputMute",
+                true,
+                Some(json!({"inputName":name,"inputMuted":muted})),
+            ),
+            Operation::ToggleMute(name) => {
+                Self::new("ToggleInputMute", true, Some(json!({"inputName":name})))
+            }
+            Operation::Volume(name, db) => Self::new(
+                "SetInputVolume",
+                true,
+                Some(json!({"inputName":name,"inputVolumeDb":db})),
+            ),
+            Operation::AdjustVolume(name, _) => {
+                Self::new("GetInputVolume", false, Some(json!({"inputName":name})))
+            }
+            Operation::Media(name, action) => {
+                let suffix = match action {
+                    Media::Restart => "RESTART",
+                    Media::Stop => "STOP",
+                    Media::Pause => "PAUSE",
+                    Media::Play => "PLAY",
+                    Media::Next => "NEXT",
+                    Media::Previous => "PREVIOUS",
+                };
+                Self::new(
+                    "TriggerMediaInputAction",
+                    true,
+                    Some(
+                        json!({"inputName":name,"mediaAction":format!("OBS_WEBSOCKET_MEDIA_INPUT_ACTION_{suffix}")}),
+                    ),
+                )
+            }
+            Operation::Output(output) => Self::new(output.request(), true, None),
             Operation::Program(name) => Self::new(
                 "SetCurrentProgramScene",
                 true,
@@ -391,17 +437,38 @@ pub(super) async fn execute(socket: &mut Socket, job: &mut Job) -> Result<(), Fa
                 .finish(Outcome::Rejected(reply.request_status.code), None);
             return Ok(());
         }
-        if let Operation::ToggleItem { container, id } = &job.operation
-            && !job.first.modifying
-        {
+        if !job.first.modifying && !matches!(job.operation, Operation::Scenes) {
             #[derive(Deserialize)]
             struct Enabled {
                 #[serde(rename = "sceneItemEnabled")]
                 enabled: bool,
             }
             let data = reply.response_data.ok_or(Failure::Malformed)?;
-            let value: Enabled =
-                serde_json::from_str(data.get()).map_err(|_| Failure::Malformed)?;
+            let set = match &job.operation {
+                Operation::ToggleItem { container, id } => {
+                    let value: Enabled =
+                        serde_json::from_str(data.get()).map_err(|_| Failure::Malformed)?;
+                    Operation::Item {
+                        container: container.clone(),
+                        id: *id,
+                        enabled: !value.enabled,
+                    }
+                }
+                Operation::AdjustVolume(name, delta) => {
+                    #[derive(Deserialize)]
+                    struct Current {
+                        #[serde(rename = "inputVolumeDb")]
+                        db: f64,
+                    }
+                    let current: Current =
+                        serde_json::from_str(data.get()).map_err(|_| Failure::Malformed)?;
+                    if !current.db.is_finite() {
+                        return Err(Failure::Malformed);
+                    }
+                    Operation::Volume(name.clone(), (current.db + delta).clamp(-100.0, 26.0))
+                }
+                _ => unreachable!(),
+            };
             {
                 let mut p = job.register.lock().unwrap();
                 if p.reply.is_none() {
@@ -410,14 +477,11 @@ pub(super) async fn execute(socket: &mut Socket, job: &mut Job) -> Result<(), Fa
                 p.stage = Stage::Unsent;
                 p.request = None;
             }
-            job.first = Frame::new(
-                "SetSceneItemEnabled",
-                true,
-                Some(json!({
-                    "sceneName":container,"sceneItemId":id,"sceneItemEnabled":!value.enabled
-                })),
-            )?;
+            job.first = Frame::first(&set)?;
             start_by = job.until;
+            // Let the core process already pending Stop/Restart notifications
+            // before rechecking the same registration at the Set boundary.
+            tokio::task::yield_now().await;
             continue;
         }
         job.register

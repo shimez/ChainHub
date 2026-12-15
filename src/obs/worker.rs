@@ -12,7 +12,7 @@ struct Retry {
 }
 
 impl Retry {
-    fn failure(&mut self, reason: Failure, log: fn(Diagnostic)) -> State {
+    fn failure(&mut self, reason: Failure, log: impl Fn(Diagnostic)) -> State {
         let now = Instant::now();
         match &mut self.last {
             Some((previous, time, count)) if *previous == reason => {
@@ -189,7 +189,7 @@ async fn connected(
             }
             Err(reason) => reason,
         };
-        let state = retry.failure(error, owner.log);
+        let state = retry.failure(error, &owner.log);
         {
             let mut s = owner.shared.lock().unwrap();
             if rx.has_changed().unwrap_or(true) {

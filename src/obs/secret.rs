@@ -11,10 +11,39 @@ use windows_sys::Win32::{
     },
 };
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Protected(pub String);
 
+impl std::fmt::Debug for Protected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[protected]")
+    }
+}
+impl Protected {
+    pub fn malformed(&self) -> bool {
+        self.0.is_empty() || BASE64_STANDARD.decode(&self.0).is_err()
+    }
+}
+
 struct Bytes(Vec<u8>);
+
+// Owned from POST decoding until the serialized configuration worker
+// consumes the change. Early returns (including conflicts) also wipe it.
+pub struct Password(Bytes);
+impl<'de> serde::Deserialize<'de> for Password {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Self(Bytes(String::deserialize(d)?.into_bytes())))
+    }
+}
+impl Password {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.0.is_empty()
+    }
+    pub(crate) fn seal(self, endpoint: SocketAddrV4) -> Result<Protected, Failure> {
+        let blob = crypt(endpoint, self.0, true)?;
+        Ok(Protected(BASE64_STANDARD.encode(&blob.0)))
+    }
+}
 
 pub(super) struct Authentication(Bytes);
 
@@ -45,8 +74,7 @@ pub async fn protect(endpoint: SocketAddrV4, password: String) -> Result<Protect
     let slot = SLOTS.acquire().await.map_err(|_| Failure::Protect)?;
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
-        let blob = crypt(endpoint, password, true)?;
-        Ok(Protected(BASE64_STANDARD.encode(&blob.0)))
+        Password(password).seal(endpoint)
     })
     .await
     .map_err(|_| Failure::Protect)?

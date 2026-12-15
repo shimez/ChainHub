@@ -2,7 +2,7 @@ use crate::{engine::Engine, logging::Log};
 use chainhub::startup::{self, ApplyError, ApplyReply, Request};
 use chainhub::{
     config::{ChainId, LogMode, ValidatedConfig},
-    osc,
+    obs, osc,
     transport::{Receiver, Sender},
     value::Value,
 };
@@ -21,6 +21,8 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 struct State {
+    obs: obs::Monitor,
+    obs_failure: Option<String>,
     generation: u64,
     applied: Option<Arc<ValidatedConfig>>,
     phase: String,
@@ -32,6 +34,8 @@ struct State {
 
 #[derive(serde::Serialize)]
 pub struct Snapshot {
+    obs: ObsStatus,
+    obs_failure: Option<String>,
     phase: String,
     receiving: bool,
     generation: u64,
@@ -43,6 +47,56 @@ pub struct Snapshot {
     log_error: Option<String>,
     log_drops: u64,
     log_dropping: bool,
+}
+
+#[derive(serde::Serialize)]
+pub struct ObsStatus {
+    state: &'static str,
+    generation: u64,
+    reason: Option<&'static str>,
+    close_code: Option<u16>,
+    retry_ms: Option<u128>,
+    pub(super) credential_unavailable: bool,
+}
+impl ObsStatus {
+    fn from_client(client: &obs::Monitor) -> Self {
+        use obs::State::*;
+        let snapshot = client.snapshot().unwrap_or(obs::Snapshot {
+            generation: 0,
+            state: Disabled,
+        });
+        let (state, error, retry_ms) = match snapshot.state {
+            Disabled => ("disabled", None, None),
+            Disconnected => ("disconnected", None, None),
+            Connecting => ("connecting", None, None),
+            Identifying => ("identifying", None, None),
+            Ready => ("ready", None, None),
+            Stopped => ("stopped", None, None),
+            Suspended(e) => ("suspended", Some(e), None),
+            Retrying(e, when) => (
+                "retrying",
+                Some(e),
+                Some(
+                    when.saturating_duration_since(tokio::time::Instant::now())
+                        .as_millis(),
+                ),
+            ),
+        };
+        Self {
+            state,
+            generation: snapshot.generation,
+            reason: error.map(obs::Failure::description),
+            close_code: match error {
+                Some(obs::Failure::Close(code)) => Some(code),
+                _ => None,
+            },
+            retry_ms,
+            credential_unavailable: matches!(
+                error,
+                Some(obs::Failure::InvalidBlob | obs::Failure::Unprotect)
+            ),
+        }
+    }
 }
 
 pub struct MenuStatus {
@@ -66,6 +120,8 @@ impl Status {
         Arc::new(Self {
             config_busy: AtomicBool::new(false),
             state: Mutex::new(State {
+                obs: obs::Monitor::default(),
+                obs_failure: None,
                 generation: 0,
                 applied: None,
                 phase: "Starting".into(),
@@ -110,9 +166,22 @@ impl Status {
     pub fn config_busy(&self) -> bool {
         self.config_busy.load(Ordering::Acquire)
     }
+    #[cfg(test)]
     pub fn configuration(&self) -> (u64, Option<Arc<ValidatedConfig>>) {
         let state = self.state.lock().unwrap();
         (state.generation, state.applied.clone())
+    }
+    pub fn editor_snapshot(&self) -> (u64, Option<Arc<ValidatedConfig>>, ObsStatus) {
+        let state = self.state.lock().unwrap();
+        (
+            state.generation,
+            state.applied.clone(),
+            ObsStatus::from_client(&state.obs),
+        )
+    }
+    #[cfg(test)]
+    pub fn obs_status(&self) -> ObsStatus {
+        ObsStatus::from_client(&self.state.lock().unwrap().obs)
     }
     pub fn snapshot(&self) -> Snapshot {
         let state = self.state.lock().unwrap();
@@ -122,6 +191,8 @@ impl Status {
             .map(|m| m.snapshot())
             .unwrap_or_default();
         Snapshot {
+            obs: ObsStatus::from_client(&state.obs),
+            obs_failure: state.obs_failure.clone(),
             phase: state.phase.clone(),
             receiving: state.phase.starts_with("Receiving"),
             generation: state.generation,
@@ -239,15 +310,19 @@ pub fn start(
                 .enable_time()
                 .build()
             {
-                Ok(rt) => rt.block_on(async {
-                    let result = run(&status, &mut stop, &mut halt, reload).await;
-                    if let Err(e) = result {
-                        status.phase(format!("Error: {e}"));
-                        if !*stop.borrow() {
-                            let _ = stop.changed().await;
+                Ok(rt) => {
+                    rt.block_on(async {
+                        let result = run(&status, &mut stop, &mut halt, reload).await;
+                        if let Err(e) = result {
+                            status.phase(format!("Error: {e}"));
+                            if !*stop.borrow() {
+                                let _ = stop.changed().await;
+                            }
                         }
-                    }
-                }),
+                    });
+                    // A timed-out native DPAPI call must not extend the Exit budget.
+                    rt.shutdown_background();
+                }
                 Err(e) => status.phase(format!("Runtime startup failed: {e}")),
             }
         })?;
@@ -310,6 +385,7 @@ pub(super) async fn run_in(
             tokio::select! {biased;
                 _=stop.changed()=>break,
                 Some(())=halt.recv()=>{},
+                Some(event)=lifecycle.diagnostics.recv()=>obs_event(event,&mut log),
                 Some(op)=lifecycle.reload.recv()=>lifecycle.prepare(status,false,op),
                 Some(result)=lifecycle.rx.recv()=>{
                     if let Some(next)=lifecycle.candidate(result,false,status,&mut log){
@@ -333,6 +409,13 @@ pub(super) async fn run_in(
     status.phase("Exiting".into());
     let deadline = Instant::now() + Duration::from_secs(1);
     drop(sockets);
+    if let Ok(client) = Arc::try_unwrap(lifecycle.obs) {
+        let _ = tokio::time::timeout(
+            deadline.saturating_duration_since(Instant::now()),
+            client.shutdown(),
+        )
+        .await;
+    }
     drop(lifecycle.rx);
     log.finish(deadline.saturating_duration_since(Instant::now()));
     if let Some(worker) = lifecycle.worker {
@@ -348,13 +431,30 @@ pub(super) async fn run_in(
     Ok(())
 }
 
-type Candidate = (u64, u64, Result<Option<ValidatedConfig>, ApplyError>);
+fn obs_event(event: obs::Diagnostic, log: &mut Log) {
+    match event {
+        obs::Diagnostic::Failed(error, count) => log.record(
+            "WARN",
+            "obs",
+            format_args!("{error:?} {} count={count}", error.description()),
+        ),
+        obs::Diagnostic::Recovered => log.record("INFO", "obs", "connection recovered"),
+    }
+}
+type Candidate = (
+    u64,
+    u64,
+    Result<Option<(ValidatedConfig, String)>, ApplyError>,
+);
 enum Work {
     Reload,
     Save(String, tokio::sync::oneshot::Sender<io::Result<()>>),
-    Apply(String, Option<String>),
+    Apply(String, Option<startup::Edit>),
 }
 struct Lifecycle {
+    obs: Arc<obs::Client>,
+    diagnostics: mpsc::Receiver<obs::Diagnostic>,
+    revision: String,
     folder: PathBuf,
     reload: mpsc::Receiver<Request>,
     tx: mpsc::Sender<Candidate>,
@@ -370,7 +470,13 @@ struct Lifecycle {
 impl Lifecycle {
     fn new(folder: PathBuf, reload: mpsc::Receiver<Request>) -> Self {
         let (tx, rx) = mpsc::channel(1);
+        let (events, diagnostics) = mpsc::channel(8);
         Self {
+            obs: Arc::new(obs::Client::new(move |event| {
+                let _ = events.try_send(event);
+            })),
+            diagnostics,
+            revision: String::new(),
             folder,
             reload,
             tx,
@@ -441,14 +547,14 @@ impl Lifecycle {
             .spawn(move || {
                 let candidate = match work {
                     Work::Apply(revision, json) => {
-                        startup::prepare_apply(&path, &revision, json.as_deref()).map(Some)
+                        startup::prepare_apply(&path, &revision, json).map(Some)
                     }
                     Work::Reload => if initial {
                         startup::load(&path)
                     } else {
                         startup::read(&path)
                     }
-                    .map(Some)
+                    .map(|config| Some((config, String::new())))
                     .map_err(ApplyError::Prepare),
                     Work::Save(json, reply) => {
                         let result = startup::save(&path, &json);
@@ -499,7 +605,10 @@ impl Lifecycle {
         if self.worker.is_none()
             && let Some(reply) = self.reply.take()
         {
-            let _ = reply.send(Err(ApplyError::Switch(error.to_string())));
+            let _ = reply.send(Err(ApplyError::Switch(
+                error.to_string(),
+                self.revision.clone(),
+            )));
         }
     }
     fn candidate(
@@ -513,10 +622,18 @@ impl Lifecycle {
         if (id, base) != (self.request, self.generation) {
             status.config_busy.store(false, Ordering::Release);
             if let Some(reply) = self.reply.take() {
-                let error = result
-                    .err()
-                    .unwrap_or_else(|| ApplyError::Switch("stale request".into()));
-                let _ = reply.send(Err(error));
+                // The write may have completed before a receiver failure
+                // invalidated this candidate. Keep its exact revision.
+                match result {
+                    Ok(Some((_, revision))) => {
+                        let _ =
+                            reply.send(Err(ApplyError::Switch("stale request".into(), revision)));
+                    }
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                    Ok(None) => {} // no confirmed publication: outcome unknown
+                }
             }
             return None;
         }
@@ -528,7 +645,8 @@ impl Lifecycle {
                 status.phase(self.phase.clone());
                 None
             }
-            Ok(Some(c)) => {
+            Ok(Some((c, revision))) => {
+                self.revision = revision;
                 status.state.lock().unwrap().disk_result = "validated";
                 status.phase(format!("{} | switching", self.phase));
                 Some(c)
@@ -586,13 +704,17 @@ impl Lifecycle {
         {
             let mut state = status.state.lock().unwrap();
             state.generation = self.generation;
+            self.obs
+                .apply(self.generation, config.config().obs.connection());
+            state.obs = self.obs.monitor();
+            state.obs_failure = None;
             state.applied = Some(config.clone());
             state.phase = self.phase.clone();
             status.config_busy.store(false, Ordering::Release);
         }
         status.changed();
         if let Some(reply) = self.reply.take() {
-            let _ = reply.send(Ok(self.generation));
+            let _ = reply.send(Ok((self.generation, self.revision.clone())));
         }
         config
     }
@@ -662,6 +784,8 @@ async fn listen(
     let debug = config.config().log_mode == LogMode::Debug;
     let mut buffer = vec![0; 65536];
     let mut engine = Engine::resume(config, sequence.0, sequence.1);
+    engine.attach_obs(lifecycle.obs.clone(), lifecycle.generation);
+    let mut terminal = None;
     let mut dispatch = None;
     let mut candidate = None;
     let result = 'service: loop {
@@ -703,6 +827,18 @@ async fn listen(
                 }
             }
             let mut progress = false;
+            if let Ok(event) = lifecycle.diagnostics.try_recv() {
+                obs_event(event, log);
+                progress = true;
+            }
+            if engine.has_obs() && terminal.is_none() {
+                use futures_util::FutureExt;
+                terminal = engine.next_obs().now_or_never();
+            }
+            if let Some(done) = terminal.take() {
+                engine.finish_obs(done, log);
+                progress = true;
+            }
             if dispatch.is_none() {
                 match receiver.try_recv(&mut buffer) {
                     Ok((n, peer)) => {
@@ -765,19 +901,26 @@ async fn listen(
                 );
                 progress = true
             }
+            if let Some(error) = engine.obs_failure.take() {
+                status.state.lock().unwrap().obs_failure = Some(error);
+            }
             status
                 .active
                 .store(engine.active_count() as u64, Ordering::Relaxed);
             if !progress {
                 let deadline = engine.deadline();
+                let writing = engine.has_pending_send();
+                let observing = engine.has_obs();
                 tokio::select! {biased;
                     _=stop.changed()=>break 'service Ok(None),
                     Some(())=halt.recv()=>engine.stop("tray",||*stop.borrow(),log),
                     Some(op)=lifecycle.reload.recv()=>lifecycle.prepare(status,false,op),
                     Some(result)=lifecycle.rx.recv()=>candidate=Some(result),
+                    Some(event)=lifecycle.diagnostics.recv()=>obs_event(event,log),
+                    done=engine.next_obs(),if observing=>terminal=Some(done),
                     result=receiver.readable()=>if let Err(e)=result{break 'service Err(e)},
                     _=async{tokio::time::sleep_until(deadline.unwrap().into()).await},if deadline.is_some()=>{},
-                    result=sender.writable(),if engine.has_pending_send()=>if let Err(e)=result{engine.writable(|_,_|Err(e),log)},
+                    result=sender.writable(),if writing=>if let Err(e)=result{engine.writable(|_,_|Err(e),log)},
                 }
             }
             if batch.elapsed() >= Duration::from_millis(1) {
@@ -801,6 +944,8 @@ async fn listen(
     result
 }
 
+#[cfg(test)]
+mod obs_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -933,9 +1078,10 @@ mod tests {
                 .try_send((
                     0,
                     1,
-                    Ok(Some(
+                    Ok(Some((
                         ValidatedConfig::from_json(&cfg.to_json().unwrap()).unwrap(),
-                    )),
+                        String::new(),
+                    ))),
                 ))
                 .unwrap();
             if exit_first {

@@ -1,13 +1,16 @@
 use crate::logging::Log;
 use chainhub::{
     config::{Action, Chain, ChainId, Endpoint, LogMode, Retrigger, ValidatedConfig},
-    osc,
+    obs, osc,
     value::Value,
 };
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     fmt, io,
+    pin::Pin,
     rc::Rc,
+    sync::Arc,
+    task::Poll,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -17,7 +20,7 @@ mod tests;
 
 /// One ticket per root execution, never shared between configuration generations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Ticket {
+pub(super) struct Ticket {
     chain: ChainId,
     serial: u64,
 }
@@ -26,8 +29,13 @@ struct Ticket {
 type Registration = Rc<Ticket>;
 enum Phase {
     Ready,
+    Obs(Registration, obs::Key, u64, obs::Cancellation),
     Waiting(Instant, Registration),
     Sending(Vec<u8>, Endpoint, Registration),
+}
+struct PendingObs {
+    registration: Registration,
+    result: Pin<Box<dyn Future<Output = obs::Completion>>>,
 }
 struct Frame<'a> {
     chain: ChainId,
@@ -84,6 +92,11 @@ pub struct Engine<'a> {
     deadlines: BTreeMap<(Instant, u64), Registration>,
     writes: VecDeque<Registration>,
     exiting: bool,
+    obs: Option<Arc<obs::Client>>,
+    settings: u64,
+    wait_id: u64,
+    pending_obs: Vec<PendingObs>,
+    pub obs_failure: Option<String>,
 }
 
 impl<'a> Engine<'a> {
@@ -104,6 +117,11 @@ impl<'a> Engine<'a> {
             deadlines: BTreeMap::new(),
             writes: VecDeque::new(),
             exiting: false,
+            obs: None,
+            settings: 0,
+            wait_id: 0,
+            pending_obs: Vec::new(),
+            obs_failure: None,
         }
     }
     fn event(&self, log: &mut Log, level: &str, run: &Run<'_>, msg: impl fmt::Display) {
@@ -119,12 +137,15 @@ impl<'a> Engine<'a> {
                 frame.chain,
                 fmt::from_fn(|f| {
                     frame.position(&run.parents, f)?;
-                    if matches!(level, "ERROR" | "DEBUG")
-                        && let Some(i) = run.parents.iter().rposition(|p| p.chain != frame.chain)
-                    {
-                        let caller = &run.parents[i];
-                        write!(f, " caller={:?}:", caller.chain)?;
-                        caller.position(&run.parents[..i], f)?;
+                    if matches!(level, "ERROR" | "DEBUG") || matches!(run.phase, Phase::Obs(..)) {
+                        let mut child = frame.chain;
+                        for (i, caller) in run.parents.iter().enumerate().rev() {
+                            if caller.chain != child {
+                                write!(f, " caller={:?}:", caller.chain)?;
+                                caller.position(&run.parents[..i], f)?;
+                                child = caller.chain;
+                            }
+                        }
                     }
                     Ok(())
                 })
@@ -136,6 +157,116 @@ impl<'a> Engine<'a> {
     }
     pub fn active_count(&self) -> usize {
         self.runs.len()
+    }
+    pub fn attach_obs(&mut self, client: Arc<obs::Client>, settings: u64) {
+        self.obs = Some(client);
+        self.settings = settings;
+    }
+    pub fn has_obs(&self) -> bool {
+        !self.pending_obs.is_empty()
+    }
+
+    // The transport reserves at most nine control notifications. Poll those
+    // futures directly; no relay task, second queue, or cross-thread Rc.
+    pub async fn next_obs(&mut self) -> (Registration, obs::Completion) {
+        std::future::poll_fn(|cx| {
+            for i in 0..self.pending_obs.len() {
+                if let Poll::Ready(done) = self.pending_obs[i].result.as_mut().poll(cx) {
+                    let pending = self.pending_obs.swap_remove(i);
+                    return Poll::Ready((pending.registration, done));
+                }
+            }
+            Poll::Pending
+        })
+        .await
+    }
+    fn obs_error(&mut self, run: &Run<'_>, log: &mut Log, reason: impl fmt::Display) {
+        let Action::Obs(action) = &run.current.actions[run.current.pc] else {
+            unreachable!()
+        };
+        let text = format!(
+            "OBS generation={} root={:?} run={} operation={} {reason}",
+            self.settings,
+            run.key.chain,
+            run.key.serial,
+            action.label()
+        );
+        self.event(log, "ERROR", run, &text);
+        self.obs_failure = Some(text);
+    }
+    pub fn finish_obs(
+        &mut self,
+        (registration, done): (Registration, obs::Completion),
+        log: &mut Log,
+    ) {
+        let Some(run) = self.runs.get(&registration.chain) else {
+            return;
+        };
+        let Phase::Obs(current, key, connection, _) = &run.phase else {
+            return;
+        };
+        if !Rc::ptr_eq(current, &registration) || run.key != *registration {
+            return;
+        }
+        let matches = done.key == *key
+            && done.key.chain == run.key.chain.uuid()
+            && done.key.run == run.key.serial
+            && done.key.settings == self.settings
+            && done.generation == *connection;
+        let run = self.runs.remove(&registration.chain).unwrap();
+        let Action::Obs(action) = &run.current.actions[run.current.pc] else {
+            unreachable!()
+        };
+        // The ticket is one-shot. A mismatched terminal on this exact ticket
+        // cannot be retried; fail closed rather than leaving a stranded run.
+        if !matches {
+            self.obs_error(&run, log, "terminal correlation mismatch");
+        } else if done.outcome == obs::Outcome::Success
+            && done.request.is_some_and(|(_, kind)| kind == action.label())
+        {
+            self.advance(run, log);
+        } else {
+            let reason = match done.outcome {
+                obs::Outcome::Rejected(code) => obs::Failure::Status(code),
+                obs::Outcome::Unknown(e)
+                | obs::Outcome::Unsent(e)
+                | obs::Outcome::ReadFailed(e) => e,
+                obs::Outcome::Success => obs::Failure::Malformed,
+            };
+            self.obs_error(
+                &run,
+                log,
+                format_args!(
+                    "connection={} wait={} request={:?} stage={:?} {:?} {}",
+                    done.generation,
+                    done.key.wait,
+                    done.request,
+                    done.stage,
+                    done.outcome,
+                    reason.description()
+                ),
+            );
+        }
+    }
+    fn cancel_obs(&self, run: &Run<'_>, log: &mut Log) {
+        if let Phase::Obs(_, key, generation, cancel) = &run.phase
+            && let Some(result) = cancel.stop()
+        {
+            let Action::Obs(action) = &run.current.actions[run.current.pc] else {
+                unreachable!()
+            };
+            self.event(
+                log,
+                "INFO",
+                run,
+                format_args!(
+                    "OBS generation={} connection={generation} wait={} operation={} {result:?}",
+                    key.settings,
+                    key.wait,
+                    action.label()
+                ),
+            );
+        }
     }
     pub fn has_ready(&self) -> bool {
         !self.ready.is_empty()
@@ -169,6 +300,11 @@ impl<'a> Engine<'a> {
             }
             let old = self.runs.remove(&id).unwrap();
             match old.phase {
+                Phase::Obs(ref reg, ..) => {
+                    self.cancel_obs(&old, log);
+                    self.pending_obs
+                        .retain(|item| !Rc::ptr_eq(reg, &item.registration));
+                }
                 Phase::Ready => self.ready.retain(|k| *k != old.key),
                 Phase::Waiting(d, _) => {
                     self.deadlines.remove(&(d, old.key.serial));
@@ -212,6 +348,12 @@ impl<'a> Engine<'a> {
         self.schedule(run, log);
     }
     pub fn stop(&mut self, reason: &str, exiting: impl Fn() -> bool, log: &mut Log) {
+        for item in &self.pending_obs {
+            if let Some(run) = self.runs.get(&item.registration.chain) {
+                self.cancel_obs(run, log);
+            }
+        }
+        self.pending_obs.clear();
         self.ready.clear();
         self.writes.clear();
         self.deadlines.clear();
@@ -338,6 +480,43 @@ impl<'a> Engine<'a> {
             self.event(log, "DEBUG", &run, "action started")
         }
         match action {
+            Action::Obs(action) => {
+                let op = match action.resolve(&run.input) {
+                    Ok(op) => op,
+                    Err(e) => return self.obs_error(&run, log, format_args!("Unsent: {e}")),
+                };
+                let Some(client) = &self.obs else {
+                    return self.obs_error(&run, log, "Unsent: disabled");
+                };
+                let snap = client.snapshot();
+                self.wait_id = self
+                    .wait_id
+                    .checked_add(1)
+                    .expect("OBS wait counter exhausted");
+                let id = obs::Key {
+                    settings: self.settings,
+                    chain: key.chain.uuid(),
+                    run: key.serial,
+                    wait: self.wait_id,
+                };
+                match client.submit(id, snap.generation, op) {
+                    Ok(ticket) => {
+                        let reg = Rc::new(key);
+                        run.phase =
+                            Phase::Obs(reg.clone(), id, snap.generation, ticket.cancellation());
+                        self.pending_obs.push(PendingObs {
+                            registration: reg,
+                            result: Box::pin(ticket.wait()),
+                        });
+                        self.runs.insert(key.chain, run);
+                    }
+                    Err(e) => self.obs_error(
+                        &run,
+                        log,
+                        format_args!("Unsent: {e:?} {} {:?}", e.description(), snap.state),
+                    ),
+                }
+            }
             Action::Loop { count, actions } => {
                 let count = match count.resolve(&run.input).and_then(Value::loop_count) {
                     Ok(n) => n,
