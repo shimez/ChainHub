@@ -19,9 +19,12 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 const VALIDATE: &str = "/api/config/validate";
 const APPLY: &str = "/api/config/apply";
 const REAPPLY: &str = "/api/config/reapply";
+mod obs;
+const PROBE: &str = "/api/obs/probe";
+const LIST: &str = "/api/obs/candidates";
 
 pub(super) fn takes_body(path: &str) -> bool {
-    matches!(path, VALIDATE | APPLY | REAPPLY)
+    matches!(path, VALIDATE | APPLY | REAPPLY | PROBE | LIST)
 }
 
 #[derive(Clone)]
@@ -53,6 +56,8 @@ impl Api {
             .route(VALIDATE, post(validate))
             .route(APPLY, post(apply))
             .route(REAPPLY, post(reapply))
+            .route(PROBE, post(obs::probe))
+            .route(LIST, post(obs::candidates))
             .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
             .with_state(self)
     }

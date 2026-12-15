@@ -1,5 +1,7 @@
 //! One OBS connection owner. No engine handles or application configuration cross this boundary.
+mod candidates;
 mod secret;
+pub use candidates::{CandidateBatch, List};
 mod wire;
 mod worker;
 
@@ -185,7 +187,7 @@ pub enum Operation {
         container: String,
         id: u64,
     },
-    Scenes,
+    List(List),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -202,13 +204,6 @@ pub enum Outcome {
     Unsent(Failure),
     ReadFailed(Failure),
     Unknown(Failure),
-}
-
-/// Transport limit only. Field selection and display belong to the list consumer.
-pub struct CandidateBatch {
-    pub items: Vec<Box<serde_json::value::RawValue>>,
-    pub truncated: bool,
-    pub stale_at: Instant,
 }
 
 pub struct Completion {
@@ -367,15 +362,23 @@ impl Shared {
 }
 
 struct Owner {
+    controls: Arc<Semaphore>,
+    candidates: Arc<Semaphore>,
     shared: Mutex<Shared>,
     wake: Notify,
     log: Box<dyn Fn(Diagnostic) + Send + Sync>,
 }
 
-/// Read-only status access must not keep the client alive during Exit.
-#[derive(Default)]
+/// Status and manual reads must not keep the client alive during Exit.
+#[derive(Clone, Default)]
 pub struct Monitor(std::sync::Weak<Owner>);
 impl Monitor {
+    pub fn candidates(&self, key: Key, generation: u64, list: List) -> Result<Ticket, Failure> {
+        self.0
+            .upgrade()
+            .ok_or(Failure::NotReady)?
+            .submit(key, generation, Operation::List(list))
+    }
     pub fn snapshot(&self) -> Option<Snapshot> {
         self.0
             .upgrade()
@@ -387,9 +390,6 @@ pub struct Client {
     owner: Arc<Owner>,
     changes: watch::Sender<()>,
     task: Option<JoinHandle<()>>,
-    controls: Arc<Semaphore>,
-    candidates: Arc<Semaphore>,
-    tests: Semaphore,
 }
 
 impl Client {
@@ -399,6 +399,8 @@ impl Client {
     /// Start disabled. The diagnostic sink must not block.
     pub fn new(log: impl Fn(Diagnostic) + Send + Sync + 'static) -> Self {
         let owner = Arc::new(Owner {
+            controls: Arc::new(Semaphore::new(9)),
+            candidates: Arc::new(Semaphore::new(1)),
             shared: Mutex::new(Shared {
                 snapshot: Snapshot {
                     generation: 0,
@@ -419,9 +421,6 @@ impl Client {
             owner,
             changes,
             task: Some(task),
-            controls: Arc::new(Semaphore::new(9)),
-            candidates: Arc::new(Semaphore::new(1)),
-            tests: Semaphore::new(1),
         }
     }
 
@@ -452,8 +451,14 @@ impl Client {
         generation: u64,
         operation: Operation,
     ) -> Result<Ticket, Failure> {
+        self.owner.submit(key, generation, operation)
+    }
+}
+
+impl Owner {
+    fn submit(&self, key: Key, generation: u64, operation: Operation) -> Result<Ticket, Failure> {
         let now = Instant::now();
-        let candidate = matches!(operation, Operation::Scenes);
+        let candidate = matches!(operation, Operation::List(_));
         let check = |s: &mut Shared| {
             if s.settings != key.settings
                 || s.snapshot.generation != generation
@@ -467,7 +472,7 @@ impl Client {
             }
             Ok(())
         };
-        check(&mut self.owner.shared.lock().unwrap())?;
+        check(&mut self.shared.lock().unwrap())?;
         let (slots, queue, total) = if candidate {
             (&self.candidates, 3, 6)
         } else {
@@ -478,7 +483,7 @@ impl Client {
             .try_acquire_owned()
             .map_err(|_| Failure::Full)?;
         let first = wire::Frame::first(&operation)?;
-        let mut s = self.owner.shared.lock().unwrap();
+        let mut s = self.shared.lock().unwrap();
         check(&mut s)?;
         let (reply, receiver) = oneshot::channel();
         let register = Arc::new(Mutex::new(Progress {
@@ -502,7 +507,7 @@ impl Client {
         } else {
             s.controls.push_back(job);
         }
-        self.owner.wake.notify_one();
+        self.wake.notify_one();
         Ok(Ticket {
             register,
             receiver,
@@ -510,10 +515,13 @@ impl Client {
             _slot: slot,
         })
     }
+}
 
+impl Client {
     /// Separate, single-flight diagnostic connection. No writes to the running session.
-    pub async fn probe(&self, connection: Connection) -> Result<wire::Version, Failure> {
-        let _slot = self.tests.try_acquire().map_err(|_| Failure::Full)?;
+    pub async fn probe(connection: Connection) -> Result<wire::Version, Failure> {
+        static TESTS: Semaphore = Semaphore::const_new(1);
+        let _slot = TESTS.try_acquire().map_err(|_| Failure::Full)?;
         wire::probe(connection).await
     }
 

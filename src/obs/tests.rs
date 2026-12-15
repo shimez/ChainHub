@@ -112,7 +112,7 @@ async fn online() -> (Client, TcpListener, wire::Socket, u64) {
     let (client, listener, config) = setup().await;
     assert_eq!(client.snapshot().state, State::Disabled);
     assert!(matches!(
-        client.submit(key(0), 0, Operation::Scenes),
+        client.submit(key(0), 0, Operation::List(List::Scenes {})),
         Err(Failure::NotReady)
     ));
     client.apply(1, Some(config));
@@ -221,7 +221,7 @@ async fn probe_separate_from_runtime_and_capabilities() {
         let req = read(&mut ws).await;
         assert_eq!(req["d"]["requestType"], "GetVersion");
         assert!(matches!(
-            client.probe(config.clone()).await,
+            Client::probe(config.clone()).await,
             Err(Failure::Full)
         ));
         let mut data = reply(&req, 100);
@@ -229,12 +229,84 @@ async fn probe_separate_from_runtime_and_capabilities() {
             json!({"obsWebSocketVersion":"5.7.6","availableRequests":["GetVersion"]});
         send(&mut ws, data).await;
     };
-    let (version, ()) = tokio::join!(client.probe(config.clone()), server);
+    let (version, ()) = tokio::join!(Client::probe(config.clone()), server);
     let version = version.unwrap();
     assert_eq!(version.obs_web_socket_version.as_deref(), Some("5.7.6"));
     assert_eq!(version.available_requests.unwrap(), ["GetVersion"]);
     assert_eq!(client.snapshot().state, State::Disabled);
     client.shutdown().await;
+}
+
+#[tokio::test]
+async fn sent_list_holds_its_slot_and_missing_array_does_not_break_control() {
+    let (client, _listener, mut ws, g) = online().await;
+    let monitor = client.monitor();
+    let list = monitor
+        .candidates(
+            key(1),
+            g,
+            List::GroupItems {
+                container: "字幕".into(),
+            },
+        )
+        .unwrap();
+    let request = read(&mut ws).await;
+    assert_eq!(request["d"]["requestType"], "GetGroupSceneItemList");
+    assert_eq!(request["d"]["requestData"], json!({"sceneName":"字幕"}));
+    let control = program(&client, g, 2);
+    assert!(matches!(
+        monitor.candidates(key(3), g, List::Audio {}),
+        Err(Failure::Full)
+    ));
+    send(&mut ws, reply(&request, 100)).await;
+    assert_eq!(
+        list.wait().await.outcome,
+        Outcome::ReadFailed(Failure::Malformed)
+    );
+    let next = read(&mut ws).await;
+    assert_eq!(next["d"]["requestType"], "SetCurrentProgramScene");
+    send(&mut ws, reply(&next, 100)).await;
+    assert_eq!(control.wait().await.outcome, Outcome::Success);
+    client.shutdown().await;
+}
+
+#[test]
+fn candidate_projection_limits_after_filtering_and_distinguishes_unknown_from_empty() {
+    let parse = |category: List, inputs: Value| {
+        category
+            .parse(&serde_json::value::to_raw_value(&json!({"inputs":inputs})).unwrap())
+            .unwrap()
+    };
+    let mut inputs = vec![json!({"inputKindCaps":0,"inputName":"picture"}); 501];
+    inputs.push(json!({"inputKindCaps":6,"inputName":"mic","private":"unused"}));
+    let audio = parse(List::Audio {}, json!(inputs));
+    assert!(!audio.truncated && !audio.unavailable);
+    assert_eq!(json!(audio.items), json!([{"name":"mic","id":null}]));
+    let missing = parse(List::Audio {}, json!([{"inputName":"old"}]));
+    assert!(missing.unavailable);
+    let empty = parse(List::Audio {}, json!([]));
+    assert!(!empty.unavailable && !empty.truncated && empty.items.is_empty());
+    let mixed = parse(
+        List::Audio {},
+        json!([{"inputKindCaps":2,"inputName":"A"},{"inputName":"B"}]),
+    );
+    assert!(!mixed.unavailable && mixed.truncated && mixed.items.len() == 1);
+    let media = parse(
+        List::Media {},
+        json!([
+            {"unversionedInputKind":"ffmpeg_source","inputName":"file"},{"inputKind":"vlc_source","inputName":"playlist"},
+            {"unversionedInputKind":"other","inputKind":"vlc_source","inputName":"other"},{}
+        ]),
+    );
+    assert!(media.truncated);
+    assert_eq!(
+        media
+            .items
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect::<Vec<_>>(),
+        ["file", "playlist"]
+    );
 }
 
 #[tokio::test]
@@ -247,9 +319,11 @@ async fn queue_limits_priority_cancellation_and_late_responses() {
         first.wait().await.outcome,
         Outcome::Unknown(Failure::Cancelled)
     );
-    let list = client.submit(key(11), g, Operation::Scenes).unwrap();
+    let list = client
+        .submit(key(11), g, Operation::List(List::Scenes {}))
+        .unwrap();
     assert!(matches!(
-        client.submit(key(12), g, Operation::Scenes),
+        client.submit(key(12), g, Operation::List(List::Scenes {})),
         Err(Failure::Full)
     ));
     let mut queued = (1..=8).map(|i| program(&client, g, i)).collect::<Vec<_>>();
@@ -290,7 +364,7 @@ async fn queue_limits_priority_cancellation_and_late_responses() {
     let batch = done.candidates.unwrap();
     assert!(batch.truncated);
     assert_eq!(batch.items.len(), 500);
-    assert_eq!(batch.items.last().unwrap().get(), r#"{"sceneName":"499"}"#);
+    assert_eq!(batch.items.last().unwrap().name, "499");
     assert!((before..=Instant::now()).contains(&(batch.stale_at - Duration::from_secs(60))));
     for ticket in queued {
         let done = ticket.wait().await;
@@ -364,7 +438,7 @@ async fn disconnect_does_not_replay_and_stale_generation_cannot_submit() {
     let (mut next, new_g) = ready(&client, &listener).await;
     assert!(new_g > g);
     assert!(matches!(
-        client.submit(key(3), g, Operation::Scenes),
+        client.submit(key(3), g, Operation::List(List::Scenes {})),
         Err(Failure::NotReady)
     ));
     let current = program(&client, new_g, 4);
@@ -389,7 +463,9 @@ async fn response_timeout_and_queued_deadline() {
     let request = read(&mut ws).await;
     let second = program(&client, g, 2);
     let last = program(&client, g, 3);
-    let list = client.submit(key(4), g, Operation::Scenes).unwrap();
+    let list = client
+        .submit(key(4), g, Operation::List(List::Scenes {}))
+        .unwrap();
     pause();
     advance(Duration::from_millis(2100)).await;
     resume();
@@ -603,7 +679,9 @@ async fn terminal_slots_retained_until_collection_and_settings_change_invalidate
     assert_eq!(held.pop().unwrap().wait().await.outcome, Outcome::Success);
     let started = program(&client, g, 10);
     read(&mut ws).await;
-    let list = client.submit(key(11), g, Operation::Scenes).unwrap();
+    let list = client
+        .submit(key(11), g, Operation::List(List::Scenes {}))
+        .unwrap();
     let current = client.owner.shared.lock().unwrap().connection.clone();
     client.apply(2, current);
     assert_eq!(
@@ -622,7 +700,7 @@ async fn terminal_slots_retained_until_collection_and_settings_change_invalidate
         Outcome::Unsent(Failure::Cancelled)
     );
     assert!(matches!(
-        client.submit(key(12), g, Operation::Scenes),
+        client.submit(key(12), g, Operation::List(List::Scenes {})),
         Err(Failure::NotReady)
     ));
     client.shutdown().await;

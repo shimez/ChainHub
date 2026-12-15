@@ -94,6 +94,39 @@ pub fn revision(bytes: &[u8]) -> io::Result<String> {
     Ok(text)
 }
 
+pub fn probe_connection(
+    folder: &Path,
+    revision: &str,
+    endpoint: crate::config::ObsConfig,
+    secret: SecretEdit,
+) -> Result<crate::obs::Connection, ApplyError> {
+    let candidate = RawConfig {
+        obs: endpoint,
+        ..Default::default()
+    }
+    .validate()
+    .map_err(ApplyError::Invalid)?;
+    let raw = candidate.config();
+    let mut connection = raw
+        .obs
+        .connection()
+        .ok_or_else(|| ApplyError::Invalid(ConfigError::new("obs.enabled", "OBS disabled")))?;
+    connection.password = match secret {
+        SecretEdit::Delete {} => None,
+        SecretEdit::Replace { password } => Some(
+            password
+                .seal(connection.endpoint)
+                .map_err(|e| ApplyError::Prepare(io::Error::other(e.description())))?,
+        ),
+        SecretEdit::Keep {} => {
+            let (disk, _) = prepare_apply(folder, revision, None)?;
+            check_target(disk.config(), raw, true).map_err(ApplyError::Invalid)?;
+            disk.config().obs.password_dpapi.clone()
+        }
+    };
+    Ok(connection)
+}
+
 pub fn prepare_apply(
     folder: &Path,
     expected: &str,

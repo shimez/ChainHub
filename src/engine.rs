@@ -97,6 +97,7 @@ pub struct Engine<'a> {
     wait_id: u64,
     pending_obs: Vec<PendingObs>,
     pub obs_failure: Option<String>,
+    pub obs_cancel: Option<String>,
 }
 
 impl<'a> Engine<'a> {
@@ -122,6 +123,7 @@ impl<'a> Engine<'a> {
             wait_id: 0,
             pending_obs: Vec::new(),
             obs_failure: None,
+            obs_cancel: None,
         }
     }
     fn event(&self, log: &mut Log, level: &str, run: &Run<'_>, msg: impl fmt::Display) {
@@ -192,7 +194,11 @@ impl<'a> Engine<'a> {
             action.label()
         );
         self.event(log, "ERROR", run, &text);
-        self.obs_failure = Some(text);
+        self.obs_failure = Some(format!(
+            "{text} chain={:?} action={}",
+            run.current.chain,
+            fmt::from_fn(|f| run.current.position(&run.parents, f))
+        ));
     }
     pub fn finish_obs(
         &mut self,
@@ -248,25 +254,33 @@ impl<'a> Engine<'a> {
             );
         }
     }
-    fn cancel_obs(&self, run: &Run<'_>, log: &mut Log) {
+    fn cancel_obs(&self, run: &Run<'_>, log: &mut Log) -> Option<String> {
         if let Phase::Obs(_, key, generation, cancel) = &run.phase
             && let Some(result) = cancel.stop()
         {
             let Action::Obs(action) = &run.current.actions[run.current.pc] else {
                 unreachable!()
             };
-            self.event(
-                log,
-                "INFO",
-                run,
-                format_args!(
-                    "OBS generation={} connection={generation} wait={} operation={} {result:?}",
-                    key.settings,
-                    key.wait,
-                    action.label()
-                ),
+            let stage = match result {
+                obs::Outcome::Unknown(_) => "送信開始済み・結果不明",
+                obs::Outcome::ReadFailed(_) => "読取中",
+                _ => "未送信",
+            };
+            let text = format!(
+                "OBS generation={} connection={generation} wait={} operation={} {result:?} {stage}",
+                key.settings,
+                key.wait,
+                action.label()
             );
+            self.event(log, "INFO", run, &text);
+            return Some(format!(
+                "{text} root={} run={} action={}",
+                key.chain,
+                key.run,
+                fmt::from_fn(|f| run.current.position(&run.parents, f))
+            ));
         }
+        None
     }
     pub fn has_ready(&self) -> bool {
         !self.ready.is_empty()
@@ -301,7 +315,9 @@ impl<'a> Engine<'a> {
             let old = self.runs.remove(&id).unwrap();
             match old.phase {
                 Phase::Obs(ref reg, ..) => {
-                    self.cancel_obs(&old, log);
+                    if let Some(text) = self.cancel_obs(&old, log) {
+                        self.obs_cancel = Some(text)
+                    }
                     self.pending_obs
                         .retain(|item| !Rc::ptr_eq(reg, &item.registration));
                 }
@@ -349,8 +365,10 @@ impl<'a> Engine<'a> {
     }
     pub fn stop(&mut self, reason: &str, exiting: impl Fn() -> bool, log: &mut Log) {
         for item in &self.pending_obs {
-            if let Some(run) = self.runs.get(&item.registration.chain) {
-                self.cancel_obs(run, log);
+            if let Some(run) = self.runs.get(&item.registration.chain)
+                && let Some(text) = self.cancel_obs(run, log)
+            {
+                self.obs_cancel = Some(text);
             }
         }
         self.pending_obs.clear();

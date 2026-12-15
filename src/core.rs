@@ -23,6 +23,7 @@ use tokio::sync::{mpsc, watch};
 struct State {
     obs: obs::Monitor,
     obs_failure: Option<String>,
+    obs_cancel: Option<String>,
     generation: u64,
     applied: Option<Arc<ValidatedConfig>>,
     phase: String,
@@ -36,6 +37,7 @@ struct State {
 pub struct Snapshot {
     obs: ObsStatus,
     obs_failure: Option<String>,
+    obs_cancel: Option<String>,
     phase: String,
     receiving: bool,
     generation: u64,
@@ -122,6 +124,7 @@ impl Status {
             state: Mutex::new(State {
                 obs: obs::Monitor::default(),
                 obs_failure: None,
+                obs_cancel: None,
                 generation: 0,
                 applied: None,
                 phase: "Starting".into(),
@@ -171,6 +174,32 @@ impl Status {
         let state = self.state.lock().unwrap();
         (state.generation, state.applied.clone())
     }
+    pub fn candidates(
+        &self,
+        list: obs::List,
+    ) -> Result<(obs::Key, u64, obs::Ticket), obs::Failure> {
+        let state = self.state.lock().unwrap();
+        let monitor = state.obs.clone();
+        let generation = monitor.snapshot().ok_or(obs::Failure::NotReady)?.generation;
+        let key = obs::Key {
+            settings: state.generation,
+            chain: uuid::Uuid::new_v4(),
+            run: 0,
+            wait: 0,
+        };
+        drop(state);
+        let ticket = monitor.candidates(key, generation, list)?;
+        Ok((key, generation, ticket))
+    }
+    pub fn still_ready(&self, settings: u64, generation: u64) -> bool {
+        let state = self.state.lock().unwrap();
+        state.generation == settings
+            && state.obs.snapshot()
+                == Some(obs::Snapshot {
+                    generation,
+                    state: obs::State::Ready,
+                })
+    }
     pub fn editor_snapshot(&self) -> (u64, Option<Arc<ValidatedConfig>>, ObsStatus) {
         let state = self.state.lock().unwrap();
         (
@@ -193,6 +222,7 @@ impl Status {
         Snapshot {
             obs: ObsStatus::from_client(&state.obs),
             obs_failure: state.obs_failure.clone(),
+            obs_cancel: state.obs_cancel.clone(),
             phase: state.phase.clone(),
             receiving: state.phase.starts_with("Receiving"),
             generation: state.generation,
@@ -904,6 +934,9 @@ async fn listen(
             if let Some(error) = engine.obs_failure.take() {
                 status.state.lock().unwrap().obs_failure = Some(error);
             }
+            if let Some(text) = engine.obs_cancel.take() {
+                status.state.lock().unwrap().obs_cancel = Some(text);
+            }
             status
                 .active
                 .store(engine.active_count() as u64, Ordering::Relaxed);
@@ -939,6 +972,9 @@ async fn listen(
         },
         log,
     );
+    if let Some(text) = engine.obs_cancel.take() {
+        status.state.lock().unwrap().obs_cancel = Some(text);
+    }
     status.active.store(0, Ordering::Relaxed);
     *sequence = engine.sequence();
     result

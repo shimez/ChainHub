@@ -60,6 +60,8 @@ async fn api_rejects_unauthenticated_reads_and_writes() {
         "/api/config/apply",
         "/api/config/validate",
         "/api/config/reapply",
+        "/api/obs/probe",
+        "/api/obs/candidates",
     ] {
         let req = if matches!(path, "/api/config" | "/api/status") {
             Request::get(path)
@@ -291,6 +293,27 @@ async fn credential_edits_are_private_transactional_and_bound_to_disk() {
             let mut changed = update(&view, keep.clone());
             changed["config"]["obs"][key] = value;
             call(&app, APPLY, Some(changed.to_string()), 422).await;
+            changed["config"]["obs"]["enabled"] = json!(true);
+            let mut probe =
+                json!({"base":changed["base"],"secret":keep,"obs":changed["config"]["obs"]});
+            call(&app, "/api/obs/probe", Some(probe.to_string()), 422).await;
+            probe["base"]["revision"] = json!("stale");
+            call(&app, "/api/obs/probe", Some(probe.to_string()), 409).await;
+        }
+        call(
+            &app,
+            "/api/obs/candidates",
+            Some(json!({"category":"scenes"}).to_string()),
+            502,
+        )
+        .await;
+        for invalid in [
+            json!({"category":"scenes","container":"X"}),
+            json!({"category":"group_items"}),
+            json!({"category":"scene_items","container":""}),
+            json!({"category":"StartRecord"}),
+        ] {
+            call(&app, "/api/obs/candidates", Some(invalid.to_string()), 400).await;
         }
         let empty = update(&view, json!({"action":"replace","password":""}));
         call(&app, APPLY, Some(empty.to_string()), 422).await;

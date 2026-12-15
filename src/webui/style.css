@@ -146,6 +146,17 @@ dialog::backdrop { background:#050a12aa }
 .osc-hint:empty { display:none }
 .osc-picker { width:min(720px,95%); padding:18px 22px; max-height:92vh }
 .osc-picker[open] { display:flex; flex-direction:column; gap:12px }
+.obs-fields { grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); align-items:end }
+.obs-fields .osc-address label { flex-basis:150px }
+.obs-status,#probe-result { white-space:pre-line; overflow-wrap:anywhere; font-size:13px }
+.obs-status { border-left:3px solid var(--accent); padding:10px 14px; background:var(--soft); color:#c7d2e2 }
+#probe-result { color:var(--accent) }
+#probe-missing { color:var(--muted); font-size:13px; margin-bottom:14px; overflow-wrap:anywhere }
+#probe-missing summary { cursor:pointer }
+#secret-warning:empty { display:none }
+.osc-picker .row button { flex:none }
+.osc-picker .row input { margin:0 }
+.picker-results button { overflow-wrap:anywhere; white-space:pre-wrap }
 .picker-search { display:grid; grid-template-columns:minmax(0,1fr) minmax(165px,30%); gap:10px }
 .picker-search :is(input,select) { margin:0 }
 .picker-results { min-height:94px; max-height:51vh; overflow:auto; border-block:1px solid var(--line); overscroll-behavior:contain }

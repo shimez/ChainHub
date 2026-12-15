@@ -165,6 +165,7 @@ pub(super) async fn connect(
 }
 
 pub(super) struct Frame {
+    list: Option<List>,
     id: Uuid,
     kind: &'static str,
     modifying: bool,
@@ -183,6 +184,7 @@ impl Frame {
             return Err(Failure::TooLarge);
         }
         Ok(Self {
+            list: None,
             id,
             kind,
             modifying,
@@ -240,7 +242,15 @@ impl Frame {
                 true,
                 Some(json!({"sceneName":name})),
             ),
-            Operation::Scenes => Self::new("GetSceneList", false, None),
+            Operation::List(list) => {
+                let mut frame = Self::new(
+                    list.request(),
+                    false,
+                    list.container().map(|name| json!({"sceneName":name})),
+                )?;
+                frame.list = Some(list.clone());
+                Ok(frame)
+            }
             Operation::ToggleItem { container, id } => Self::new(
                 "GetSceneItemEnabled",
                 false,
@@ -267,44 +277,6 @@ struct Response {
     candidates: Option<CandidateBatch>,
 }
 
-impl<'de> Deserialize<'de> for CandidateBatch {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Batch;
-        impl<'de> serde::de::Visitor<'de> for Batch {
-            type Value = CandidateBatch;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a candidate array")
-            }
-
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut items = Vec::new();
-                let mut truncated = false;
-                while items.len() < 500 {
-                    let Some(item) = seq.next_element()? else {
-                        break;
-                    };
-                    items.push(item);
-                }
-                if items.len() == 500 {
-                    while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
-                        truncated = true;
-                    }
-                }
-                Ok(CandidateBatch {
-                    items,
-                    truncated,
-                    stale_at: Instant::now() + Duration::from_secs(60),
-                })
-            }
-        }
-        deserializer.deserialize_seq(Batch)
-    }
-}
-
 pub(super) fn response(text: &str) -> Result<(), Failure> {
     decode(text).map(drop)
 }
@@ -323,7 +295,8 @@ async fn receive(socket: &mut Socket, frame: &Frame) -> Result<Response, Failure
         let body = text(socket).await?;
         let id = frame.id;
         let kind = frame.kind;
-        let offload = body.len() > 8192 || kind == "GetSceneList";
+        let list = frame.list.clone();
+        let offload = body.len() > 8192 || list.is_some();
         let parse_reply = move || {
             let mut reply = decode(&body)?;
             if reply.request_id != id.to_string() {
@@ -332,15 +305,13 @@ async fn receive(socket: &mut Socket, frame: &Frame) -> Result<Response, Failure
             if reply.request_type != kind {
                 return Err(Failure::Malformed);
             }
-            if kind == "GetSceneList" && reply.request_status.result {
-                #[derive(Deserialize)]
-                struct List {
-                    scenes: CandidateBatch,
-                }
-                let data = reply.response_data.take().ok_or(Failure::Malformed)?;
-                let list: List =
-                    serde_json::from_str(data.get()).map_err(|_| Failure::Malformed)?;
-                reply.candidates = Some(list.scenes);
+            if let Some(list) = list
+                && reply.request_status.result
+            {
+                reply.candidates = reply
+                    .response_data
+                    .take()
+                    .and_then(|data| list.parse(&data).ok());
             }
             Ok(Some(reply))
         };
@@ -437,7 +408,11 @@ pub(super) async fn execute(socket: &mut Socket, job: &mut Job) -> Result<(), Fa
                 .finish(Outcome::Rejected(reply.request_status.code), None);
             return Ok(());
         }
-        if !job.first.modifying && !matches!(job.operation, Operation::Scenes) {
+        if job.first.list.is_some() && reply.candidates.is_none() {
+            job.register.lock().unwrap().fail(Failure::Malformed);
+            return Ok(());
+        }
+        if !job.first.modifying && job.first.list.is_none() {
             #[derive(Deserialize)]
             struct Enabled {
                 #[serde(rename = "sceneItemEnabled")]
@@ -492,9 +467,11 @@ pub(super) async fn execute(socket: &mut Socket, job: &mut Job) -> Result<(), Fa
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
+    #[serde(skip)]
+    pub info_error: Option<Failure>,
     pub obs_version: Option<String>,
     pub obs_web_socket_version: Option<String>,
     pub rpc_version: Option<u32>,
@@ -512,10 +489,18 @@ pub(super) async fn probe(config: Connection) -> Result<Version, Failure> {
                 .map_err(transport)?;
             let r = receive(&mut socket, &frame).await?;
             if !r.request_status.result {
-                return Err(Failure::Status(r.request_status.code));
+                return Ok(Version {
+                    info_error: Some(Failure::Status(r.request_status.code)),
+                    ..Default::default()
+                });
             }
-            serde_json::from_str(r.response_data.as_ref().map_or("{}", |v| v.get()))
-                .map_err(|_| Failure::Malformed)
+            Ok(
+                serde_json::from_str(r.response_data.as_ref().map_or("{}", |v| v.get()))
+                    .unwrap_or_else(|_| Version {
+                        info_error: Some(Failure::Malformed),
+                        ..Default::default()
+                    }),
+            )
         })
         .await
         .map_err(|_| Failure::Timeout)?

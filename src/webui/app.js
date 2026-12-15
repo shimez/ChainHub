@@ -1,7 +1,10 @@
 import {api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
+import {obs} from "./config.js";
+import * as OBS from "./obs.js";
 
 let saved, draft, base, appliedSettings;
+let credential, activeCredential, runtime;
 let busy = false, pending = false, stopped = false, dirty = false;
 let unsupported = false;
 let tab = "chains", expanded = "";
@@ -13,6 +16,7 @@ const main = $("main");
 const dialog = $("dialog");
 const tabs = {chains:"Action Chains",triggers:"Triggers",settings:"Settings"};
 const paths = {
+  OBS:"M3 5h18v14H3z M10 9l5 3-5 3z",
   chains:"M10 13a5 5 0 0 0 7 .1l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.1l-4 4a5 5 0 0 0 7 7l2-2",
   triggers:"M13 2 4 14h7l-1 8 10-13h-8z",
   settings:"M3 6h4m4 0h10M3 18h10m4 0h4M7 4h4v4H7zM13 16h4v4h-4z",
@@ -112,7 +116,7 @@ function field(obj, key, label, options, compact = false) {
   return `<label>${compact ? "" : label}${control}</label>`;
 }
 function updateBar(note) {
-  dirty = JSON.stringify(saved) !== JSON.stringify(draft);
+  dirty = OBS.secret.action !== "keep" || JSON.stringify(saved) !== JSON.stringify(draft);
   $("#message").className = dirty || pending ? "dirty" : "";
   const message = dirty ? "未保存の変更あり" : pending ? "保存済み・未適用" : "変更なし";
   $("#message").innerHTML = icon(dirty || pending ? "edit" : "check") +
@@ -145,6 +149,7 @@ function sidebar() {
 const argText = arg => arg.source === "Loop Index" ? arg.source : arg.source === "Input Argument" ? `Arg #${arg.index}` :
   arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
 function summary(a) {
+  if (a.kind === "OBS") return OBS.summary(a,argText);
   if (a.kind === "Call Chain") {
     const target = draft.chains.find(c => c.id === a.target);
     return target ? title(target,draft.chains) : "呼び出し先を選択してください";
@@ -178,6 +183,7 @@ function argumentsEditor(item, isTrigger = false, parent = "") {
     ${button("addArg","引数を追加","plus","mini")}`;
 }
 function details(a, references, path) {
+  if (a.kind === "OBS") return OBS.editor(a,path,field,button);
   const parent = parentPath(path);
   if (a.kind === "Loop") {
     const v = a.count;
@@ -259,7 +265,11 @@ function settingsEditor(s) {
     <h3 class="rule">OSC Destination</h3>
     <div class="fields">${field(s,"ip","既定の送信先 IPv4")}${field(s,"destination","送信ポート")}</div>
     <p class="hint">Destination Overrideを使用していないすべてのOSC Actionに反映されます。</p>
+    ${OBS.settings(s.obs,field)}
     <h3 class="rule">Logging</h3>${field(s,"log","ログレベル",["Normal","Debug"])}</section>`;
+}
+function obsStatus() {
+  if (tab === "settings" && draft) OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
 }
 function render(note) {
   endDrag();
@@ -273,6 +283,7 @@ function render(note) {
       tab === "chains" ? chainEditor(item) : triggerEditor(item);
     main.innerHTML = `${sidebar()}<section>${editor}</section>`;
   }
+  obsStatus();
   updateBar(note);
 }
 function navigate(page,id,path = "") {
@@ -346,7 +357,7 @@ function moveDialog(from) {
 }
 function addAction(parent = "") {
   showDialog("Actionを追加","",null);
-  for (const action of [osc("/",fixed()),wait("500"),stop(),callChain(),loop()]) {
+  for (const action of [osc("/",fixed()),obs(),wait("500"),stop(),callChain(),loop()]) {
     const option = document.createElement("button");
     option.innerHTML = icon(action.kind) + action.kind;
     if (action.kind === "Loop" && depth(parent) >= maxDepth) {
@@ -364,9 +375,17 @@ function addAction(parent = "") {
 }
 $("nav").onclick = e => {
   const target = e.target.closest("[data-tab]");
-  if (target) navigate(target.dataset.tab);
+  if (target) {
+    navigate(target.dataset.tab);
+    if (tab === "settings") status();
+  }
 };
 main.oninput = e => {
+  if (e.target.type === "password") {
+    OBS.invalidate();
+    obsStatus();
+    return;
+  }
   const binding = bindings[e.target.dataset.field];
   if (!binding) return;
   const invalid = main.querySelector("[aria-invalid=true]");
@@ -374,6 +393,17 @@ main.oninput = e => {
       main.querySelector("#input-error[data-duplicate]")) clearInputError();
   const {obj,key} = binding;
   obj[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+  if (obj === draft.settings.obs || obj === OBS.secret) {
+    OBS.invalidate();
+    obsStatus();
+  }
+  const card = e.target.closest(".card");
+  if (card && at(card.dataset.index).kind === "OBS") {
+    if (key === "selected") {
+      const path = card.dataset.index;
+      at(parentPath(path)).actions[lastIndex(path)] = obs(obj.selected,obj);
+    } else OBS.changed(at(card.dataset.index),obj,key);
+  }
   if (key === "type") obj.value = ({Int32:"1",Float32:"1.0",String:"",Bool:"True"})[obj.type];
   if (e.target.tagName === "SELECT" || e.target.type === "checkbox") {
     const id = e.target.dataset.field;
@@ -391,8 +421,10 @@ main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
   const [action,id,position] = target.dataset.action.split(":");
-  const i = Number(id), item = current();
+  const i = Number(id), item = tab === "settings" ? null : current();
   switch (action) {
+    case "probe": return OBS.probe(draft.settings.obs,base,obsStatus);
+    case "candidates": return OBS.candidates(at(id),position,base,appliedSettings?.obs,draft.settings.obs,() => render());
     case "pick":
       return openPicker(at(id),change => {
         const finish = apply => {
@@ -596,6 +628,7 @@ document.addEventListener("drop",e => {
   if (zone && zone === active) move(from,zone.dataset.parent,Number(zone.dataset.boundary));
 });
 function resetDraft() {
+  OBS.resetSecret();
   draft = structuredClone(saved);
   for (const key of Object.keys(selected)) {
     if (!draft[key].some(x => x.id === selected[key])) selected[key] = draft[key][0]?.id;
@@ -614,10 +647,15 @@ const diskLabels = new Map([
   ["read failed","読込失敗"],["read or validation failed","読込・検証失敗"],["save failed","保存失敗"]
 ]);
 const refreshHint = "未保存の変更を控えてから「設定を再取得」してください。";
+let statusNumber = 0;
 async function status(details = false) {
+  const number = ++statusNumber;
   const button = $("#status");
   try {
     const s = await api("status");
+    if (number !== statusNumber) return;
+    runtime = s;
+    obsStatus();
     stopped = !s.receiving;
     const settings = s.generation === base?.generation && appliedSettings;
     const address = settings && s.receiving ?
@@ -628,6 +666,7 @@ async function status(details = false) {
     const phase = s.phase.replace(/^Receiving(?: \| generation \d+)?(?: \| )?/,"");
     if (details) showDialog("動作状態", [
       `${reception} ${address}`, phase, s.busy ? "設定処理中" : "",
+      OBS.diagnostic(s),
       `実行中の起点Chain：${s.active}（内部呼び出しを除く）`,
       `OSC受信：${s.received}（不正：${s.invalid}）`,
       `ログ：${s.log_error || "正常"}・欠落 ${s.log_drops} 件${s.log_dropping ? "（欠落中）" : ""}`,
@@ -637,6 +676,9 @@ async function status(details = false) {
     ].filter(Boolean).join("\n"));
     return s;
   } catch (e) {
+    if (number !== statusNumber) return;
+    runtime = null;
+    obsStatus();
     button.textContent = "状態取得失敗";
     button.classList.add("fault");
     if (details) showDialog("状態取得失敗",e.message);
@@ -651,14 +693,17 @@ async function load() {
     if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
     // Never bind an older draft to a new revision on a partial decode failure.
     unsupported = true;
+    if (view.format !== "obs_v1") throw new Error("未対応の設定形式です。");
     const disk = decode(view.config);
     const applied = view.applied && decode(view.applied);
     unsupported = false;
     saved = disk;
     base = {generation:view.generation, revision:view.revision};
     appliedSettings = applied?.settings;
+    credential = view.credential;
+    activeCredential = view.applied_credential;
     await status();
-    pending = JSON.stringify(view.config) !== JSON.stringify(view.applied);
+    pending = view.pending;
     resetDraft();
     notice(pending ? "保存済み設定は未適用です。内容を確認して再適用してください。" : "");
   } catch (e) {
@@ -685,6 +730,8 @@ function inputIssue(item, key, message, names) {
   const issue = (field,reason,obj = item) => ({obj,field,reason});
   const port = "ポートには1～65,535の整数を入力してください。";
   const ip = "送信先をIPv4形式（例：127.0.0.1）で入力してください。";
+  if (item.kind === "OBS") return OBS.issue(item,key);
+  if (item === draft.settings.obs) return issue(key,key === "port" ? port : ip);
   switch (key) {
     case "name": return issue("name","名前が空欄か空白のみです。名前を入力してください。");
     case "address":
@@ -735,9 +782,9 @@ function validationError(e) {
   const names = draft.triggers.filter(t => e.related_triggers?.includes(t.id)).map(t => title(t,draft.triggers));
   const fallback = () => notice(`入力エラー：${e.path} — ${e.message}` + (names.length ? `\n関連Trigger：${names.join("、")}` : ""));
   const match = /^(chains|triggers)\[(\d+)\]((?:\.actions\[\d+\])*)\.(.+)$/.exec(e.path);
-  if (!match && !e.path.startsWith("osc.")) return fallback();
+  if (!match && !/^(osc|obs)\./.test(e.path)) return fallback();
   const page = match ? match[1] : "settings";
-  const owner = match ? draft[page][match[2]] : draft.settings;
+  const owner = match ? draft[page][match[2]] : e.path.startsWith("obs.") ? draft.settings.obs : draft.settings;
   const indices = match?.[3].match(/\d+/g) || [];
   const item = indices.reduce((node,i) => node?.actions?.[i],owner);
   if (!item) return fallback();
@@ -769,28 +816,39 @@ function validationError(e) {
 async function submit(retry) {
   busy = true;
   updateBar(retry ? "再適用中…" : "保存・適用中…");
-  let note;
+  let note, sentPassword = false;
   try {
-    // B3 publishes the exact raw JSON token. Bind subsequent edits to these
-    // bytes, never to a later read that could include another editor's work.
-    let revision = base.revision;
-    let body = JSON.stringify(base);
+    let change;
     if (!retry) {
-      const text = JSON.stringify(encode(draft),null,2);
-      const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(text));
-      revision = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2,"0")).join("");
-      body = `{"base":${body},"config":${text}}`;
+      const warning = OBS.warning(draft.settings.obs,saved.settings.obs,credential);
+      if (warning) {
+        navigate("settings");
+        notice(warning);
+        return;
+      }
+      change = {format:"obs_v1",base,config:encode(draft)};
+      await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
     }
     let result;
+    sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await api(retry ? "config/reapply" : "config/apply",body);
+      result = await (retry ? api("config/reapply",JSON.stringify(base)) : OBS.post("config/apply",change));
     } catch (e) {
+      if (!e.error || e.error === "outcome_unknown") {
+        // Inspect but never rebase or replay an ambiguous publication.
+        const view = await api("config").catch(() => null);
+        const observed = view ? `再取得時：適用世代 ${view.generation}、${view.revision === base.revision ? "ディスク変更なし" : "ディスク変更あり"}、${view.pending ? "未適用" : "保存・適用内容一致"}` : "再取得失敗";
+        notice(`処理結果不明。${observed}。自動再送していません。${refreshHint}`);
+        return;
+      }
       if (e.error !== "apply") throw e;
       result = e;
     }
     if (result.saved) {
       saved = structuredClone(draft);
-      base.revision = revision;
+      base.revision = result.revision;
+      if (OBS.secret.action !== "keep") credential = OBS.secret.action === "replace" ? "set" : "unset";
+      OBS.resetSecret();
     }
     pending = result.applied_generation === null;
     if (pending) {
@@ -798,20 +856,22 @@ async function submit(retry) {
     } else {
       base.generation = result.applied_generation;
       appliedSettings = saved.settings;
+      activeCredential = credential;
       notice();
       note = retry ? "保存済み設定を再適用しました" : "全タブの設定を保存し、適用しました";
     }
     render();
   } catch (e) {
     switch (e.error) {
-      case "validation": validationError(e); break;
+      case "validation": if (e.path) validationError(e); else notice("入力エラー："+e.message); break;
       case "conflict": notice(`設定が競合したため、上書きしていません。${refreshHint}`); break;
       case "busy": notice("別の設定処理が進行中です。完了後に再試行してください。"); break;
       case "save": notice(`保存失敗・適用なし：${e.message}`); break;
       case "read": notice(`再適用の読み込み失敗：${e.message}`); break;
-      default: notice(`処理結果を確認できません。編集内容を控え、設定を再取得してください。\n${e.message}`);
+      default: notice(`設定処理に失敗しました。${e.message}`);
     }
   } finally {
+    if (sentPassword && OBS.secret.action === "replace") notice(`${$("#notice").textContent}\n送信したパスワードは消去しました。再入力してください。`);
     await status();
     busy = false;
     updateBar(note);

@@ -13,6 +13,68 @@ export const wait = ms => ({ kind:"Wait", duration:fixed("Int32", ms) });
 export const stop = () => ({ kind:"Stop All Chains" });
 export const callChain = (target = "") => ({ kind:"Call Chain", target });
 export const loop = (count = fixed("Int32","2"), actions = []) => ({ kind:"Loop", count, actions });
+
+// A choice is the fixed part of the wire shape plus its editable sources.
+// The two Boolean presets share a single stored operation.
+export const obsChoices = [];
+function choice(label,operation,params = {},sources = {},preset) {
+  obsChoices.push({label,operation,params,sources,preset});
+}
+choice("Program Scene · 切り替え","set_current_program_scene",{},{scene_name:"String"});
+for (const [container_type,title] of [["scene","シーン"],["group","グループ"]]) {
+  for (const [mode,label,preset] of [["set","表示","True"],["set","非表示","False"],["toggle","Toggle"]])
+    choice(`${title}内アイテム · ${label}`,"set_scene_item_visibility",{container_type,mode},preset ? {enabled:"Bool"} : {},preset);
+}
+const input = {input_name:"String"};
+choice("ミュート · 設定","set_input_mute",{},{...input,muted:"Bool"},"True");
+choice("ミュート · 解除","set_input_mute",{},{...input,muted:"Bool"},"False");
+choice("ミュート · Toggle","toggle_input_mute",{},input);
+for (const mode of ["absolute","relative"])
+  choice(`音量 · ${mode === "absolute" ? "絶対指定" : "相対指定"}`,"set_input_volume",{mode},{...input,volume_db:"Float32"});
+for (const media_action of ["restart","stop","pause","play","next","previous"])
+  choice(`メディア · ${label(media_action)}`,"trigger_media_input_action",{media_action},input);
+for (const [key,title,verbs] of [
+  ["stream","配信",["start","stop"]],["record","録画",["start","stop","pause","resume"]],
+  ["virtual_cam","仮想カメラ",["start","stop","toggle"]],["replay_buffer","リプレイバッファ",["start","stop","toggle","save"]]
+]) for (const verb of verbs) {
+  const name = {start:"開始",stop:"停止",pause:"一時停止",resume:"再開",toggle:"Toggle",save:"保存"}[verb];
+  choice(`${title} · ${name}`,`${verb}_${key}`);
+}
+export function obs(selected = "0", previous = {}) {
+  const {params,sources,preset} = obsChoices[selected];
+  const item = {kind:"OBS",selected};
+  if (params.container_type) {
+    item.scene_name = typeof previous.scene_name === "string" ? previous.scene_name : "";
+    item.scene_item_id = previous.scene_item_id ?? "";
+  }
+  for (const [key,type] of Object.entries(sources)) {
+    item[key] = type !== "Bool" && previous[key]?.type === type ? previous[key] :
+      fixed(type,type === "Bool" ? preset : type === "Float32" ? "0" : "");
+  }
+  return item;
+}
+function readObs(a) {
+  const state = a.enabled || a.muted;
+  const index = obsChoices.findIndex(c => c.operation === a.operation &&
+    Object.entries(c.params).every(([key,v]) => a[key] === v) &&
+    (!c.preset || c.preset === (state.value?.value === false ? "False" : "True")));
+  if (index < 0) throw new Error("未対応のOBS操作");
+  const item = obs(String(index));
+  if (a.container_type) Object.assign(item,{scene_name:a.scene_name,scene_item_id:String(a.scene_item_id)});
+  for (const key of Object.keys(obsChoices[index].sources)) {
+    const v = a[key];
+    if (v.source === "input_argument") Object.assign(item[key],{source:"Input Argument",index:String(v.index)});
+    else item[key] = readSource(v);
+  }
+  return item;
+}
+function writeObs(a) {
+  const {operation,params,sources} = obsChoices[a.selected];
+  const result = {kind:"obs",operation,...params};
+  if (params.container_type) Object.assign(result,{scene_name:a.scene_name,scene_item_id:numeric(a.scene_item_id)});
+  for (const key of Object.keys(sources)) result[key] = writeSource(a[key]);
+  return result;
+}
 export const chain = (id, name, actions = [], mode = "Ignore") => ({ id, name, actions, mode });
 export const trigger = (id, name, address, target, enabled = true) => ({
   id, name, address, target, enabled, mode:"Exact Match", args:[fixed()]
@@ -31,6 +93,7 @@ function readSource(v) {
 }
 function readAction(a) {
   switch (a.kind) {
+    case "obs": return readObs(a);
     case "stop_all_chains": return stop();
     case "call_chain": return callChain(a.chain_id);
     case "loop": return loop(readSource(a.count),a.actions.map(readAction));
@@ -55,6 +118,7 @@ export function decode(config) {
       args:t.match.arguments?.map(readValue) ?? []
     })),
     settings:{
+      obs:{...config.obs,port:String(config.obs.port)},
       receive:receive.interface === "local_only" ? "Local Only" : "All Interfaces",
       port:String(receive.port), ip:dest.ip, destination:String(dest.port), log:label(config.log_mode)
     }
@@ -85,6 +149,7 @@ function writeSource(arg) {
 }
 function writeAction(a) {
   switch (a.kind) {
+    case "OBS": return writeObs(a);
     case "Stop All Chains": return {kind:"stop_all_chains"};
     case "Call Chain": return {kind:"call_chain",chain_id:a.target};
     case "Loop": return {kind:"loop",count:writeSource(a.count),actions:a.actions.map(writeAction)};
@@ -96,10 +161,12 @@ function writeAction(a) {
     default: throw new Error(`未対応のAction：${a.kind}`);
   }
 }
+export const endpoint = o => ({enabled:o.enabled,ip:o.ip,port:numeric(o.port)});
 export function encode(draft) {
   const s = draft.settings;
   return {
     schema_version:1,
+    obs:endpoint(s.obs),
     osc:{
       receive:{interface:s.receive === "Local Only" ? "local_only" : "all_interfaces",port:numeric(s.port)},
       default_destination:{ip:s.ip,port:numeric(s.destination)}
