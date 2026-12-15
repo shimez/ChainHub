@@ -1,0 +1,456 @@
+//! One OBS connection owner. No engine handles or application configuration cross this boundary.
+mod secret;
+mod wire;
+mod worker;
+
+pub use secret::{Protected, protect};
+use std::{
+    collections::VecDeque,
+    net::SocketAddrV4,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch},
+    task::JoinHandle,
+    time::{Instant, timeout_at},
+};
+use uuid::Uuid;
+
+const MIB: usize = 1024 * 1024;
+const REQUEST: Duration = Duration::from_secs(3);
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Connection {
+    pub endpoint: SocketAddrV4,
+    pub password: Option<Protected>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    InvalidEndpoint,
+    Protect,
+    InvalidBlob,
+    Unprotect,
+    PasswordRequired,
+    Unsupported,
+    Malformed,
+    Transport,
+    Close(u16),
+    Timeout,
+    TooLarge,
+    NotReady,
+    Full,
+    Cancelled,
+    Lost,
+    Status(u32),
+}
+
+impl Failure {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::InvalidEndpoint => "接続先不正",
+            Self::Protect => "認証情報の保護失敗",
+            Self::InvalidBlob | Self::Unprotect => "認証情報を復号できません",
+            Self::PasswordRequired => "パスワードが必要です",
+            Self::Close(4009) => "認証失敗",
+            Self::Close(4010) => "RPC非対応",
+            Self::Close(4012) => "機能非対応",
+            Self::Close(4011) => "セッション無効",
+            Self::Close(_) | Self::Transport => "接続失敗・切断",
+            Self::Unsupported => "プロトコル非対応",
+            Self::Malformed => "不正な応答",
+            Self::Timeout => "タイムアウト",
+            Self::TooLarge => "通信サイズ上限超過",
+            Self::NotReady => "接続未確立",
+            Self::Full => "処理枠に空きがありません",
+            Self::Cancelled => "停止による取消",
+            Self::Lost => "通信処理終了",
+            Self::Status(code) => match code {
+                204 => "未対応要求",
+                207 => "準備中",
+                300 => "必須項目不足",
+                401 => "型不正",
+                402 => "範囲外",
+                500 => "既に稼働中",
+                501 => "未稼働",
+                502 => "一時停止中",
+                503 => "一時停止していない",
+                504 => "出力無効",
+                600 => "対象なし",
+                604 => "状態不正",
+                701 => "操作失敗",
+                _ => "Request失敗",
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Disabled,
+    Disconnected,
+    Connecting,
+    Identifying,
+    Ready,
+    Retrying(Failure, Instant),
+    Suspended(Failure),
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub generation: u64,
+    pub state: State,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Diagnostic {
+    Failed(Failure, u64),
+    Recovered,
+}
+
+/// Owned correlation key. The caller still validates its current registration on completion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub settings: u64,
+    pub chain: Uuid,
+    pub run: u64,
+    pub wait: u64,
+}
+
+/// Closed, typed transport operations. A read/modify/write occupies one slot.
+pub enum Operation {
+    Program(String),
+    ToggleItem { container: String, id: u64 },
+    Scenes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Unsent,
+    Started,
+    Awaiting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Success,
+    Rejected(u32),
+    Unsent(Failure),
+    ReadFailed(Failure),
+    Unknown(Failure),
+}
+
+/// Transport limit only. Field selection and display belong to the list consumer.
+pub struct CandidateBatch {
+    pub items: Vec<Box<serde_json::value::RawValue>>,
+    pub truncated: bool,
+    pub stale_at: Instant,
+}
+
+pub struct Completion {
+    pub key: Key,
+    pub generation: u64,
+    pub request: Option<(Uuid, &'static str)>,
+    pub stage: Stage,
+    pub outcome: Outcome,
+    // Never format arbitrary peer data in diagnostics.
+    pub candidates: Option<CandidateBatch>,
+}
+
+struct Progress {
+    key: Key,
+    generation: u64,
+    request: Option<(Uuid, &'static str)>,
+    stage: Stage,
+    modifying: bool,
+    reply: Option<oneshot::Sender<Completion>>,
+}
+
+impl Progress {
+    fn failure(&self, error: Failure) -> Outcome {
+        match (self.stage, self.modifying) {
+            (Stage::Unsent, _) => Outcome::Unsent(error),
+            (_, true) => Outcome::Unknown(error),
+            _ => Outcome::ReadFailed(error),
+        }
+    }
+
+    fn finish(&mut self, outcome: Outcome, candidates: Option<CandidateBatch>) {
+        if let Some(sender) = self.reply.take() {
+            let _ = sender.send(Completion {
+                key: self.key,
+                generation: self.generation,
+                request: self.request,
+                stage: self.stage,
+                outcome,
+                candidates,
+            });
+        }
+    }
+
+    fn fail(&mut self, error: Failure) {
+        self.finish(self.failure(error), None);
+    }
+}
+
+type Register = Arc<Mutex<Progress>>;
+
+/// Keep this handle with the run if `Ticket::wait` is owned by a different future.
+#[derive(Clone)]
+pub struct Cancellation(Register);
+
+impl Cancellation {
+    pub fn cancel(&self) -> Stage {
+        let mut p = self.0.lock().unwrap();
+        p.fail(Failure::Cancelled);
+        p.stage
+    }
+}
+
+/// Dropping the ticket cancels outstanding work. A started frame may still be flushed.
+pub struct Ticket {
+    register: Register,
+    receiver: oneshot::Receiver<Completion>,
+    until: Instant,
+    _slot: OwnedSemaphorePermit,
+}
+
+impl Ticket {
+    pub fn cancellation(&self) -> Cancellation {
+        Cancellation(self.register.clone())
+    }
+
+    pub fn cancel(&self) -> Stage {
+        self.cancellation().cancel()
+    }
+
+    pub async fn wait(mut self) -> Completion {
+        match timeout_at(self.until, &mut self.receiver).await {
+            Ok(Ok(result)) => result,
+            _ => {
+                self.register.lock().unwrap().fail(Failure::Timeout);
+                (&mut self.receiver).await.expect("single terminal sender")
+            }
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+struct Job {
+    register: Register,
+    first: wire::Frame,
+    operation: Operation,
+    start_by: Instant,
+    until: Instant,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.register.lock().unwrap().fail(Failure::Lost);
+    }
+}
+
+struct Shared {
+    snapshot: Snapshot,
+    settings: u64,
+    connection: Option<Connection>,
+    active: Option<Register>,
+    controls: VecDeque<Job>,
+    candidate: Option<Job>,
+}
+
+impl Shared {
+    fn invalidate(&mut self, error: Failure) {
+        if let Some(active) = self.active.take() {
+            active.lock().unwrap().fail(error);
+        }
+        for job in self.controls.drain(..).chain(self.candidate.take()) {
+            job.register.lock().unwrap().fail(error);
+        }
+    }
+
+    fn expire(&mut self) -> Option<Instant> {
+        let mut next = None;
+        let mut retain = |job: &Job| {
+            let mut p = job.register.lock().unwrap();
+            if Instant::now() >= job.start_by {
+                p.fail(Failure::Timeout);
+            }
+            if p.reply.is_none() {
+                return false;
+            }
+            next = Some(job.start_by.min(next.unwrap_or(job.start_by)));
+            true
+        };
+        self.controls.retain(&mut retain);
+        if self.candidate.as_ref().is_some_and(|j| !retain(j)) {
+            self.candidate = None;
+        }
+        next
+    }
+}
+
+struct Owner {
+    shared: Mutex<Shared>,
+    wake: Notify,
+    log: fn(Diagnostic),
+}
+
+pub struct Client {
+    owner: Arc<Owner>,
+    changes: watch::Sender<()>,
+    task: Option<JoinHandle<()>>,
+    controls: Arc<Semaphore>,
+    candidates: Arc<Semaphore>,
+    tests: Semaphore,
+}
+
+impl Client {
+    /// Start disabled. The diagnostic sink must not block.
+    pub fn new(log: fn(Diagnostic)) -> Self {
+        let owner = Arc::new(Owner {
+            shared: Mutex::new(Shared {
+                snapshot: Snapshot {
+                    generation: 0,
+                    state: State::Disabled,
+                },
+                settings: 0,
+                connection: None,
+                active: None,
+                controls: VecDeque::new(),
+                candidate: None,
+            }),
+            wake: Notify::new(),
+            log,
+        });
+        let (changes, rx) = watch::channel(());
+        let task = tokio::spawn(worker::run(owner.clone(), rx));
+        Self {
+            owner,
+            changes,
+            task: Some(task),
+            controls: Arc::new(Semaphore::new(9)),
+            candidates: Arc::new(Semaphore::new(1)),
+            tests: Semaphore::new(1),
+        }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        self.owner.shared.lock().unwrap().snapshot
+    }
+
+    /// Called at the settings commit boundary. Invalidation precedes asynchronous teardown.
+    pub fn apply(&self, settings: u64, connection: Option<Connection>) {
+        let mut s = self.owner.shared.lock().unwrap();
+        s.invalidate(Failure::Cancelled);
+        s.settings = settings;
+        if s.connection == connection && s.snapshot.state == State::Ready {
+            return;
+        }
+        s.snapshot.state = if connection.is_none() {
+            State::Disabled
+        } else {
+            State::Disconnected
+        };
+        s.connection = connection;
+        self.changes.send_replace(());
+    }
+
+    pub fn submit(
+        &self,
+        key: Key,
+        generation: u64,
+        operation: Operation,
+    ) -> Result<Ticket, Failure> {
+        let now = Instant::now();
+        let candidate = matches!(operation, Operation::Scenes);
+        let check = |s: &mut Shared| {
+            if s.settings != key.settings
+                || s.snapshot.generation != generation
+                || s.snapshot.state != State::Ready
+            {
+                return Err(Failure::NotReady);
+            }
+            s.expire();
+            if !candidate && s.controls.len() >= 8 {
+                return Err(Failure::Full);
+            }
+            Ok(())
+        };
+        check(&mut self.owner.shared.lock().unwrap())?;
+        let (slots, queue, total) = if candidate {
+            (&self.candidates, 3, 6)
+        } else {
+            (&self.controls, 4, 10)
+        };
+        let slot = slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Failure::Full)?;
+        let first = wire::Frame::first(&operation)?;
+        let mut s = self.owner.shared.lock().unwrap();
+        check(&mut s)?;
+        let (reply, receiver) = oneshot::channel();
+        let register = Arc::new(Mutex::new(Progress {
+            key,
+            generation,
+            request: None,
+            stage: Stage::Unsent,
+            modifying: false,
+            reply: Some(reply),
+        }));
+        let until = now + Duration::from_secs(total);
+        let job = Job {
+            register: register.clone(),
+            first,
+            operation,
+            start_by: now + Duration::from_secs(queue),
+            until,
+        };
+        if candidate {
+            s.candidate = Some(job);
+        } else {
+            s.controls.push_back(job);
+        }
+        self.owner.wake.notify_one();
+        Ok(Ticket {
+            register,
+            receiver,
+            until,
+            _slot: slot,
+        })
+    }
+
+    /// Separate, single-flight diagnostic connection. No writes to the running session.
+    pub async fn probe(&self, connection: Connection) -> Result<wire::Version, Failure> {
+        let _slot = self.tests.try_acquire().map_err(|_| Failure::Full)?;
+        wire::probe(connection).await
+    }
+
+    pub async fn shutdown(mut self) {
+        self.apply(0, None);
+        self.owner.shared.lock().unwrap().snapshot.state = State::Stopped;
+        self.changes.send_replace(());
+        let _ = self.task.take().unwrap().await;
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        if self.task.is_some() {
+            self.apply(0, None);
+        }
+    }
+}
+
+pub use wire::Version;
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,142 @@
+//! Current-user DPAPI. Neither credentials nor native error text implement diagnostics.
+use super::Failure;
+use base64::prelude::*;
+use sha2::{Digest, Sha256};
+use std::{net::SocketAddrV4, ptr, slice};
+use tokio::sync::Semaphore;
+use windows_sys::Win32::{
+    Foundation::LocalFree,
+    Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    },
+};
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Protected(pub String);
+
+struct Bytes(Vec<u8>);
+
+pub(super) struct Authentication(Bytes);
+
+impl Authentication {
+    pub(super) fn encoded(&self) -> &str {
+        str::from_utf8(&self.0.0).expect("Base64 is ASCII")
+    }
+}
+
+fn clear(bytes: &mut [u8]) {
+    for byte in bytes {
+        // Do not let dead-store elimination remove the final overwrite.
+        unsafe { ptr::write_volatile(byte, 0) };
+    }
+}
+
+impl Drop for Bytes {
+    fn drop(&mut self) {
+        clear(&mut self.0);
+    }
+}
+
+// A timed-out blocking call retains its own slot until Windows returns.
+static SLOTS: Semaphore = Semaphore::const_new(2);
+
+pub async fn protect(endpoint: SocketAddrV4, password: String) -> Result<Protected, Failure> {
+    let password = Bytes(password.into_bytes());
+    let slot = SLOTS.acquire().await.map_err(|_| Failure::Protect)?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let blob = crypt(endpoint, password, true)?;
+        Ok(Protected(BASE64_STANDARD.encode(&blob.0)))
+    })
+    .await
+    .map_err(|_| Failure::Protect)?
+}
+
+pub(super) async fn response(
+    endpoint: SocketAddrV4,
+    password: Protected,
+    salt: String,
+    challenge: String,
+) -> Result<Authentication, Failure> {
+    let slot = SLOTS.acquire().await.map_err(|_| Failure::Unprotect)?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let blob = BASE64_STANDARD
+            .decode(password.0)
+            .map_err(|_| Failure::InvalidBlob)?;
+        let plain = crypt(endpoint, Bytes(blob), false)?;
+        let mut hash = Sha256::new()
+            .chain_update(&plain.0)
+            .chain_update(salt)
+            .finalize();
+        drop(plain);
+        let secret = Bytes(BASE64_STANDARD.encode(hash.as_slice()).into_bytes());
+        clear(&mut hash);
+        let mut auth = Sha256::new()
+            .chain_update(&secret.0)
+            .chain_update(challenge)
+            .finalize();
+        let result = BASE64_STANDARD.encode(auth.as_slice());
+        clear(&mut auth);
+        Ok(Authentication(Bytes(result.into_bytes())))
+    })
+    .await
+    .map_err(|_| Failure::Unprotect)?
+}
+
+fn crypt(endpoint: SocketAddrV4, mut input: Bytes, protect: bool) -> Result<Bytes, Failure> {
+    let error = if protect {
+        Failure::Protect
+    } else {
+        Failure::Unprotect
+    };
+    if input.0.is_empty() {
+        return Err(error);
+    }
+    let mut entropy = format!("ChainHub:obs:{endpoint}").into_bytes();
+    let blob = |data: &mut [u8]| -> Result<_, Failure> {
+        Ok(CRYPT_INTEGER_BLOB {
+            cbData: data.len().try_into().map_err(|_| error)?,
+            pbData: data.as_mut_ptr(),
+        })
+    };
+    let source = blob(&mut input.0)?;
+    let extra = blob(&mut entropy)?;
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // Both input buffers live through the synchronous call. DPAPI allocates
+    // the successful output with LocalAlloc, including on the decrypt path.
+    unsafe {
+        let ok = if protect {
+            CryptProtectData(
+                &source,
+                ptr::null(),
+                &extra,
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &source,
+                ptr::null_mut(),
+                &extra,
+                ptr::null(),
+                ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pbData.is_null() {
+            return Err(error);
+        }
+        let data = slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+        let result = Bytes(data.to_vec());
+        clear(data);
+        LocalFree(output.pbData.cast());
+        if result.0.is_empty() || (!protect && str::from_utf8(&result.0).is_err()) {
+            return Err(error);
+        }
+        Ok(result)
+    }
+}
