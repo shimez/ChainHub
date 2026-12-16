@@ -1,10 +1,12 @@
 //! The ledger outlives individual configurations. Only owners call a driver;
 //! the supervisor deals in snapshots and never waits on an active owner.
+mod router;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod win;
 mod worker;
 use chainhub::config::midi::{Binding, Device, LIMIT, Settings};
+pub use router::{Router, Step};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
@@ -62,6 +64,9 @@ trait Handle {
 
 #[derive(Default)]
 struct Ledger {
+    router: Option<Router>,
+    next_input: usize,
+    switching: bool,
     diagnostics: Option<tokio::sync::mpsc::Sender<String>>,
     settings: Settings,
     generation: u64,
@@ -170,11 +175,14 @@ impl Ledger {
                 v
             })
             .collect();
-        json!({"devices":rows,"owners":self.jobs.len(),"isolated":self.jobs.iter().filter(|j|j.shared.lock().unwrap().isolated).count()})
+        let r = self.router.as_ref();
+        json!({"devices":rows,"owners":self.jobs.len(),"isolated":self.jobs.iter().filter(|j|j.shared.lock().unwrap().isolated).count(),
+            "generation":self.generation,"trigger_peak":r.map_or(0,|r|r.peak),"trigger_lost":r.map_or(0,|r|r.lost),"roots_lost":r.map_or(0,|r|r.roots_lost)})
     }
 }
 
 pub struct Midi {
+    pub wake: Notify,
     state: Mutex<Ledger>,
     notify: Arc<Notify>,
     driver: Arc<dyn Driver>,
@@ -185,6 +193,7 @@ impl Midi {
     }
     fn with(driver: Arc<dyn Driver>) -> Arc<Self> {
         Arc::new(Self {
+            wake: Notify::new(),
             state: Mutex::default(),
             notify: Arc::default(),
             driver,
@@ -196,14 +205,51 @@ impl Midi {
     pub fn diagnostics(&self, tx: tokio::sync::mpsc::Sender<String>) {
         self.state.lock().unwrap().diagnostics = Some(tx);
     }
-    pub fn apply(self: &Arc<Self>, generation: u64, settings: &Settings) {
+    pub fn pause(&self) {
+        let mut s = self.state.lock().unwrap();
+        s.switching = true;
+        for j in &s.jobs {
+            j.pause()
+        }
+        s.router = None;
+    }
+    #[cfg(test)]
+    fn apply(self: &Arc<Self>, generation: u64, settings: &Settings) {
+        self.pause();
+        self.publish(generation, settings, None)
+    }
+    pub fn publish(self: &Arc<Self>, generation: u64, settings: &Settings, router: Option<Router>) {
         let mut s = self.state.lock().unwrap();
         if s.exiting {
             return;
         }
+        let mut manual = HashMap::new();
+        for idx in 0..s.jobs.len() {
+            let j = &s.jobs[idx];
+            let keep = settings.enabled
+                && j.generation == s.generation
+                && settings.devices().any(|(input, d)| {
+                    d.id == j.id
+                        && input == j.port.input
+                        && s.target(input, d) == Ok(&j.port)
+                        && s.settings
+                            .devices()
+                            .any(|(old, x)| old == input && x.id == j.id && x.binding == d.binding)
+                });
+            let j = &mut s.jobs[idx];
+            if keep && j.reuse(generation) {
+                if j.port.manual() {
+                    manual.insert(j.id, j.port.clone());
+                }
+            } else {
+                j.cancel()
+            }
+        }
+        s.switching = false;
+        s.router = router;
         s.generation = generation;
         s.settings = settings.clone();
-        s.manual.clear();
+        s.manual = manual;
         s.failures.clear();
         s.wake_jobs();
         s.refresh = settings.enabled && settings.devices().next().is_some();
@@ -296,7 +342,7 @@ impl Midi {
         token: Option<Uuid>,
     ) -> Result<(), &'static str> {
         let mut s = self.state.lock().unwrap();
-        if s.exiting || !s.settings.enabled || s.generation != generation {
+        if s.exiting || s.switching || !s.settings.enabled || s.generation != generation {
             return Err("設定を再取得してください");
         }
         let (input, d) = s
@@ -393,6 +439,32 @@ impl Midi {
                         },
                     );
                 }
+            }
+        }
+        if s.switching {
+            return next;
+        }
+        // Rotate inputs when a large match spans supervisor turns.
+        for _ in 0..s.jobs.len() {
+            if s.router.as_ref().is_some_and(Router::busy) {
+                break;
+            }
+            let i = s.next_input % s.jobs.len();
+            s.next_input = i + 1;
+            let j = &s.jobs[i];
+            if let Some(msg) = j.read()
+                && let Some(r) = &mut s.router
+            {
+                r.begin(j.id, j.serial, msg);
+            }
+        }
+        if let Some(r) = &mut s.router
+            && r.busy()
+        {
+            r.advance(&self.wake);
+            self.notify.notify_one();
+            if let Some(tx) = &s.diagnostics {
+                r.report(tx, now)
             }
         }
         for f in s.failures.values_mut() {

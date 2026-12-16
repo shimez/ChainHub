@@ -95,6 +95,7 @@ impl Action {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Match {
+    Midi(midi::Filter),
     Exact {
         address: String,
         arguments: Vec<Value>,
@@ -104,15 +105,17 @@ pub enum Match {
     },
 }
 impl Match {
-    fn address(&self) -> &str {
+    fn address(&self) -> Option<&str> {
         match self {
-            Self::Exact { address, .. } | Self::AddressOnly { address } => address,
+            Self::Exact { address, .. } | Self::AddressOnly { address } => Some(address),
+            Self::Midi(_) => None,
         }
     }
     pub fn accepts(&self, args: &[Value]) -> bool {
         match self {
             Self::Exact { arguments, .. } => arguments == args,
             Self::AddressOnly { .. } => true,
+            Self::Midi(_) => false,
         }
     }
 }
@@ -396,6 +399,7 @@ impl RawConfig {
         }
         let mut ids = HashSet::new();
         let mut by_address: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut midi_seen = HashMap::new();
         for (i, t) in self.triggers.iter().enumerate() {
             let p = format!("triggers[{i}]");
             if !ids.insert(t.id) {
@@ -412,14 +416,33 @@ impl RawConfig {
                     related_triggers: vec![t.id],
                 });
             }
-            check_address(t.condition.address(), format!("{p}.match.address"))?;
+            if let Match::Midi(filter) = t.condition {
+                if !self.midi.inputs.iter().any(|d| d.id == filter.input_id) {
+                    return Err(ConfigError::new(
+                        format!("{p}.match.input_id"),
+                        "登録済みのMIDI入力を指定してください",
+                    ));
+                }
+                if t.enabled
+                    && let Some(prior) = midi_seen.insert((filter, t.chain_id), t.id)
+                {
+                    return Err(ConfigError {
+                        path: format!("{p}.match"),
+                        reason: "duplicate enabled trigger".into(),
+                        related_triggers: vec![prior, t.id],
+                    });
+                }
+                continue;
+            }
+            let address = t.condition.address().unwrap();
+            check_address(address, format!("{p}.match.address"))?;
             if let Match::Exact { arguments, .. } = &t.condition {
                 for (j, value) in arguments.iter().enumerate() {
                     check_value(value, format!("{p}.match.arguments[{j}].value"))?
                 }
             }
             if t.enabled {
-                let bucket = by_address.entry(t.condition.address().into()).or_default();
+                let bucket = by_address.entry(address.into()).or_default();
                 for &other in bucket.iter() {
                     let prior = &self.triggers[other];
                     if prior.chain_id == t.chain_id && prior.condition == t.condition {

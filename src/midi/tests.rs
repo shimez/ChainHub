@@ -9,6 +9,244 @@ fn device(p: &Port) -> Device {
     }
 }
 
+pub(crate) fn simulated_input() -> (Arc<Midi>, Device, impl Fn(u32)) {
+    let driver = Arc::new(Fake::default());
+    let p = port(0, true);
+    driver.ports.lock().unwrap().push(p.clone());
+    (Midi::with(driver.clone()), device(&p), move |word| {
+        receive(driver.state.key.load(SeqCst), word, 0)
+    })
+}
+
+fn routes(cfg: &Settings, filters: Vec<(usize, Value, bool)>) -> Value {
+    let mut raw = json!(chainhub::config::RawConfig::default());
+    raw["midi"] = json!(cfg);
+    let ids: Vec<_> = (0..=filters.iter().map(|f| f.0).max().unwrap())
+        .map(|_| Uuid::new_v4())
+        .collect();
+    raw["chains"] = json!(
+        ids.iter()
+            .map(|id| json!({"id":id,"name":"target","retrigger":"ignore","actions":[]}))
+            .collect::<Vec<_>>()
+    );
+    for (idx, mut filter, enabled) in filters {
+        filter["mode"] = json!("midi");
+        filter["input_id"] = json!(cfg.inputs[0].id);
+        raw["triggers"].as_array_mut().unwrap().push(json!({"id":Uuid::new_v4(),"enabled":enabled,"name":"test","chain_id":ids[idx],"match":filter}));
+    }
+    raw
+}
+fn prepare(raw: &Value) -> Option<Router> {
+    let cfg = chainhub::config::ValidatedConfig::from_json(&raw.to_string()).unwrap();
+    Router::prepare(&cfg).unwrap()
+}
+fn requests(m: &Midi, generation: u64) -> Vec<(chainhub::config::ChainId, Vec<i32>)> {
+    let mut v = vec![];
+    loop {
+        match m.step(generation) {
+            Step::Request(id, args, len) => v.push((id, args[..len].to_vec())),
+            Step::Continue => (),
+            Step::Idle => return v,
+        }
+    }
+}
+#[tokio::test]
+async fn voice_filters_and_generation_cutover() {
+    let (m, d, send) = simulated_input();
+    let cfg = Settings {
+        enabled: true,
+        inputs: vec![d],
+        ..Default::default()
+    };
+    let any = json!({"op":"any"});
+    let mut filters = vec![];
+    for (idx, (kind, fields)) in [
+        ("note_on", "note velocity"),
+        ("note_off", "note release_velocity"),
+        ("control_change", "controller value"),
+        ("program_change", "program"),
+        ("pitch_bend", "bend"),
+        ("poly_pressure", "note pressure"),
+        ("channel_pressure", "pressure"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut f = json!({"channel":any,"message":kind});
+        for k in fields.split_whitespace() {
+            f[k] = any.clone()
+        }
+        filters.push((idx, f, true));
+    }
+    filters.push((7, filters[0].1.clone(), false));
+    let raw = routes(&cfg, filters);
+    m.publish(1, &cfg, prepare(&raw));
+    until(|| connected(&m, 1)).await;
+    let serial = m.snapshot()["devices"][0]["connection"].clone();
+    let cases = [
+        (0x7f0090, 0, vec![1, 0, 127]),
+        (0x007f9f, 1, vec![16, 127, 0]),
+        (0x0c3080, 1, vec![1, 48, 12]),
+        (0x4001bf, 2, vec![16, 1, 64]),
+        (0x7fc0, 3, vec![1, 127]),
+        (0xe0, 4, vec![1, -8192]),
+        (0x4000e0, 4, vec![1, 0]),
+        (0x7f7fef, 4, vec![16, 8191]),
+        (0x0302a1, 5, vec![2, 2, 3]),
+        (0x09d2, 6, vec![3, 9]),
+    ];
+    for (word, _, _) in &cases {
+        send(*word)
+    }
+    for w in [0xf8, 0x10f1, 0xf0] {
+        send(w)
+    }
+    until(|| m.snapshot()["devices"][0]["unsupported"] == 1).await;
+    let got = requests(&m, 1);
+    assert_eq!(got.len(), cases.len());
+    for ((id, args), (_, idx, expected)) in got.into_iter().zip(cases) {
+        assert_eq!(json!(id), raw["chains"][idx]["id"]);
+        assert_eq!(args, expected);
+    }
+    send(0x203090);
+    until(|| m.snapshot()["devices"][0]["ok"] == 13).await;
+    send(0x203090);
+    m.pause();
+    send(0x203090);
+    let next = routes(
+        &cfg,
+        vec![(
+            0,
+            json!({"message":"note_on","channel":{"op":"exact","value":1},"note":{"op":"range","min":50,"max":52},"velocity":any}),
+            true,
+        )],
+    );
+    m.publish(2, &cfg, prepare(&next));
+    assert_eq!(serial, m.snapshot()["devices"][0]["connection"]);
+    assert!(requests(&m, 1).is_empty());
+    for n in [48, 49, 50, 52, 53] {
+        send(0x200090 | (n << 8))
+    }
+    send(0x203291);
+    until(|| m.snapshot()["devices"][0]["ok"] == 19).await;
+    assert_eq!(
+        requests(&m, 2)
+            .iter()
+            .map(|(_, v)| v[1])
+            .collect::<Vec<_>>(),
+        [50, 52]
+    );
+    send(0x203290);
+    until(|| m.snapshot()["devices"][0]["ok"] == 20).await;
+    m.changed();
+    m.apply(3, &Settings::default());
+    assert!(requests(&m, 2).is_empty());
+    assert!(m.shutdown(Instant::now() + SECOND).await);
+}
+
+#[tokio::test]
+async fn fanout_is_bounded_and_loss_is_event_atomic() {
+    let (m, d, send) = simulated_input();
+    let cfg = Settings {
+        enabled: true,
+        inputs: vec![d],
+        ..Default::default()
+    };
+    let mut filters = vec![];
+    for i in 0..67 {
+        for channel in [json!({"op":"any"}), json!({"op":"exact","value":1})] {
+            filters.push((
+                i,
+                json!({"message":"program_change","channel":channel,"program":{"op":"any"}}),
+                true,
+            ))
+        }
+    }
+    let raw = routes(&cfg, filters);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+    m.diagnostics(tx);
+    m.publish(1, &cfg, prepare(&raw));
+    until(|| connected(&m, 1)).await;
+    for i in 0..CAP {
+        send(0xc0 | ((i as u32 % 128) << 8))
+    }
+    until(|| m.snapshot()["trigger_peak"] == CAP).await;
+    send(0x05c0);
+    send(0x06c0);
+    until(|| m.snapshot()["trigger_lost"] == 2).await;
+    assert_eq!(m.snapshot()["roots_lost"], 134);
+    assert_eq!(m.snapshot()["devices"][0]["lost"], 0);
+    assert!(rx.try_recv().unwrap().contains("roots=67"));
+    assert!(rx.try_recv().is_err());
+    let got = requests(&m, 1);
+    assert_eq!(got.len(), CAP * 67);
+    for (i, batch) in got.chunks(67).enumerate() {
+        assert_eq!(
+            batch
+                .iter()
+                .map(|x| x.0)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            67
+        );
+        assert!(batch.iter().all(|x| x.1 == [1, (i % 128) as i32]));
+    }
+    assert!(m.shutdown(Instant::now() + SECOND).await);
+}
+
+#[test]
+fn normalized_midi_validation() {
+    use chainhub::config::ValidatedConfig;
+    let cfg = Settings {
+        inputs: vec![device(&port(0, true))],
+        ..Default::default()
+    };
+    let f = json!({"message":"note_on","channel":{"op":"range","min":1,"max":16},"note":{"op":"range","min":42,"max":42},"velocity":{"op":"range","min":1,"max":127}});
+    let mut raw = routes(&cfg, vec![(0, f.clone(), true), (0, f, false)]);
+    let valid = ValidatedConfig::from_json(&raw.to_string()).unwrap();
+    let disk = valid.to_json().unwrap();
+    let parsed: Value = serde_json::from_str(&disk).unwrap();
+    assert_eq!(
+        parsed["triggers"][0]["match"]["note"],
+        json!({"op":"exact","value":42})
+    );
+    assert_eq!(
+        parsed["triggers"][0]["match"]["velocity"],
+        json!({"op":"any"})
+    );
+    assert!(
+        ValidatedConfig::from_json(&disk.replacen("\"op\":", "\"op\":\"any\",\"op\":", 1)).is_err()
+    );
+    raw["triggers"][1]["match"] = parsed["triggers"][0]["match"].clone();
+    raw["triggers"][1]["enabled"] = json!(true);
+    assert_eq!(
+        ValidatedConfig::from_json(&raw.to_string())
+            .unwrap_err()
+            .related_triggers
+            .len(),
+        2
+    );
+    raw["triggers"][1]["enabled"] = json!(false);
+    for (field, value) in [
+        ("channel", json!({"op":"exact","value":0})),
+        ("note", json!({"op":"range","min":7,"max":6})),
+        ("velocity", json!({"op":"exact","value":0})),
+        ("velocity", json!({"op":"unknown"})),
+        ("note", json!({"op":"exact","value":128})),
+        ("note", json!({"op":"exact","value":1.1})),
+        ("input_id", json!(Uuid::new_v4())),
+        ("bend", json!({"op":"any"})),
+        ("message", json!("sysex")),
+    ] {
+        let mut bad = raw.clone();
+        bad["triggers"][1]["match"][field] = value;
+        assert!(
+            ValidatedConfig::from_json(&bad.to_string()).is_err(),
+            "{field}"
+        );
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires explicit permission and a dedicated CH4B-A / CH4B-B loopback pair"]
 async fn isolated_loopback() {
@@ -232,9 +470,13 @@ async fn manual_requires_fresh_selection_and_old_callbacks_cannot_cross_apply() 
     }
     assert_eq!(m.snapshot()["devices"][0]["lost"], 1);
     m.apply(2, &cfg);
-    until(idle).await;
+    assert!(connected(&m, 1));
+    assert_eq!(f.state.opens.load(SeqCst), 1);
+    assert_eq!(m.snapshot()["devices"][0]["generation"], 2);
     assert!(m.connect(1, id, Some(token)).is_err());
     assert!(m.connect(2, id, Some(token)).is_err());
+    m.changed();
+    until(idle).await;
     let token = m.devices().await.unwrap()[0].token;
     m.connect(2, id, Some(token)).unwrap();
     until(|| connected(&m, 1)).await;
@@ -249,6 +491,81 @@ async fn manual_requires_fresh_selection_and_old_callbacks_cannot_cross_apply() 
     receive(key, 0xf8, 3);
 }
 
+#[tokio::test]
+async fn manual_input_survives_apply_but_not_reassignment() {
+    let f = Arc::new(Fake::default());
+    let a = Port {
+        binding: Binding::Manual {},
+        ..port(0, true)
+    };
+    let b = port(1, true);
+    let output = port(0, false);
+    *f.ports.lock().unwrap() = vec![a.clone(), b.clone(), output.clone()];
+    let m = Midi::with(f.clone());
+    let mut cfg = Settings {
+        enabled: true,
+        inputs: vec![device(&a)],
+        outputs: vec![device(&output)],
+        default_output_id: None,
+    };
+    m.apply(1, &cfg);
+    until(|| {
+        let s = m.state.lock().unwrap();
+        !s.refresh && !s.scanning && s.jobs.iter().any(Job::ready)
+    })
+    .await;
+    let token = m.devices().await.unwrap()[0].token;
+    m.connect(1, cfg.inputs[0].id, Some(token)).unwrap();
+    until(|| connected(&m, 2)).await;
+    let key = f.state.key.load(SeqCst);
+    let serial = m.snapshot()["devices"][1]["connection"].as_u64().unwrap() as usize;
+    let filter = json!({"message":"program_change","channel":{"op":"any"},"program":{"op":"any"}});
+    let next = prepare(&routes(&cfg, vec![(0, filter, true)]));
+    // Leave one event queued at the boundary and race additional callbacks
+    // against revocation. None may reach the new wildcard rule.
+    receive(key, 0x01c0, 0);
+    let sender = thread::spawn(move || {
+        for _ in 0..256 {
+            receive(key, 0x02c0, 1)
+        }
+    });
+    m.pause();
+    sender.join().unwrap();
+    receive(key, 0x03c0, 2);
+    m.publish(2, &cfg, next);
+    receive(key, 0x04c0, 3);
+    until(|| m.snapshot()["trigger_peak"] == 1).await;
+    assert_eq!(
+        requests(&m, 2).iter().map(|e| e.1[1]).collect::<Vec<_>>(),
+        [4]
+    );
+    assert_eq!(f.state.opens.load(SeqCst), 2);
+    {
+        let s = m.state.lock().unwrap();
+        let job = s.jobs.iter().find(|j| !j.port.input).unwrap();
+        assert_eq!(job.serial, serial);
+        assert!(!job.enqueue(1, serial, 0x4010b0));
+        assert!(job.enqueue(2, serial, 0x4010b0));
+    }
+    until(|| m.snapshot()["devices"][1]["ok"] == 1).await;
+    receive(key, 0x05c0, 4);
+    until(|| m.snapshot()["devices"][0]["ok"] == 2).await;
+    m.changed();
+    assert!(requests(&m, 2).is_empty());
+    cfg.inputs[0].binding = b.binding;
+    m.apply(3, &cfg);
+    until(|| connected(&m, 2)).await;
+    assert_ne!(key, f.state.key.load(SeqCst));
+    assert_eq!(m.snapshot()["devices"][1]["connection"], serial);
+    cfg.inputs.clear();
+    m.apply(4, &cfg);
+    until(|| m.snapshot()["owners"] == 1).await;
+    assert_eq!(m.snapshot()["devices"][0]["connection"], serial);
+    cfg.enabled = false;
+    m.apply(5, &cfg);
+    until(|| m.snapshot()["owners"] == 0).await;
+    assert!(m.shutdown(Instant::now() + SECOND).await);
+}
 #[tokio::test]
 async fn ambiguous_disconnected_occupied_and_renumbered() {
     let f = Arc::new(Fake::default());

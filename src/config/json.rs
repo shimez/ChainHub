@@ -148,13 +148,51 @@ fn endpoint(node: Node) -> Result<Endpoint, ConfigError> {
 fn condition(node: Node) -> Result<Match, ConfigError> {
     let mut o = node.object()?;
     let tag = o.take("mode")?;
-    let address = o.read("address")?;
     let m = match tag.read::<String>()?.as_str() {
         "exact" => Match::Exact {
-            address,
+            address: o.read("address")?,
             arguments: o.take("arguments")?.array(value)?,
         },
-        "address_only" => Match::AddressOnly { address },
+        "address_only" => Match::AddressOnly {
+            address: o.read("address")?,
+        },
+        "midi" => {
+            use midi::Condition::*;
+            let input_id = uuid(o.take("input_id")?)?;
+            let message: midi::Voice = o.take("message")?.string_enum()?;
+            let mut conditions = [Any; 3];
+            for (slot, &(name, lo, hi)) in conditions.iter_mut().zip(message.fields()) {
+                let mut c = o.take(name)?.object()?;
+                let op = c.take("op")?;
+                let (min, max) = match op.read::<String>()?.as_str() {
+                    "any" => (lo, hi),
+                    "exact" => {
+                        let v = c.read("value")?;
+                        (v, v)
+                    }
+                    "range" => (c.read("min")?, c.read("max")?),
+                    _ => return Err(ConfigError::new(op.path, "unknown MIDI condition")),
+                };
+                if min < lo || max > hi || min > max {
+                    return Err(ConfigError::new(
+                        c.path,
+                        format!("範囲は{lo}～{hi}、最小値は最大値以下にしてください"),
+                    ));
+                }
+                *slot = c.finish(if min == max {
+                    Exact { value: min }
+                } else if (min, max) == (lo, hi) {
+                    Any
+                } else {
+                    Range { min, max }
+                })?;
+            }
+            Match::Midi(midi::Filter {
+                input_id,
+                message,
+                conditions,
+            })
+        }
         _ => return Err(ConfigError::new(tag.path, "unknown match mode")),
     };
     o.finish(m)

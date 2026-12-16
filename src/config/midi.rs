@@ -4,6 +4,82 @@ use uuid::Uuid;
 
 pub const LIMIT: usize = 16;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Voice {
+    NoteOn,
+    NoteOff,
+    ControlChange,
+    ProgramChange,
+    PitchBend,
+    PolyPressure,
+    ChannelPressure,
+}
+impl Voice {
+    pub fn fields(self) -> &'static [(&'static str, i32, i32)] {
+        const CH: (&str, i32, i32) = ("channel", 1, 16);
+        const NOTE: (&str, i32, i32) = ("note", 0, 127);
+        const PRESSURE: (&str, i32, i32) = ("pressure", 0, 127);
+        match self {
+            Self::NoteOn => &[CH, NOTE, ("velocity", 1, 127)],
+            Self::NoteOff => &[CH, NOTE, ("release_velocity", 0, 127)],
+            Self::ControlChange => &[CH, ("controller", 0, 127), ("value", 0, 127)],
+            Self::ProgramChange => &[CH, ("program", 0, 127)],
+            Self::PitchBend => &[CH, ("bend", -8192, 8191)],
+            Self::PolyPressure => &[CH, NOTE, PRESSURE],
+            Self::ChannelPressure => &[CH, PRESSURE],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Condition {
+    Any,
+    Exact { value: i32 },
+    Range { min: i32, max: i32 },
+}
+impl Condition {
+    pub fn accepts(self, x: i32) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Exact { value } => x == value,
+            Self::Range { min, max } => (min..=max).contains(&x),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Filter {
+    pub(super) input_id: Uuid,
+    pub(super) message: Voice,
+    pub(super) conditions: [Condition; 3],
+}
+impl Filter {
+    pub fn key(self) -> (Uuid, Voice, u8) {
+        let channel = match self.conditions[0] {
+            Condition::Exact { value } => value as u8,
+            _ => 0,
+        };
+        (self.input_id, self.message, channel)
+    }
+    pub fn accepts(self, args: [i32; 3]) -> bool {
+        self.conditions.iter().zip(args).all(|(c, x)| c.accepts(x))
+    }
+}
+impl Serialize for Filter {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(None)?;
+        map.serialize_entry("input_id", &self.input_id)?;
+        map.serialize_entry("message", &self.message)?;
+        for ((name, _, _), c) in self.message.fields().iter().zip(self.conditions) {
+            map.serialize_entry(name, &c)?;
+        }
+        map.end()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Binding {

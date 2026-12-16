@@ -463,6 +463,97 @@ async fn interrupted_root_runs_and_stale_results() {
             && !log.contains("peer-private-marker")
     );
 }
+#[tokio::test]
+async fn midi_and_osc_share_roots_calls_and_obs_completion() {
+    let mut f = Fixture::new().await;
+    let (midi, device, send_midi) = crate::midi::tests::simulated_input();
+    f.config["midi"]["enabled"] = json!(true);
+    f.config["midi"]["inputs"] = json!([device]);
+    let child = f.chain(
+        "/child",
+        "ignore",
+        json!([
+            {"kind":"obs","operation":"pause_record"},
+            {"kind":"osc","address":"/args","arguments":[arg(1),arg(2),arg(3)]}
+        ]),
+    );
+    let root = f.chain(
+        "/root",
+        "ignore",
+        json!([{"kind":"call_chain","chain_id":child}]),
+    );
+    let restart=f.chain("/restart","restart",json!([marker("/started"),
+        {"kind":"wait","duration_ms":arg(2)},{"kind":"osc","address":"/done","arguments":[arg(2)]}]));
+    f.chain("/barrier", "ignore", json!([marker("/ok")]));
+    let missing = f.chain(
+        "/missing",
+        "ignore",
+        json!([{"kind":"osc","address":"/bad","arguments":[arg(3)]},marker("/bad")]),
+    );
+    let wrong=f.chain("/wrong","ignore",json!([{"kind":"obs","operation":"set_current_program_scene","scene_name":arg(1)},marker("/bad")]));
+    for (target, message, field) in [
+        (root, "control_change", "controller"),
+        (restart, "program_change", "program"),
+        (missing, "channel_pressure", "pressure"),
+        (wrong, "channel_pressure", "pressure"),
+    ] {
+        let mut filter = json!({"mode":"midi","input_id":device.id,"message":message,"channel":{"op":"any"},(field):{"op":"any"}});
+        if target == root {
+            filter["value"] = json!({"op":"any"})
+        }
+        f.config["triggers"].as_array_mut().unwrap().push(json!({"id":Uuid::new_v4(),"name":"MIDI","enabled":true,"chain_id":target,"match":filter}));
+    }
+    f.save();
+    let mut status = Status::new(|| {});
+    Arc::get_mut(&mut status).unwrap().midi = midi;
+    let (exit, mut stop) = watch::channel(false);
+    let (tray, mut halt) = mpsc::channel(1);
+    let (reload, rx) = mpsc::channel(1);
+    let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+    let driver = async {
+        let mut peer = f.peer(&status).await;
+        until(|| status.midi.snapshot()["devices"][0]["state"] == "接続済み").await;
+        let serial = status.midi.snapshot()["devices"][0]["connection"].clone();
+        let blocked = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut bad = f.config.clone();
+        bad["osc"]["receive"]["port"] = json!(blocked.local_addr().unwrap().port());
+        bad["triggers"] = json!([]);
+        fs::write(f.folder.join("config.json"), bad.to_string()).unwrap();
+        reload.send(Request::Reload).await.unwrap();
+        until(|| status.snapshot().phase.contains("reload failed")).await;
+        assert_eq!(status.configuration().0, 1);
+        assert_eq!(status.midi.snapshot()["devices"][0]["connection"], serial);
+        send_midi(0x7fd0);
+        send_midi(0x4007bf);
+        let req = read(&mut peer).await;
+        expect(&req, "PauseRecord", &Json::Null);
+        f.trigger("/root", vec![]).await;
+        f.trigger("/barrier", vec![]).await;
+        f.output("/ok").await;
+        respond(&mut peer, &req, 100, json!({})).await;
+        let mut buf = [0; 128];
+        let n = f.udp.recv(&mut buf).await.unwrap();
+        let msg = osc::decode(&buf[..n]).unwrap();
+        assert_eq!(msg.address, "/args");
+        assert_eq!(msg.arguments, [16, 7, 64].map(Value::Int32));
+        f.trigger("/restart", vec![Value::Int32(1), Value::Int32(60000)])
+            .await;
+        f.output("/started").await;
+        send_midi(0x02c0);
+        f.output("/started").await;
+        f.output("/done").await;
+        send_midi(0x7fc0);
+        f.output("/started").await;
+        tray.send(()).await.unwrap();
+        until(|| status.snapshot().active == 0).await;
+        exit.send_replace(true);
+    };
+    timeout(Duration::from_secs(8), async { tokio::join!(core, driver) })
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+}
 async fn until(mut condition: impl FnMut() -> bool) {
     while !condition() {
         tokio::time::sleep(Duration::from_millis(2)).await;

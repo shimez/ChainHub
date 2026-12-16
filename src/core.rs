@@ -485,17 +485,19 @@ fn obs_event(event: obs::Diagnostic, log: &mut Log) {
         obs::Diagnostic::Recovered => log.record("INFO", "obs", "connection recovered"),
     }
 }
-type Candidate = (
-    u64,
-    u64,
-    Result<Option<(ValidatedConfig, String)>, ApplyError>,
+type Prepared = (
+    ValidatedConfig,
+    String,
+    io::Result<Option<crate::midi::Router>>,
 );
+type Candidate = (u64, u64, Result<Option<Prepared>, ApplyError>);
 enum Work {
     Reload,
     Save(String, tokio::sync::oneshot::Sender<io::Result<()>>),
     Apply(String, Option<startup::Edit>),
 }
 struct Lifecycle {
+    router: Option<crate::midi::Router>,
     obs: Arc<obs::Client>,
     diagnostics: mpsc::Receiver<obs::Diagnostic>,
     midi_tx: mpsc::Sender<String>,
@@ -519,6 +521,7 @@ impl Lifecycle {
         let (tx, rx) = mpsc::channel(1);
         let (events, diagnostics) = mpsc::channel(8);
         Self {
+            router: None,
             obs: Arc::new(obs::Client::new(move |event| {
                 let _ = events.try_send(event);
             })),
@@ -615,6 +618,12 @@ impl Lifecycle {
                         outcome.map_err(ApplyError::Prepare)
                     }
                 };
+                let candidate = candidate.map(|c| {
+                    c.map(|(config, revision)| {
+                        let router = crate::midi::Router::prepare(&config);
+                        (config, revision, router)
+                    })
+                });
                 let _ = tx.try_send((request, generation, candidate));
                 let _ = end.send(());
             }) {
@@ -627,6 +636,7 @@ impl Lifecycle {
         }
     }
     fn failure(&mut self, running: bool, error: io::Error, status: &Status, log: &mut Log) {
+        self.router = None;
         status
             .config_busy
             .store(self.worker.is_some(), Ordering::Release);
@@ -674,7 +684,7 @@ impl Lifecycle {
                 // The write may have completed before a receiver failure
                 // invalidated this candidate. Keep its exact revision.
                 match result {
-                    Ok(Some((_, revision))) => {
+                    Ok(Some((_, revision, _))) => {
                         let _ =
                             reply.send(Err(ApplyError::Switch("stale request".into(), revision)));
                     }
@@ -694,8 +704,15 @@ impl Lifecycle {
                 status.phase(self.phase.clone());
                 None
             }
-            Ok(Some((c, revision))) => {
+            Ok(Some((c, revision, router))) => {
                 self.revision = revision;
+                match router {
+                    Ok(r) => self.router = r,
+                    Err(e) => {
+                        self.failure(running, e, status, log);
+                        return None;
+                    }
+                }
                 status.state.lock().unwrap().disk_result = "validated";
                 status.phase(format!("{} | switching", self.phase));
                 Some(c)
@@ -753,7 +770,9 @@ impl Lifecycle {
         {
             let mut state = status.state.lock().unwrap();
             state.generation = self.generation;
-            status.midi.apply(self.generation, &config.config().midi);
+            status
+                .midi
+                .publish(self.generation, &config.config().midi, self.router.take());
             self.obs
                 .apply(self.generation, config.config().obs.connection());
             state.obs = self.obs.monitor();
@@ -838,6 +857,8 @@ async fn listen(
     let mut terminal = None;
     let mut dispatch = None;
     let mut candidate = None;
+    let mut midi_pending = false;
+    use futures_util::FutureExt;
     let result = 'service: loop {
         let batch = Instant::now();
         for _ in 0..32 {
@@ -886,7 +907,6 @@ async fn listen(
                 progress = true;
             }
             if engine.has_obs() && terminal.is_none() {
-                use futures_util::FutureExt;
                 terminal = engine.next_obs().now_or_never();
             }
             if let Some(done) = terminal.take() {
@@ -932,6 +952,22 @@ async fn listen(
                     dispatch = None;
                 }
             }
+            if midi_pending {
+                use crate::midi::Step;
+                match status.midi.step(lifecycle.generation) {
+                    Step::Idle => midi_pending = false,
+                    Step::Continue => progress = true,
+                    Step::Request(root, args, len) => {
+                        engine.request(root, Rc::from(&args.map(Value::Int32)[..len]), log);
+                        progress = true;
+                    }
+                }
+            } else if config.config().midi.enabled
+                && status.midi.wake.notified().now_or_never().is_some()
+            {
+                midi_pending = true;
+                progress = true;
+            }
             let now = Instant::now();
             if engine.deadline().is_some_and(|d| d <= now) {
                 engine.expire(now, log);
@@ -975,6 +1011,7 @@ async fn listen(
                     Some(result)=lifecycle.rx.recv()=>candidate=Some(result),
                     Some(event)=lifecycle.diagnostics.recv()=>obs_event(event,log),
                     Some(event)=lifecycle.midi_rx.recv()=>log.record("WARN","midi",event),
+                    _=status.midi.wake.notified(),if config.config().midi.enabled=>midi_pending=true,
                     done=engine.next_obs(),if observing=>terminal=Some(done),
                     result=receiver.readable()=>if let Err(e)=result{break 'service Err(e)},
                     _=async{tokio::time::sleep_until(deadline.unwrap().into()).await},if deadline.is_some()=>{},
@@ -987,6 +1024,7 @@ async fn listen(
         }
         tokio::task::yield_now().await;
     };
+    status.midi.pause();
     engine.terminate(
         if result.is_err() {
             "receiver failure"
@@ -1142,6 +1180,7 @@ mod tests {
                     Ok(Some((
                         ValidatedConfig::from_json(&cfg.to_json().unwrap()).unwrap(),
                         String::new(),
+                        Ok(None),
                     ))),
                 ))
                 .unwrap();

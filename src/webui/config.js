@@ -77,8 +77,35 @@ function writeObs(a) {
 }
 export const chain = (id, name, actions = [], mode = "Ignore") => ({ id, name, actions, mode });
 export const trigger = (id, name, address, target, enabled = true) => ({
-  id, name, address, target, enabled, mode:"Exact Match", args:[fixed()]
+  id, name, address, target, enabled, kind:"OSC", mode:"Exact Match", args:[fixed()]
 });
+export const voices = {
+  note_on:["Note On","note","velocity"],
+  note_off:["Note Off","note","release_velocity"],
+  control_change:["Control Change","controller","value"],
+  program_change:["Program Change","program"],
+  pitch_bend:["Pitch Bend","bend"],
+  poly_pressure:["Polyphonic Key Pressure","note","pressure"],
+  channel_pressure:["Channel Pressure","pressure"]
+};
+export const midiFields = message => ["channel",...voices[message].slice(1)];
+export const limits = key => key==="bend" ? [-8192,8191] : key==="channel" ? [1,16] : [key==="velocity" ? 1 : 0,127];
+export function midiMatch(message,from={}) {
+  return Object.fromEntries(midiFields(message).map(key=>{
+    const c=from[key] ?? {op:"any"};
+    return [key,Object.fromEntries(Object.entries(c).map(([k,v])=>[k,String(v)]))];
+  }));
+}
+function writeMidi(t) {
+  const m={mode:"midi",input_id:t.input,message:t.message};
+  for(const key of midiFields(t.message)){
+    const c=t.conditions[key];
+    m[key]={op:c.op};
+    if(c.op==="exact") m[key].value=numeric(c.value);
+    if(c.op==="range") Object.assign(m[key],{min:numeric(c.min),max:numeric(c.max)});
+  }
+  return m;
+}
 
 function readValue(v) {
   return fixed(types[v.type], v.type === "bool" ? label(String(v.value)) : text(v.value));
@@ -112,7 +139,10 @@ export function decode(config) {
   const {receive, default_destination:dest} = config.osc;
   return {
     chains:config.chains.map(c => chain(c.id, c.name, c.actions.map(readAction), label(c.retrigger))),
-    triggers:config.triggers.map(t => ({
+    triggers:config.triggers.map(t => t.match.mode==="midi" ? {
+      id:t.id,name:t.name,target:t.chain_id,enabled:t.enabled,kind:"MIDI",
+      input:t.match.input_id,message:t.match.message,conditions:midiMatch(t.match.message,t.match)
+    } : ({
       ...trigger(t.id,t.name,t.match.address,t.chain_id,t.enabled),
       mode:t.match.mode === "exact" ? "Exact Match" : "Address Only",
       args:t.match.arguments?.map(readValue) ?? []
@@ -176,7 +206,7 @@ export function encode(draft) {
     log_mode:s.log.toLowerCase(),
     triggers:draft.triggers.map(t => ({
       id:t.id,name:t.name,enabled:t.enabled,chain_id:t.target,
-      match:t.mode === "Address Only" ? {mode:"address_only",address:t.address} :
+      match:t.kind==="MIDI" ? writeMidi(t) : t.mode === "Address Only" ? {mode:"address_only",address:t.address} :
         {mode:"exact",address:t.address,arguments:t.args.map(writeValue)}
     })),
     chains:draft.chains.map(c => ({

@@ -2,9 +2,9 @@ use super::*;
 use std::sync::{RwLock, mpsc};
 
 #[derive(Clone, Copy, Debug)]
-struct Short {
-    status: u8,
-    data: [u8; 2],
+pub(super) struct Short {
+    pub status: u8,
+    pub data: [u8; 2],
     len: u8,
 }
 fn decode(word: u32) -> Option<Short> {
@@ -40,7 +40,8 @@ struct Counts {
 struct Input {
     active: bool,
     key: usize,
-    tx: mpsc::SyncSender<(u32, u32)>,
+    generation: u64,
+    tx: mpsc::SyncSender<(u64, u32, u32)>,
     counts: Arc<Counts>,
     notify: Arc<Notify>,
 }
@@ -56,7 +57,7 @@ pub(super) fn receive(key: usize, word: u32, ms: u32) {
         return;
     };
     let depth = i.counts.depth.fetch_add(1, Ordering::Relaxed);
-    if i.tx.try_send((word, ms)).is_err() {
+    if i.tx.try_send((i.generation, word, ms)).is_err() {
         i.counts.depth.fetch_sub(1, Ordering::Relaxed);
         i.counts.lost.fetch_add(1, Ordering::Relaxed);
     } else {
@@ -70,10 +71,10 @@ pub(super) fn receive(key: usize, word: u32, ms: u32) {
 struct Registration {
     key: usize,
     counts: Arc<Counts>,
-    rx: mpsc::Receiver<(u32, u32)>,
+    rx: mpsc::Receiver<(u64, u32, u32)>,
 }
 impl Registration {
-    fn new(serial: usize, notify: Arc<Notify>) -> std::io::Result<Self> {
+    fn new(serial: usize, generation: u64, notify: Arc<Notify>) -> std::io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel(CAP);
         let counts = Arc::<Counts>::default();
         for (n, slot) in INPUTS.iter().enumerate() {
@@ -85,6 +86,7 @@ impl Registration {
                 let key = serial * LIMIT + n;
                 *guard = Some(Input {
                     key,
+                    generation,
                     tx,
                     notify,
                     counts: counts.clone(),
@@ -172,7 +174,7 @@ impl Job {
             })
             .map_err(|_| std::io::Error::other("MIDI serial exhausted"))?;
         let input = if port.input {
-            Some(Registration::new(serial, m.notify.clone())?)
+            Some(Registration::new(serial, generation, m.notify.clone())?)
         } else {
             None
         };
@@ -220,6 +222,46 @@ impl Job {
         self.shared.lock().unwrap().cancel();
         self.thread.thread().unpark();
     }
+    pub fn ready(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        s.phase == Phase::Ready && !s.cancelled && !s.isolated && !s.released
+    }
+    // The write guard waits for callbacks already inside receive(). No
+    // callback can publish to this queue between draining it and rearming.
+    pub fn pause(&self) {
+        if let Some(r) = &self.input {
+            let mut slot = INPUTS[r.key % LIMIT].write().unwrap();
+            if let Some(i) = slot.as_mut().filter(|i| i.key == r.key) {
+                i.active = false;
+                while r.rx.try_recv().is_ok() {
+                    r.counts.depth.fetch_sub(1, Ordering::Relaxed);
+                }
+            }
+        } else {
+            let mut s = self.shared.lock().unwrap();
+            if s.phase == Phase::Sending {
+                s.cancel();
+                return;
+            }
+            s.dropped += s.queue.len() as u64;
+            s.queue.clear();
+        }
+    }
+    pub fn reuse(&mut self, generation: u64) -> bool {
+        if !self.ready() {
+            return false;
+        }
+        if let Some(r) = &self.input {
+            let mut slot = INPUTS[r.key % LIMIT].write().unwrap();
+            let Some(i) = slot.as_mut().filter(|i| i.key == r.key) else {
+                return false;
+            };
+            i.generation = generation;
+            i.active = true;
+        }
+        self.generation = generation;
+        true
+    }
     // Transport entry point. No production caller until MIDI Action / routing.
     #[allow(dead_code)]
     pub fn enqueue(&self, generation: u64, serial: usize, word: u32) -> bool {
@@ -247,27 +289,33 @@ impl Job {
         if s.released {
             return Some(now + Duration::from_millis(2));
         }
-        if let Some(r) = &self.input
-            && !s.cancelled
-            && s.phase == Phase::Ready
-        {
-            for _ in 0..32 {
-                let Ok((word, ms)) = r.rx.try_recv() else {
-                    break;
-                };
-                r.counts.depth.fetch_sub(1, Ordering::Relaxed);
-                if let Some(msg) = decode(word) {
-                    s.ok += 1;
-                    s.last = Some((msg.packed(), ms));
-                } else {
-                    s.unsupported += 1
-                }
-            }
-            if r.counts.depth.load(Ordering::Relaxed) > 0 {
-                self.notify.notify_one()
-            }
-        }
         s.deadline
+    }
+    pub fn read(&self) -> Option<Short> {
+        let r = self.input.as_ref()?;
+        if r.counts.depth.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        let mut s = self.shared.lock().unwrap();
+        if s.cancelled || s.phase != Phase::Ready {
+            return None;
+        }
+        let (generation, word, ms) = r.rx.try_recv().ok()?;
+        r.counts.depth.fetch_sub(1, Ordering::Relaxed);
+        if generation != self.generation {
+            return None;
+        }
+        if r.counts.depth.load(Ordering::Relaxed) > 0 {
+            self.notify.notify_one()
+        }
+        if let Some(msg) = decode(word) {
+            s.ok += 1;
+            s.last = Some((msg.packed(), ms));
+            Some(msg)
+        } else {
+            s.unsupported += 1;
+            None
+        }
     }
     pub fn report(&mut self, tx: &tokio::sync::mpsc::Sender<String>, now: Instant) {
         let s = self.shared.lock().unwrap();

@@ -1,6 +1,6 @@
 import {api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
-import {obs} from "./config.js";
+import {obs,voices,midiFields,midiMatch,limits} from "./config.js";
 import * as OBS from "./obs.js";
 
 let saved, draft, base, appliedSettings;
@@ -145,7 +145,7 @@ function sidebar() {
     ${draft[tab].map(item => `<button class="list-item" data-action="select:${item.id}" ${item === current() ? "aria-current=true" : ""}>
       ${icon(tab)}<span><b>${esc(title(item,draft[tab]))}</b><small>${chains
         ? `${item.actions.length || "No"} Action${item.actions.length === 1 ? "" : "s"} · ${item.mode}`
-        : `${item.enabled ? "有効" : "無効"} · ${esc(item.address)}`}</small></span>${icon("right")}</button>`).join("")}
+        : `${item.enabled ? "有効" : "無効"} · ${item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span>${icon("right")}</button>`).join("")}
     ${button("new",chains ? "Chainを追加" : "Triggerを追加","plus","add")}</aside>`;
 }
 const argText = arg => arg.source === "Loop Index" ? arg.source : arg.source === "Input Argument" ? `Arg #${arg.index}` :
@@ -241,6 +241,7 @@ function chainEditor(c) {
       ["Ignore","Ignore（現在の実行を継続）"],["Restart","Restart（先頭から再実行）"]
     ])}</div>
     <p class="hint">Triggerからの起点実行に適用されます。Call Chainによる内部呼び出しには適用されません。</p>
+    ${chainInputs(c,calls)}
     <h3 class="rule">Actions <span class="count">${c.actions.length}</span></h3>
     ${c.actions.map((a,i) => card(a,i,calls)).join("") || '<p class="empty">No Actions</p>'}
     ${button("add","Actionを追加","plus","add")}
@@ -249,13 +250,53 @@ function chainEditor(c) {
     <div class="pills"><span class="hint">参照元Trigger（${references.length}）</span>
     ${references.map(t => button(`ref:${t.id}`,esc(title(t,draft.triggers)) + (t.enabled ? "" : "（無効）"),"triggers")).join("")}</div>`;
 }
+const fieldTitle = key=>key.split("_").map(s=>s[0].toUpperCase()+s.slice(1)).join(" ");
+const argumentHint = msg=>midiFields(msg).map((k,i)=>`${i+1}: ${fieldTitle(k)}`).join(" · ");
+function chainInputs(c,calls) {
+  const origins=new Set([c.id]);
+  for (const id of origins) for(const {caller} of calls.get(id)??[]) origins.add(caller.id);
+  const sources=draft.triggers.filter(t=>origins.has(t.target) && t.enabled);
+  const messages=new Set(sources.filter(t=>t.kind==="MIDI").map(t=>t.message));
+  if(!messages.size) return "";
+  return `<div class="osc-hint">Input Argument（MIDIはすべてInt32）${sources.length>1 || origins.size>1 ? " · 起動元ごとに確認してください" : ""}
+${[...messages].map(msg=>`${voices[msg][0]} → ${argumentHint(msg)}`).join("\n")}${sources.some(t=>t.kind==="OSC") ? "\nOSC起動時は受信した引数を使用します。" : ""}</div>`;
+}
+function inputHint(t) {
+  const m=draft.settings.midi;
+  if(!m.inputs.length) return "Settings の MIDI Devices で入力デバイスを追加してください。";
+  if(!m.enabled) return "MIDIは無効です。受信するにはSettingsで有効にしてください。";
+  const d=m.inputs.find(d=>d.id===t.input);
+  if(!d) return "登録済みの入力を選択してください。";
+  const active=appliedSettings?.midi.inputs.find(x=>x.id===t.input);
+  if(JSON.stringify(active?.binding)!==JSON.stringify(d.binding)) return "入力デバイスの登録変更は「保存・適用」で反映されます。";
+  const state=runtime?.generation===base.generation && runtime?.midi?.devices.find(d=>d.id===t.input)?.state;
+  return state==="接続済み" ? "入力デバイスは接続済みです。" : "未接続でも保存できます。接続は Settings の MIDI Devices で確認してください。";
+}
+function midiTrigger(t) {
+  const m=draft.settings.midi;
+  const options=m.inputs.map((d,i)=>[d.id,`${i+1}. ${display(d)}`]);
+  if(!m.inputs.some(d=>d.id===t.input)) options.unshift([t.input,t.input ? "登録が削除されています" : "入力を選択"]);
+  return `<div class="fields">${field(t,"input","MIDI入力デバイス",options)}
+    ${field(t,"message","メッセージ",Object.entries(voices).map(([id,[name]])=>[id,name]))}</div>
+    <p class="hint" id="midi-trigger-hint">${inputHint(t)}</p>
+    <h3 class="rule">入力条件</h3>
+    <p class="hint">すべての条件に一致すると起動します。Range は両端を含みます。${t.message.startsWith("note_") ? "Velocity 0 の Note On は Note Off として判定します。" : ""}</p>
+    ${midiFields(t.message).map(k=>{
+      const c=t.conditions[k], name=fieldTitle(k);
+      return `<div class="fields midi-condition">${field(c,"op",`${name}（${limits(k).join("～")}）`,[["any","Any · すべて"],["exact","Exact · 一致"],["range","Range · 範囲"]])}
+        ${c.op==="exact" ? field(c,"value",name+" 値") : c.op==="range" ? field(c,"min",name+" 最小")+field(c,"max",name+" 最大") : ""}</div>`;
+    }).join("")}
+    <div class="osc-hint">Input Argument（すべてInt32）\n${argumentHint(t.message)}</div>`;
+}
 function triggerEditor(t) {
   const targets = draft.chains.map(c => [c.id,title(c,draft.chains)]);
   if (!t.target) targets.unshift(["","Chainを選択"]);
-  return `<div class="row"><h2>Triggerの編集</h2><span class="push"></span>${tool("delete","Triggerを削除","trash")}</div>
+  return `<div class="row"><h2>Triggerの編集</h2><span class="push"></span>${tool("copyTrigger","Triggerを複製","duplicate")}${tool("delete","Triggerを削除","trash")}</div>
     ${field(t,"enabled","有効")}${field(t,"name","Trigger名")}
+    ${field(t,"kind","Trigger種別",["OSC","MIDI"])}
+    ${t.kind==="MIDI" ? midiTrigger(t) : `
     <div class="fields identity">${field(t,"address","OSC Address")}${field(t,"mode","判定モード",["Exact Match","Address Only"])}</div>
-    ${t.mode === "Exact Match" ? argumentsEditor(t,true) : '<p class="hint">引数に関係なくAddressのみで判定します。</p>'}
+    ${t.mode === "Exact Match" ? argumentsEditor(t,true) : '<p class="hint">引数に関係なくAddressのみで判定します。</p>'}`}
     <h3 class="rule">実行先</h3>${field(t,"target","Action Chain",targets)}
     <div class="pills">${t.target ? button(`target:${t.target}`,"実行先のChainを編集","chains","plain") : ""}</div>`;
 }
@@ -331,7 +372,7 @@ function midiEditor(m) {
     <div class="midi-tools">${button("ports","利用可能なポートを検索","search","mini")}
       ${button("connections","接続状態を更新","refresh","mini")}</div>
     <p class="hint">初めて使うときは、ポートを検索 → 入力または出力を追加 → 画面下の「保存・適用」。</p>
-    <p class="hint">自動接続は機器を検出すると接続します。手動接続は再起動・切断・設定の適用後にポートを選び直します。</p>
+    <p class="hint">自動接続は機器を検出すると接続します。接続中の機器は設定適用時も可能な限り維持します。手動接続は再起動・切断後にポートを選び直してください。</p>
     <div id="midi-note" role="status"></div><div id="midi-changes"></div>
     ${group("inputs","入力")}${group("outputs","出力")}
     ${field(m,"default_output_id","MIDI 既定出力",[["","指定なし"],...m.outputs.map((d,i)=>[d.id,`${i+1}. ${display(d)}`])])}
@@ -444,7 +485,7 @@ function midiStatus() {
     const old = saved.settings.midi[key].find(x=>x.id===d.id);
     connectionView(key,i,d,p,old,unsaved);
   });
-  $("#midi-diagnostics div").innerHTML = live ? `所有枠 ${live.owners} · 隔離数 ${live.isolated}`+
+  $("#midi-diagnostics div").innerHTML = live ? `設定世代 ${live.generation} · 所有枠 ${live.owners} · 隔離数 ${live.isolated}<br>起動候補の最大待機 ${live.trigger_peak} · 欠落 ${live.trigger_lost} イベント / ${live.roots_lost} 起点`+
     live.devices.map(p=>{
       const d = appliedSettings && [...appliedSettings.midi.inputs,...appliedSettings.midi.outputs].find(x=>x.id===p.id);
       return `<p>${esc(d?.name ?? p.id)}（${esc(d?.binding.kind ?? "不明")}） · ${esc(p.state)}${p.error ? ` · WinMM ${esc(p.error)}` : ""}
@@ -648,7 +689,7 @@ $("nav").onclick = e => {
   const target = e.target.closest("[data-tab]");
   if (target) {
     navigate(target.dataset.tab);
-    if (tab === "settings") status();
+    if (tab === "settings" || tab==="triggers") status();
   }
 };
 main.oninput = e => {
@@ -669,6 +710,21 @@ main.oninput = e => {
       main.querySelector("#input-error[data-duplicate]")) clearInputError();
   const {obj,key} = binding;
   obj[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+  if(tab==="triggers") {
+    const t=current();
+    if(obj===t && key==="kind"){
+      const {id,name,target,enabled}=t;
+      draft.triggers[draft.triggers.indexOf(t)]=t.kind==="MIDI" ?
+        {id,name,target,enabled,kind:"MIDI",input:draft.settings.midi.inputs[0]?.id??"",message:"note_on",conditions:midiMatch("note_on")} :
+        trigger(id,name,"/",target,enabled);
+    } else if(obj===t && key==="message") {
+      t.conditions=midiMatch(t.message,{channel:t.conditions.channel});
+    } else if(key==="op"){
+      const k=Object.keys(t.conditions).find(k=>t.conditions[k]===obj);
+      const [min,max]=limits(k).map(String);
+      t.conditions[k]=obj.op==="any" ? {op:"any"} : obj.op==="exact" ? {op:"exact",value:min} : {op:"range",min,max};
+    }
+  }
   if (e.target.closest(".midi-edit")) {
     const i = draft.settings.midi.outputs.indexOf(obj);
     if (i>=0) $('#midi-panel [aria-label="MIDI 既定出力"]').options[i+1].text = `${i+1}. ${display(obj)}`;
@@ -719,6 +775,11 @@ main.onclick = e => {
         else finish(change.apply);
       });
     case "select": return navigate(tab,id);
+    case "copyTrigger": {
+      const copy={...structuredClone(item),id:crypto.randomUUID(),name:item.name+" のコピー",enabled:false};
+      draft.triggers.push(copy);
+      return navigate("triggers",copy.id);
+    }
     case "ref": return navigate("triggers",id);
     case "target": return navigate("chains",id);
     case "caller": return navigate("chains",id,position);
@@ -941,6 +1002,8 @@ async function status(details = false) {
     const s = await api("status");
     if (number !== statusNumber) return;
     runtime = s;
+    const hint=$("#midi-trigger-hint");
+    if(hint) hint.textContent=inputHint(current());
     obsStatus();
     stopped = !s.receiving;
     const settings = s.generation === base?.generation && appliedSettings;
@@ -979,7 +1042,7 @@ async function load() {
     if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
     // Never bind an older draft to a new revision on a partial decode failure.
     unsupported = true;
-    if (view.format !== "midi_v1") throw new Error("未対応の設定形式です。");
+    if (view.format !== "midi_v2") throw new Error("未対応の設定形式です。");
     const disk = decode(view.config);
     const applied = view.applied && decode(view.applied);
     unsupported = false;
@@ -1017,6 +1080,12 @@ function inputIssue(item, key, message, names) {
   const port = "ポートには1～65,535の整数を入力してください。";
   const ip = "送信先をIPv4形式（例：127.0.0.1）で入力してください。";
   if (item.kind === "OBS") return OBS.issue(item,key);
+  if(item.kind==="MIDI" && key.startsWith("match.")){
+    const [,k,part]=key.split(".");
+    if(k==="input_id") return issue("input","Settingsで登録したMIDI入力を選択してください。");
+    const c=item.conditions[k];
+    if(c) return issue(part || (c.op==="range" ? "min" : "value"),`${limits(k).join("～")} の整数を指定してください。範囲は最小値を最大値以下にしてください。`,c);
+  }
   if (item === draft.settings.obs) return issue(key,key === "port" ? port : ip);
   switch (key) {
     case "name": return issue("name","名前が空欄か空白のみです。名前を入力してください。");
@@ -1038,7 +1107,7 @@ function inputIssue(item, key, message, names) {
     }
     case "match":
       if (message === "duplicate enabled trigger") return {
-        ...issue("address",`同じ条件・実行先の有効なTriggerが重複しています。条件や実行先を変更するか、一方を無効にしてください。関連Trigger：${names.join("、")}`),
+        ...issue(item.kind==="MIDI" ? "message" : "address",`同じ条件・実行先の有効なTriggerが重複しています。条件や実行先を変更するか、一方を無効にしてください。関連Trigger：${names.join("、")}`),
         duplicate:true
       };
   }
@@ -1112,13 +1181,13 @@ async function submit(retry) {
         notice(warning);
         return;
       }
-      change = {format:"midi_v1",base,config:encode(draft)};
+      change = {format:"midi_v2",base,config:encode(draft)};
       await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
     }
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await (retry ? api("config/reapply",JSON.stringify({format:"midi_v1",base})) : OBS.post("config/apply",change));
+      result = await (retry ? api("config/reapply",JSON.stringify({format:"midi_v2",base})) : OBS.post("config/apply",change));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
         // Inspect but never rebase or replay an ambiguous publication.
@@ -1198,9 +1267,11 @@ $("#discard").onclick = () => showDialog("変更を破棄","全タブの変更�
 $("#save").innerHTML = icon("save") + "保存・適用";
 function applyWarning() {
   const m = appliedSettings?.midi;
-  const manual = m?.enabled && [...m.inputs,...m.outputs].some(d=>d.binding.kind==="manual");
+  const next=(pending && !dirty ? saved : draft).settings.midi;
+  const manual = m?.enabled && ["inputs","outputs"].some(k=>m[k].some(d=>d.binding.kind==="manual" &&
+    (!next.enabled || !next[k].some(x=>x.id===d.id && x.binding.kind==="manual"))));
   return "適用すると、実行中のすべてのChainが停止します。" +
-    (manual ? "\n手動接続は解除されます。今回ポートを指定していない機器は、適用後にポートを選んで接続してください。" : "");
+    (manual ? "\n無効化・削除・登録変更の対象となる手動接続は解除されます。" : "");
 }
 $("#save").onclick = () => showDialog("全タブの設定を保存・適用",applyWarning(),"保存・適用",() => submit(false));
 $("#retry").onclick = () => showDialog("保存済み設定を再適用",applyWarning(),"再適用",() => submit(true));
