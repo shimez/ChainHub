@@ -287,6 +287,26 @@ pub(super) fn parse(input: &str) -> Result<RawConfig, ConfigError> {
 pub(super) fn parse_editor(input: &str) -> Result<RawConfig, ConfigError> {
     parse_config(input, true)
 }
+fn midi_settings(node: Node<'_>) -> Result<midi::Settings, ConfigError> {
+    fn device(node: Node<'_>) -> Result<midi::Device, ConfigError> {
+        let mut o = node.object()?;
+        let d = midi::Device {
+            id: o.read("id")?,
+            name: o.read("name")?,
+            binding: o.read("binding")?,
+        };
+        o.finish(d)
+    }
+    let mut o = node.object()?;
+    let s = midi::Settings {
+        enabled: o.read("enabled")?,
+        inputs: o.take("inputs")?.array(device)?,
+        outputs: o.take("outputs")?.array(device)?,
+        default_output_id: o.read("default_output_id")?,
+    };
+    o.finish(s)
+}
+
 fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
     let mut root = Node {
         text: input,
@@ -313,6 +333,11 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
         default_destination,
     })?;
     let config = RawConfig {
+        midi: if editor || root.fields.contains_key("midi") {
+            midi_settings(root.take("midi")?)?
+        } else {
+            midi::Settings::default()
+        },
         schema_version,
         obs: if editor || root.fields.contains_key("obs") {
             let obs = obs_config(root.take("obs")?)?;

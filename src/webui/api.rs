@@ -22,9 +22,15 @@ const REAPPLY: &str = "/api/config/reapply";
 mod obs;
 const PROBE: &str = "/api/obs/probe";
 const LIST: &str = "/api/obs/candidates";
+const DEVICES: &str = "/api/midi/devices";
+const CONNECT: &str = "/api/midi/connect";
+const FORMAT: &str = "midi_v1";
 
 pub(super) fn takes_body(path: &str) -> bool {
-    matches!(path, VALIDATE | APPLY | REAPPLY | PROBE | LIST)
+    matches!(
+        path,
+        VALIDATE | APPLY | REAPPLY | PROBE | LIST | DEVICES | CONNECT
+    )
 }
 
 #[derive(Clone)]
@@ -58,6 +64,8 @@ impl Api {
             .route(REAPPLY, post(reapply))
             .route(PROBE, post(obs::probe))
             .route(LIST, post(obs::candidates))
+            .route(DEVICES, post(devices))
+            .route(CONNECT, post(connect))
             .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
             .with_state(self)
     }
@@ -161,13 +169,39 @@ fn invalid(e: ConfigError) -> Response {
 }
 
 async fn status(State(api): State<Api>) -> Response {
-    respond(StatusCode::OK, api.status.snapshot())
+    let mut result = json!(api.status.snapshot());
+    result["midi"] = api.status.midi.snapshot();
+    respond(StatusCode::OK, result)
+}
+
+async fn devices(State(api): State<Api>) -> Response {
+    match api.status.midi.devices().await {
+        Ok(list) => respond(StatusCode::OK, list),
+        Err(e) => failure(StatusCode::SERVICE_UNAVAILABLE, "devices", e),
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connect {
+    generation: u64,
+    id: uuid::Uuid,
+    token: Option<uuid::Uuid>,
+}
+async fn connect(State(api): State<Api>, body: Bytes) -> Response {
+    let Ok(c) = serde_json::from_slice::<Connect>(&body) else {
+        return failure(StatusCode::BAD_REQUEST, "request", "Invalid MIDI selection");
+    };
+    match api.status.midi.connect(c.generation, c.id, c.token) {
+        Ok(()) => respond(StatusCode::OK, json!({"accepted":true})),
+        Err(e) => failure(StatusCode::CONFLICT, "selection", e),
+    }
 }
 
 // Explicit allowlist: disk objects (including protected credentials) are
 // never serialized into either public configuration.
 #[derive(Serialize)]
 struct PublicConfig<'a> {
+    midi: &'a chainhub::config::midi::Settings,
     schema_version: u32,
     osc: &'a chainhub::config::OscConfig,
     obs: PublicObs,
@@ -183,6 +217,7 @@ struct PublicObs {
 }
 fn public_config(raw: &RawConfig) -> PublicConfig<'_> {
     PublicConfig {
+        midi: &raw.midi,
         schema_version: raw.schema_version,
         osc: &raw.osc,
         obs: PublicObs {
@@ -233,7 +268,7 @@ async fn configuration(State(api): State<Api>) -> Response {
         respond(
             StatusCode::OK,
             View {
-                format: "obs_v1",
+                format: FORMAT,
                 generation,
                 revision,
                 config: saved.map(public_config),
@@ -266,8 +301,12 @@ async fn validate(State(api): State<Api>, body: Bytes) -> Response {
                 "Expected update intent without password",
             );
         };
-        if change.format != "obs_v1" {
-            return failure(StatusCode::BAD_REQUEST, "request", "Expected obs_v1");
+        if change.format != FORMAT {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "request",
+                "Expected midi_v1; reload WebUI",
+            );
         }
         if matches!(change.secret, Intent::Replace { provided: false }) {
             return failure(
@@ -330,7 +369,7 @@ struct Change<'a, S> {
 
 async fn apply(State(api): State<Api>, body: Bytes) -> Response {
     match serde_json::from_slice::<Change<startup::SecretEdit>>(&body) {
-        Ok(change) if change.format == "obs_v1" => {
+        Ok(change) if change.format == FORMAT => {
             let edit = startup::Edit {
                 config: change.config.get().to_owned(),
                 secret: change.secret,
@@ -342,14 +381,24 @@ async fn apply(State(api): State<Api>, body: Bytes) -> Response {
         _ => failure(
             StatusCode::BAD_REQUEST,
             "request",
-            "Expected obs_v1 update with explicit secret action",
+            "Expected midi_v1 update with explicit secret action; reload WebUI",
         ),
     }
 }
 
 async fn reapply(State(api): State<Api>, body: Bytes) -> Response {
-    match serde_json::from_slice::<Base>(&body) {
-        Ok(base) => api.update(base, None).await,
-        Err(e) => failure(StatusCode::BAD_REQUEST, "request", e),
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Reapply {
+        format: String,
+        base: Base,
+    }
+    match serde_json::from_slice::<Reapply>(&body) {
+        Ok(r) if r.format == FORMAT => api.update(r.base, None).await,
+        _ => failure(
+            StatusCode::BAD_REQUEST,
+            "request",
+            "Expected midi_v1; reload WebUI",
+        ),
     }
 }

@@ -1,0 +1,454 @@
+use super::*;
+use std::sync::{RwLock, mpsc};
+
+#[derive(Clone, Copy, Debug)]
+struct Short {
+    status: u8,
+    data: [u8; 2],
+    len: u8,
+}
+fn decode(word: u32) -> Option<Short> {
+    let [status, a, b, _] = word.to_le_bytes();
+    let len = match status {
+        0x80..=0xbf | 0xe0..=0xef | 0xf2 => 3,
+        0xc0..=0xdf | 0xf1 | 0xf3 => 2,
+        0xf6 | 0xf8 | 0xfa..=0xfc | 0xfe | 0xff => 1,
+        _ => return None,
+    };
+    if len > 1 && a >= 128 || len > 2 && b >= 128 {
+        return None;
+    }
+    Some(Short {
+        status,
+        data: [a, b],
+        len,
+    })
+}
+impl Short {
+    fn packed(self) -> u32 {
+        u32::from_le_bytes([self.status, self.data[0], self.data[1], 0])
+            & ((1 << (self.len * 8)) - 1)
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    lost: AtomicUsize,
+    depth: AtomicUsize,
+    peak: AtomicUsize,
+}
+struct Input {
+    active: bool,
+    key: usize,
+    tx: mpsc::SyncSender<(u32, u32)>,
+    counts: Arc<Counts>,
+    notify: Arc<Notify>,
+}
+// No raw context pointer crosses the FFI boundary. A read guard pins both
+// the channel and wake target until this callback has returned.
+static INPUTS: [RwLock<Option<Input>>; LIMIT] = [const { RwLock::new(None) }; LIMIT];
+static SERIAL: AtomicUsize = AtomicUsize::new(1);
+pub(super) fn receive(key: usize, word: u32, ms: u32) {
+    let Ok(slot) = INPUTS[key % LIMIT].try_read() else {
+        return;
+    };
+    let Some(i) = slot.as_ref().filter(|i| i.active && i.key == key) else {
+        return;
+    };
+    let depth = i.counts.depth.fetch_add(1, Ordering::Relaxed);
+    if i.tx.try_send((word, ms)).is_err() {
+        i.counts.depth.fetch_sub(1, Ordering::Relaxed);
+        i.counts.lost.fetch_add(1, Ordering::Relaxed);
+    } else {
+        i.counts
+            .peak
+            .fetch_max((depth + 1).min(CAP), Ordering::Relaxed);
+        i.notify.notify_one();
+    }
+}
+
+struct Registration {
+    key: usize,
+    counts: Arc<Counts>,
+    rx: mpsc::Receiver<(u32, u32)>,
+}
+impl Registration {
+    fn new(serial: usize, notify: Arc<Notify>) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(CAP);
+        let counts = Arc::<Counts>::default();
+        for (n, slot) in INPUTS.iter().enumerate() {
+            if slot.read().unwrap().is_some() {
+                continue;
+            }
+            let mut guard = slot.write().unwrap();
+            if guard.is_none() {
+                let key = serial * LIMIT + n;
+                *guard = Some(Input {
+                    key,
+                    tx,
+                    notify,
+                    counts: counts.clone(),
+                    active: true,
+                });
+                return Ok(Self { key, counts, rx });
+            }
+        }
+        Err(std::io::Error::other("MIDI input slots exhausted"))
+    }
+}
+fn detach(key: usize) {
+    if key == 0 {
+        return;
+    }
+    let mut slot = INPUTS[key % LIMIT].write().unwrap();
+    if slot.as_ref().is_some_and(|i| i.key == key) {
+        *slot = None
+    }
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Phase {
+    Opening,
+    Ready,
+    Sending,
+    Stopping,
+    Closing,
+    Done,
+}
+pub(super) struct Progress {
+    phase: Phase,
+    deadline: Option<Instant>,
+    cancelled: bool,
+    pub isolated: bool,
+    pub released: bool,
+    pub error: Option<u32>,
+    queue: VecDeque<u32>,
+    peak: usize,
+    ok: u64,
+    failed: u64,
+    dropped: u64,
+    unsupported: u64,
+    pub last: Option<(u32, u32)>,
+}
+impl Progress {
+    fn begin(&mut self, phase: Phase, now: Instant) {
+        self.phase = phase;
+        self.deadline = match phase {
+            Phase::Ready | Phase::Done => None,
+            Phase::Sending => Some(now + SECOND),
+            _ => Some(now + SECOND * 2),
+        };
+    }
+    fn expire(&mut self, now: Instant) {
+        if self.deadline.is_some_and(|t| now >= t) {
+            self.deadline = None;
+            self.isolated = true;
+            self.cancel();
+        }
+    }
+    fn cancel(&mut self) {
+        self.cancelled = true;
+        self.dropped += self.queue.len() as u64;
+        self.queue.clear();
+    }
+}
+pub(super) struct Job {
+    pub id: Uuid,
+    pub port: Port,
+    pub generation: u64,
+    pub shared: Arc<Mutex<Progress>>,
+    pub thread: thread::JoinHandle<()>,
+    pub serial: usize,
+    last_report: Option<(Instant, u64)>,
+    reported_stall: bool,
+    input: Option<Registration>,
+    notify: Arc<Notify>,
+}
+impl Job {
+    pub fn spawn(m: &Arc<Midi>, id: Uuid, generation: u64, port: Port) -> std::io::Result<Self> {
+        let serial = SERIAL
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < usize::MAX / LIMIT).then_some(n + 1)
+            })
+            .map_err(|_| std::io::Error::other("MIDI serial exhausted"))?;
+        let input = if port.input {
+            Some(Registration::new(serial, m.notify.clone())?)
+        } else {
+            None
+        };
+        let key = input.as_ref().map_or(0, |r| r.key);
+        let shared = Arc::new(Mutex::new(Progress {
+            phase: Phase::Opening,
+            deadline: Some(Instant::now() + SECOND * 2),
+            cancelled: false,
+            isolated: false,
+            released: false,
+            error: None,
+            queue: VecDeque::with_capacity(if port.input { 0 } else { CAP }),
+            peak: 0,
+            ok: 0,
+            failed: 0,
+            dropped: 0,
+            unsupported: 0,
+            last: None,
+        }));
+        let owner = Owner {
+            driver: m.driver.clone(),
+            port: port.clone(),
+            shared: shared.clone(),
+            notify: m.notify.clone(),
+            key,
+        };
+        let thread = thread::Builder::new()
+            .name(format!("midi-{serial}"))
+            .spawn(move || owner.run())
+            .inspect_err(|_| detach(key))?;
+        Ok(Self {
+            id,
+            port,
+            generation,
+            shared,
+            thread,
+            serial,
+            input,
+            notify: m.notify.clone(),
+            last_report: None,
+            reported_stall: false,
+        })
+    }
+    pub fn cancel(&self) {
+        self.shared.lock().unwrap().cancel();
+        self.thread.thread().unpark();
+    }
+    // Transport entry point. No production caller until MIDI Action / routing.
+    #[allow(dead_code)]
+    pub fn enqueue(&self, generation: u64, serial: usize, word: u32) -> bool {
+        if self.input.is_some() || self.generation != generation || self.serial != serial {
+            return false;
+        }
+        let Some(msg) = decode(word) else {
+            return false;
+        };
+        let mut s = self.shared.lock().unwrap();
+        s.expire(Instant::now());
+        if s.cancelled || !matches!(s.phase, Phase::Ready | Phase::Sending) || s.queue.len() == CAP
+        {
+            s.dropped += 1;
+            return false;
+        }
+        s.queue.push_back(msg.packed());
+        s.peak = s.peak.max(s.queue.len());
+        self.thread.thread().unpark();
+        true
+    }
+    pub fn service(&self, now: Instant) -> Option<Instant> {
+        let mut s = self.shared.lock().unwrap();
+        s.expire(now);
+        if s.released {
+            return Some(now + Duration::from_millis(2));
+        }
+        if let Some(r) = &self.input
+            && !s.cancelled
+            && s.phase == Phase::Ready
+        {
+            for _ in 0..32 {
+                let Ok((word, ms)) = r.rx.try_recv() else {
+                    break;
+                };
+                r.counts.depth.fetch_sub(1, Ordering::Relaxed);
+                if let Some(msg) = decode(word) {
+                    s.ok += 1;
+                    s.last = Some((msg.packed(), ms));
+                } else {
+                    s.unsupported += 1
+                }
+            }
+            if r.counts.depth.load(Ordering::Relaxed) > 0 {
+                self.notify.notify_one()
+            }
+        }
+        s.deadline
+    }
+    pub fn report(&mut self, tx: &tokio::sync::mpsc::Sender<String>, now: Instant) {
+        let s = self.shared.lock().unwrap();
+        if s.isolated && !self.reported_stall {
+            let reason = match s.phase {
+                Phase::Opening => "open/start stalled",
+                Phase::Sending => "send stalled; delivery still possible",
+                Phase::Stopping => "stop stalled",
+                Phase::Closing => "close stalled",
+                _ => "late return or unconfirmed release",
+            };
+            self.reported_stall = tx
+                .try_send(format!("owner={} isolated: {reason}", self.serial))
+                .is_ok();
+        }
+        let lost = s.dropped
+            + self
+                .input
+                .as_ref()
+                .map_or(0, |i| i.counts.lost.load(Ordering::Relaxed) as u64);
+        if lost + s.failed > 0
+            && self
+                .last_report
+                .is_none_or(|(t, n)| n != lost + s.failed && now.duration_since(t) >= SECOND * 60)
+            && tx
+                .try_send(format!(
+                    "owner={} lost={lost} API failures={}",
+                    self.serial, s.failed
+                ))
+                .is_ok()
+        {
+            self.last_report = Some((now, lost + s.failed));
+        }
+    }
+    pub fn describe(&self, v: &mut Value) {
+        let s = self.shared.lock().unwrap();
+        v["connection"] = json!(self.serial);
+        v["port"] = json!(self.port.name);
+        v["generation"] = json!(self.generation);
+        v["state"] = json!(if s.isolated {
+            if s.phase == Phase::Sending {
+                "隔離中・結果不明（遅れて到達する可能性あり）"
+            } else {
+                "隔離中・解放未確認"
+            }
+        } else if s.cancelled {
+            "停止中"
+        } else {
+            match s.phase {
+                Phase::Opening => "接続中",
+                Phase::Ready | Phase::Sending => "接続済み",
+                _ => "停止中",
+            }
+        });
+        v["ok"] = json!(s.ok);
+        v["failed"] = json!(s.failed);
+        v["unsupported"] = json!(s.unsupported);
+        v["error"] = json!(s.error);
+        v["lost"] = json!(
+            s.dropped
+                + self
+                    .input
+                    .as_ref()
+                    .map_or(0, |i| i.counts.lost.load(Ordering::Relaxed) as u64)
+        );
+        v["peak"] = json!(
+            self.input
+                .as_ref()
+                .map_or(s.peak, |i| i.counts.peak.load(Ordering::Relaxed))
+        );
+    }
+}
+
+struct Owner {
+    driver: Arc<dyn Driver>,
+    port: Port,
+    shared: Arc<Mutex<Progress>>,
+    notify: Arc<Notify>,
+    key: usize,
+}
+impl Owner {
+    fn begin(&self, phase: Phase) -> bool {
+        let mut s = self.shared.lock().unwrap();
+        let now = Instant::now();
+        s.expire(now);
+        s.begin(phase, now);
+        self.notify.notify_one();
+        !s.cancelled
+    }
+    fn run(self) {
+        let mut released = true;
+        let mut error = None;
+        let target = &self.port;
+        let list = self.driver.list();
+        let valid = list
+            .iter()
+            .filter(|p| {
+                p.input == target.input && (*p == target || p.binding.identifies(&target.binding))
+            })
+            .count()
+            == 1
+            && list.contains(target);
+        if !valid {
+            error = Some(2)
+        } else if !self.shared.lock().unwrap().cancelled {
+            match self.driver.open(target, self.key) {
+                Err(code) => error = Some(code),
+                Ok(h) => {
+                    if !h.verify(target) {
+                        error = Some(2)
+                    } else if !self.shared.lock().unwrap().cancelled {
+                        let code = if target.input { h.start() } else { 0 };
+                        if code != 0 {
+                            error = Some(code)
+                        } else if self.begin(Phase::Ready) {
+                            error = self.pump(&*h)
+                        }
+                    }
+                    if target.input {
+                        // Revoke callback access before stop, but keep the
+                        // registration allocated until close succeeds.
+                        if let Some(i) = INPUTS[self.key % LIMIT].write().unwrap().as_mut() {
+                            i.active = false;
+                        }
+                        self.begin(Phase::Stopping);
+                        let code = h.stop();
+                        if code != 0 {
+                            error = Some(code)
+                        }
+                    }
+                    self.begin(Phase::Closing);
+                    let code = h.close();
+                    if code != 0 {
+                        released = false;
+                        error = Some(code)
+                    }
+                }
+            }
+        }
+        if released {
+            detach(self.key)
+        }
+        let mut s = self.shared.lock().unwrap();
+        s.expire(Instant::now());
+        s.begin(Phase::Done, Instant::now());
+        s.cancel();
+        s.released = released;
+        s.isolated |= !released;
+        s.error = error;
+        self.notify.notify_one();
+    }
+    fn pump(&self, h: &dyn Handle) -> Option<u32> {
+        loop {
+            let word = {
+                let mut s = self.shared.lock().unwrap();
+                if s.cancelled {
+                    return None;
+                }
+                let Some(word) = s.queue.pop_front() else {
+                    drop(s);
+                    thread::park();
+                    continue;
+                };
+                s.begin(Phase::Sending, Instant::now());
+                self.notify.notify_one();
+                word
+            };
+            let code = h.send(word);
+            let mut s = self.shared.lock().unwrap();
+            let now = Instant::now();
+            s.expire(now);
+            if code == 0 {
+                s.ok += 1
+            } else {
+                s.failed += 1
+            }
+            s.begin(Phase::Ready, now);
+            self.notify.notify_one();
+            if matches!(code, 2 | 5 | 6) {
+                return Some(code);
+            }
+        }
+    }
+}

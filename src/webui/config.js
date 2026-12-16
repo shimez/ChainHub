@@ -118,6 +118,7 @@ export function decode(config) {
       args:t.match.arguments?.map(readValue) ?? []
     })),
     settings:{
+      midi:{...config.midi,default_output_id:config.midi.default_output_id ?? ""},
       obs:{...config.obs,port:String(config.obs.port)},
       receive:receive.interface === "local_only" ? "Local Only" : "All Interfaces",
       port:String(receive.port), ip:dest.ip, destination:String(dest.port), log:label(config.log_mode)
@@ -166,6 +167,7 @@ export function encode(draft) {
   const s = draft.settings;
   return {
     schema_version:1,
+    midi:{...s.midi,default_output_id:s.midi.default_output_id || null},
     obs:endpoint(s.obs),
     osc:{
       receive:{interface:s.receive === "Local Only" ? "local_only" : "all_interfaces",port:numeric(s.port)},

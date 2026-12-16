@@ -131,6 +131,41 @@ section .add { position:relative }
 .pills button { color:#bdd4ef }
 .empty { text-align:center; color:var(--muted); padding:24px 8px }
 .settings { grid-column:1/-1; width:min(820px,100%); justify-self:center }
+#midi-panel { overflow-wrap:anywhere }
+.midi-head,.midi-line,.midi-tools,#midi-panel h4 { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.midi-head .choice,.midi-state { margin:0 0 0 auto }
+#midi-panel .hint { margin:6px 0 }
+#midi-panel h4 { margin:20px 0 10px; font-size:15px }
+.midi-tools button:first-child,.midi-add button { color:var(--accent); border-color:#386460 }
+.midi-device,.midi-add { margin:8px 0; padding:14px 16px; border:1px solid var(--line); border-radius:10px }
+.midi-device { background:var(--field) }
+.midi-device strong { font-size:16px }
+.midi-device .midi-head small { border-left:1px solid var(--line); padding-left:10px }
+.midi-state { padding:3px 10px; font-size:13px; font-weight:600; border-radius:6px; background:#3e3428; color:#ffce88 }
+.midi-state.ok { color:var(--accent); background:#173a39 }
+.midi-state.error { color:#ffb2a6; background:#432936 }
+.midi-state.wait { color:#b4d7ff; background:#213755 }
+.midi-live p,.midi-port { margin:8px 0; color:#d0dff2 }
+.midi-add { border-style:dashed; margin-bottom:14px; padding:10px 14px }
+.midi-line { align-items:end }
+.midi-line select,.midi-line label { margin:0; flex:1 1 220px }
+.midi-line button { min-height:40px; padding-inline:16px }
+.midi-device .midi-line { margin:8px 0 4px }
+.midi-binding { margin:12px 0 6px; color:var(--text) }
+.midi-binding small { color:var(--muted) }
+.midi-device select,.midi-device input { background:var(--panel) }
+#midi-panel details { color:var(--muted); font-size:13px; margin-top:10px }
+#midi-panel summary { cursor:pointer; width:fit-content }
+#midi-panel summary:hover { color:var(--text) }
+#midi-diagnostics { border-top:1px solid var(--line); padding-top:12px }
+#midi-diagnostics div { padding:10px 14px; background:var(--field); margin-top:8px; border-radius:8px }
+#midi-note,#midi-changes,.midi-pending { white-space:pre-line; font-size:13px; color:#ffce88 }
+#midi-note { color:var(--accent) }
+#midi-note:not(:empty),#midi-changes:not(:empty) { margin-top:8px }
+@media(max-width:540px) {
+  .midi-line button,.midi-tools button { width:100% }
+  .midi-device,.midi-add { padding:12px }
+}
 footer { position:fixed; bottom:0; width:100%; border-top:1px solid var(--line); border-bottom:none; z-index:2; box-shadow:0 -8px 28px #0002 }
 .bar { min-height:76px; padding:12px 0 }
 .bar button { padding:10px 20px }

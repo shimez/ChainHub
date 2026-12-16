@@ -284,7 +284,9 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
                 _ => false,
             })
         }
-        cfg.obs == Default::default() && !cfg.chains.iter().any(|c| has_obs(&c.actions))
+        cfg.midi == Default::default()
+            && cfg.obs == Default::default()
+            && !cfg.chains.iter().any(|c| has_obs(&c.actions))
     };
     let path = folder.join("config.json");
     let disk = fs::read_to_string(&path)?;
@@ -296,7 +298,7 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
         )
     {
         return Err(io::Error::other(
-            "OBS requires an explicit configuration update",
+            "OBS or MIDI requires an explicit configuration update",
         ));
     }
     publish(

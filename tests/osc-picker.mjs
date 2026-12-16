@@ -41,6 +41,7 @@ test("new arguments and confirmed type resets round-trip through the editor", ()
   }
   const draft = {chains:[chain("id","test",actions)],triggers:[],
     settings:{receive:"Local Only",port:"9001",ip:"127.0.0.1",destination:"9000",log:"Normal",
+      midi:{enabled:false,inputs:[],outputs:[],default_output_id:""},
       obs:{enabled:false,ip:"127.0.0.1",port:"4455"}}};
   const config = JSON.parse(JSON.stringify(encode(draft)));
   assert.deepEqual(decode(config).chains[0].actions,actions);

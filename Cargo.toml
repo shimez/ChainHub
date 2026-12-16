@@ -19,6 +19,10 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 uuid = { version = "1", features = ["v4", "serde"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
+    "Win32_Media_Audio",
+    "Win32_Media_Multimedia",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Cryptography",

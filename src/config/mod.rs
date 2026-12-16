@@ -1,5 +1,6 @@
 mod calls;
 mod json;
+pub mod midi;
 mod obs;
 pub use obs::{ObsAction, ObsConfig};
 
@@ -166,6 +167,7 @@ impl Trigger {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RawConfig {
+    pub midi: midi::Settings,
     pub schema_version: u32,
     pub obs: ObsConfig,
     pub osc: OscConfig,
@@ -177,6 +179,7 @@ impl Default for RawConfig {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            midi: midi::Settings::default(),
             obs: ObsConfig::default(),
             osc: OscConfig {
                 receive: Receive {
@@ -306,6 +309,7 @@ impl RawConfig {
     }
 
     pub fn validate(self) -> Result<ValidatedConfig, ConfigError> {
+        self.midi.validate()?;
         if self.schema_version != 1 {
             return Err(ConfigError::new(
                 "schema_version",

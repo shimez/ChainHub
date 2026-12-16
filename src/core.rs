@@ -108,6 +108,7 @@ pub struct MenuStatus {
 }
 
 pub struct Status {
+    pub midi: Arc<crate::midi::Midi>,
     config_busy: AtomicBool,
     state: Mutex<State>,
     drops: AtomicU64,
@@ -120,6 +121,7 @@ pub struct Status {
 impl Status {
     pub fn new(notify: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
+            midi: crate::midi::Midi::new(),
             config_busy: AtomicBool::new(false),
             state: Mutex::new(State {
                 obs: obs::Monitor::default(),
@@ -382,6 +384,7 @@ pub(super) async fn run_in(
     log.on_drop = Box::new(move || notify.changed());
     status.state.lock().unwrap().metrics = Some(log.metrics());
     let mut lifecycle = Lifecycle::new(folder, reload);
+    status.midi.diagnostics(lifecycle.midi_tx.clone());
     lifecycle.prepare(status, true, Request::Reload);
     let mut sequence = (uuid::Uuid::new_v4(), 0);
     let mut applied: Option<Arc<ValidatedConfig>> = None;
@@ -416,6 +419,7 @@ pub(super) async fn run_in(
                 _=stop.changed()=>break,
                 Some(())=halt.recv()=>{},
                 Some(event)=lifecycle.diagnostics.recv()=>obs_event(event,&mut log),
+                Some(event)=lifecycle.midi_rx.recv()=>log.record("WARN","midi",event),
                 Some(op)=lifecycle.reload.recv()=>lifecycle.prepare(status,false,op),
                 Some(result)=lifecycle.rx.recv()=>{
                     if let Some(next)=lifecycle.candidate(result,false,status,&mut log){
@@ -437,16 +441,26 @@ pub(super) async fn run_in(
         }
     }
     status.phase("Exiting".into());
+    let midi_deadline = Instant::now() + Duration::from_secs(2);
     let deadline = Instant::now() + Duration::from_secs(1);
     drop(sockets);
-    if let Ok(client) = Arc::try_unwrap(lifecycle.obs) {
-        let _ = tokio::time::timeout(
-            deadline.saturating_duration_since(Instant::now()),
-            client.shutdown(),
-        )
-        .await;
-    }
+    let (released, ()) = tokio::join!(status.midi.shutdown(midi_deadline), async {
+        if let Ok(client) = Arc::try_unwrap(lifecycle.obs) {
+            let _ = tokio::time::timeout(
+                deadline.saturating_duration_since(Instant::now()),
+                client.shutdown(),
+            )
+            .await;
+        }
+    });
     drop(lifecycle.rx);
+    if !released {
+        log.record(
+            "ERROR",
+            "midi",
+            format_args!("Exit: release unconfirmed: {}", status.midi.snapshot()),
+        );
+    }
     log.finish(deadline.saturating_duration_since(Instant::now()));
     if let Some(worker) = lifecycle.worker {
         if worker.is_finished() {
@@ -484,6 +498,8 @@ enum Work {
 struct Lifecycle {
     obs: Arc<obs::Client>,
     diagnostics: mpsc::Receiver<obs::Diagnostic>,
+    midi_tx: mpsc::Sender<String>,
+    midi_rx: mpsc::Receiver<String>,
     revision: String,
     folder: PathBuf,
     reload: mpsc::Receiver<Request>,
@@ -499,12 +515,15 @@ struct Lifecycle {
 }
 impl Lifecycle {
     fn new(folder: PathBuf, reload: mpsc::Receiver<Request>) -> Self {
+        let (midi_tx, midi_rx) = mpsc::channel(32);
         let (tx, rx) = mpsc::channel(1);
         let (events, diagnostics) = mpsc::channel(8);
         Self {
             obs: Arc::new(obs::Client::new(move |event| {
                 let _ = events.try_send(event);
             })),
+            midi_tx,
+            midi_rx,
             diagnostics,
             revision: String::new(),
             folder,
@@ -734,6 +753,7 @@ impl Lifecycle {
         {
             let mut state = status.state.lock().unwrap();
             state.generation = self.generation;
+            status.midi.apply(self.generation, &config.config().midi);
             self.obs
                 .apply(self.generation, config.config().obs.connection());
             state.obs = self.obs.monitor();
@@ -861,6 +881,10 @@ async fn listen(
                 obs_event(event, log);
                 progress = true;
             }
+            if let Ok(event) = lifecycle.midi_rx.try_recv() {
+                log.record("WARN", "midi", event);
+                progress = true;
+            }
             if engine.has_obs() && terminal.is_none() {
                 use futures_util::FutureExt;
                 terminal = engine.next_obs().now_or_never();
@@ -950,6 +974,7 @@ async fn listen(
                     Some(op)=lifecycle.reload.recv()=>lifecycle.prepare(status,false,op),
                     Some(result)=lifecycle.rx.recv()=>candidate=Some(result),
                     Some(event)=lifecycle.diagnostics.recv()=>obs_event(event,log),
+                    Some(event)=lifecycle.midi_rx.recv()=>log.record("WARN","midi",event),
                     done=engine.next_obs(),if observing=>terminal=Some(done),
                     result=receiver.readable()=>if let Err(e)=result{break 'service Err(e)},
                     _=async{tokio::time::sleep_until(deadline.unwrap().into()).await},if deadline.is_some()=>{},
