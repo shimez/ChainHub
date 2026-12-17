@@ -184,6 +184,10 @@ fn router(session: Arc<Session>, api: api::Api) -> Router {
             get(async || script(include_str!("webui/app.js"))),
         )
         .route(
+            "/routes.js",
+            get(async || script(include_str!("webui/routes.js"))),
+        )
+        .route(
             "/values.js",
             get(async || script(include_str!("webui/values.js"))),
         )

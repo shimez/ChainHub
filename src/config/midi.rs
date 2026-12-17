@@ -212,6 +212,24 @@ pub struct Device {
     pub id: Uuid,
     pub name: String,
     pub binding: Binding,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Route {
+    Off {},
+    Full { output_id: Uuid },
+    Filtered { output_id: Uuid },
+}
+impl Device {
+    pub fn destination(&self) -> Option<Uuid> {
+        match self.route? {
+            Route::Off {} => None,
+            Route::Full { output_id } | Route::Filtered { output_id } => Some(output_id),
+        }
+    }
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize)]
@@ -238,6 +256,15 @@ impl Settings {
             }
             for (i, d) in list.iter().enumerate() {
                 let p = format!("midi.{key}[{i}]");
+                if (key == "outputs" && d.route.is_some())
+                    || d.destination()
+                        .is_some_and(|id| !self.outputs.iter().any(|o| o.id == id))
+                {
+                    return Err(ConfigError::new(
+                        format!("{p}.route"),
+                        "Pass Through の転送先には登録済みの出力を選択してください",
+                    ));
+                }
                 check_name(&d.name, format!("{p}.name"))?;
                 if d.id.is_nil() || !ids.insert(d.id) {
                     return Err(ConfigError::new(p, "invalid or duplicate MIDI UUID"));
@@ -279,6 +306,44 @@ mod tests {
     use super::*;
     use crate::config::RawConfig;
     use serde_json::json;
+    #[test]
+    fn pass_through_disk_defaults_and_strict_editor() {
+        let mut c = json!(RawConfig::default());
+        let input = Uuid::new_v4();
+        let output = Uuid::new_v4();
+        c["midi"]["inputs"] = json!([{"id":input,"name":"A","binding":{"kind":"manual"}}]);
+        c["midi"]["outputs"] = json!([{"id":output,"name":"A","binding":{"kind":"manual"}}]);
+        let text = c.to_string();
+        let disk = RawConfig::from_json(&text).unwrap();
+        assert_eq!(disk.midi.inputs[0].route, Some(Route::Off {}));
+        assert!(RawConfig::from_editor(&text).is_err());
+        for bad in [
+            json!(null),
+            json!({"mode":"off","output_id":output}),
+            json!({"mode":"full"}),
+            json!({"mode":"filtered","output_id":input}),
+            json!({"mode":"future"}),
+            json!({"mode":"filtered","output_id":output,"rewrite":1}),
+        ] {
+            c["midi"]["inputs"][0]["route"] = bad;
+            assert!(
+                RawConfig::from_json(&c.to_string())
+                    .and_then(RawConfig::validate)
+                    .is_err()
+            );
+        }
+        c["midi"]["inputs"][0]["route"] = json!({"mode":"full","output_id":output});
+        let text = c.to_string();
+        RawConfig::from_editor(&text).unwrap().validate().unwrap();
+        assert!(
+            RawConfig::from_json(
+                &text.replace("\"mode\":\"full\"", "\"mode\":\"off\",\"mode\":\"full\"")
+            )
+            .is_err()
+        );
+        c["midi"]["outputs"][0]["route"] = json!({"mode":"off"});
+        assert!(RawConfig::from_json(&c.to_string()).is_err());
+    }
     #[test]
     fn send_voice_bytes_and_strict_sources() {
         use crate::config::{Action, ValidatedConfig};
@@ -387,11 +452,15 @@ mod tests {
         for _ in 0..16 {
             for list in [&mut s.inputs, &mut s.outputs] {
                 list.push(Device {
+                    route: None,
                     id: Uuid::new_v4(),
                     name: "offline".into(),
                     binding: Binding::Manual {},
                 });
             }
+        }
+        for d in &mut s.inputs {
+            d.route = Some(Route::Off {});
         }
         s.default_output_id = Some(s.outputs[0].id);
         s.validate().unwrap();

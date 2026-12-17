@@ -119,7 +119,7 @@ pub fn probe_connection(
                 .map_err(|e| ApplyError::Prepare(io::Error::other(e.description())))?,
         ),
         SecretEdit::Keep {} => {
-            let (disk, _) = prepare_apply(folder, revision, None)?;
+            let (disk, _) = prepare_apply(folder, revision, None, |_| Ok(()))?;
             check_target(disk.config(), raw, true).map_err(ApplyError::Invalid)?;
             disk.config().obs.password_dpapi.clone()
         }
@@ -131,14 +131,23 @@ pub fn prepare_apply(
     folder: &Path,
     expected: &str,
     json: Option<Edit>,
+    check: impl FnOnce(&RawConfig) -> Result<(), ConfigError>,
 ) -> Result<(ValidatedConfig, String), ApplyError> {
-    prepare_with(folder, expected, json, crate::obs::Password::seal, |_| {})
+    prepare_with(
+        folder,
+        expected,
+        json,
+        check,
+        crate::obs::Password::seal,
+        |_| {},
+    )
 }
 
 fn prepare_with(
     folder: &Path,
     expected: &str,
     json: Option<Edit>,
+    check: impl FnOnce(&RawConfig) -> Result<(), ConfigError>,
     seal: impl FnOnce(
         crate::obs::Password,
         std::net::SocketAddrV4,
@@ -194,6 +203,7 @@ fn prepare_with(
             ),
         };
         let config = raw.validate().map_err(ApplyError::Invalid)?;
+        check(config.config()).map_err(ApplyError::Invalid)?;
         let json = config
             .to_json()
             .map_err(|e| ApplyError::Prepare(io::Error::other(e)))?;
@@ -208,6 +218,7 @@ fn prepare_with(
         .map_err(classify)?;
         Ok((config, saved_revision))
     } else {
+        check(disk.config()).map_err(ApplyError::Invalid)?;
         Ok((disk, expected.to_owned()))
     }
 }
@@ -396,25 +407,35 @@ mod tests {
             &dir,
             &base,
             edit(),
+            |_| Ok(()),
             |_, _| Err(crate::obs::Failure::Protect),
             |_| panic!("published after protection failure"),
         );
         assert!(matches!(failure, Err(ApplyError::Prepare(_))));
         assert!(fs::read_to_string(&file).unwrap() == original);
         let external = format!("{original}\n");
-        let result = prepare_with(&dir, &base, edit(), crate::obs::Password::seal, |temp| {
-            let text = fs::read_to_string(temp).unwrap();
-            assert!(!text.contains("unique-plain-marker") && !text.contains("old-opaque-marker"));
-            assert!(
-                ValidatedConfig::from_json(&text)
-                    .unwrap()
-                    .config()
-                    .obs
-                    .password_dpapi
-                    .is_some()
-            );
-            fs::write(&file, &external).unwrap();
-        });
+        let result = prepare_with(
+            &dir,
+            &base,
+            edit(),
+            |_| Ok(()),
+            crate::obs::Password::seal,
+            |temp| {
+                let text = fs::read_to_string(temp).unwrap();
+                assert!(
+                    !text.contains("unique-plain-marker") && !text.contains("old-opaque-marker")
+                );
+                assert!(
+                    ValidatedConfig::from_json(&text)
+                        .unwrap()
+                        .config()
+                        .obs
+                        .password_dpapi
+                        .is_some()
+                );
+                fs::write(&file, &external).unwrap();
+            },
+        );
         assert!(matches!(result, Err(ApplyError::Conflict)));
         assert!(fs::read_to_string(&file).unwrap() == external);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);

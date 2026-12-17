@@ -2,7 +2,11 @@
 use super::*;
 use windows_sys::Win32::{
     Devices::{DeviceAndDriverInstallation::*, Properties::*},
-    Media::{Audio::*, MM_MIM_DATA, MM_MIM_MOREDATA, Multimedia::*},
+    Foundation::DEVPROPKEY,
+    Media::{
+        Audio::*, MM_MIM_DATA, MM_MIM_ERROR, MM_MIM_LONGDATA, MM_MIM_LONGERROR, MM_MIM_MOREDATA,
+        Multimedia::*,
+    },
 };
 
 fn text(buf: &[u16]) -> Option<String> {
@@ -80,6 +84,55 @@ fn pnp(port_key: String) -> Option<Binding> {
     })
 }
 
+// Microsoft MIDI MidiDefs.h: AssociatedUMP, TransportLayer and
+// VirtualMidiEndpointAssociator. Missing metadata is not evidence of a link.
+fn loopback(binding: &Binding) -> Option<Endpoint> {
+    let path = match binding {
+        Binding::Interface { path } => path,
+        Binding::Pnp { port_key, .. } => port_key,
+        _ => return None,
+    };
+    fn property(path: &str, pid: u32, kind: u32) -> Option<Vec<u16>> {
+        let path: Vec<_> = path.encode_utf16().chain([0]).collect();
+        let key = DEVPROPKEY {
+            fmtid: windows_sys::core::GUID::from_u128(0x3f114a6a_11fa_4bd0_9d2c_6b7780cd80ad),
+            pid,
+        };
+        let mut data = vec![0u16; 2048];
+        let mut size = (data.len() * 2) as u32;
+        let mut ty = 0;
+        if unsafe {
+            CM_Get_Device_Interface_PropertyW(
+                path.as_ptr(),
+                &key,
+                &mut ty,
+                data.as_mut_ptr().cast(),
+                &mut size,
+                0,
+            )
+        } != 0
+            || ty != kind
+            || !size.is_multiple_of(2)
+        {
+            return None;
+        }
+        data.truncate(size as usize / 2);
+        Some(data)
+    }
+    let ump = text(&property(path, 52, DEVPROP_TYPE_STRING)?)?;
+    let transport = property(&ump, 1, DEVPROP_TYPE_GUID)?;
+    let bytes: Vec<_> = transport.into_iter().flat_map(u16::to_le_bytes).collect();
+    if bytes != Uuid::from_u128(0x942bf02d_93c0_4ea8_b03e_d51156ca75e1).to_bytes_le() {
+        return None;
+    }
+    let pair = text(&property(&ump, 905, DEVPROP_TYPE_STRING)?)?;
+    let side_a = match ump.to_ascii_uppercase().split('#').nth(2)? {
+        s if s.starts_with("MIDIU_LOOP_A_") => true,
+        s if s.starts_with("MIDIU_LOOP_B_") => false,
+        _ => return None,
+    };
+    Some(Endpoint { pair, side_a })
+}
 fn port(input: bool, index: u32) -> Option<Port> {
     let n = index as usize;
     let name = unsafe {
@@ -115,6 +168,7 @@ fn port(input: bool, index: u32) -> Option<Port> {
     })
     .unwrap_or(Binding::Manual {});
     Some(Port {
+        endpoint: loopback(&binding),
         input,
         index,
         name: text(&name).unwrap_or_else(|| "MIDI".into()),
@@ -194,8 +248,14 @@ impl Handle for Owned {
 }
 
 unsafe extern "system" fn callback(_: HMIDIIN, msg: u32, key: usize, data: usize, ms: usize) {
-    if matches!(msg, MM_MIM_DATA | MM_MIM_MOREDATA) {
-        let _ = std::panic::catch_unwind(|| receive(key, data as u32, ms as u32));
+    let _ = std::panic::catch_unwind(|| notification(msg, key, data as u32, ms as u32));
+}
+pub(super) fn notification(msg: u32, key: usize, data: u32, ms: u32) {
+    match msg {
+        MM_MIM_DATA | MM_MIM_MOREDATA => receive(key, data, ms),
+        MM_MIM_ERROR | MM_MIM_LONGERROR => excluded(key, true),
+        MM_MIM_LONGDATA => excluded(key, false),
+        _ => {}
     }
 }
 

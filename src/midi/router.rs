@@ -18,6 +18,7 @@ struct Event {
 }
 type Key = (Uuid, Voice, u8);
 struct Scan {
+    original: Short,
     key: Key,
     index: usize,
 }
@@ -141,13 +142,14 @@ impl Router {
         e.count = 0;
         e.cursor = 0;
         self.scan = Some(Scan {
+            original: msg,
             key: (id, voice, channel),
             index: 0,
         });
     }
     // Bound lock hold time even for an unusually large fan-out.
-    pub(super) fn advance(&mut self, wake: &Notify) {
-        let Some(scan) = &mut self.scan else { return };
+    pub(super) fn advance(&mut self) -> Option<(Uuid, usize, Short, bool)> {
+        let scan = self.scan.as_mut()?;
         let e = &mut self.scratch;
         for _ in 0..64 {
             if let Some(&(filter, idx)) = self.rules.get(&scan.key).and_then(|v| v.get(scan.index))
@@ -165,22 +167,28 @@ impl Router {
                 scan.key.2 = 0;
                 scan.index = 0;
             } else {
-                if e.count != 0 {
-                    if self.waiting == CAP {
-                        self.lost += 1;
-                        self.roots_lost += e.count as u64;
-                        e.bits.fill(0);
-                    } else {
-                        let tail = (self.head + self.waiting) % CAP;
-                        std::mem::swap(e, &mut self.slots[tail]);
-                        self.waiting += 1;
-                        self.peak = self.peak.max(self.waiting);
-                        wake.notify_one();
-                    }
-                }
+                let decision = (scan.key.0, e.serial, scan.original, e.count != 0);
                 self.scan = None;
-                return;
+                return Some(decision);
             }
+        }
+        None
+    }
+    pub(super) fn dispatch(&mut self, wake: &Notify) {
+        let e = &mut self.scratch;
+        if e.count == 0 {
+            return;
+        }
+        if self.waiting == CAP {
+            self.lost += 1;
+            self.roots_lost += e.count as u64;
+            e.bits.fill(0);
+        } else {
+            let tail = (self.head + self.waiting) % CAP;
+            std::mem::swap(e, &mut self.slots[tail]);
+            self.waiting += 1;
+            self.peak = self.peak.max(self.waiting);
+            wake.notify_one();
         }
     }
     fn step(&mut self, jobs: &[Job]) -> Step {

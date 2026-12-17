@@ -16,6 +16,21 @@ WindowsのRust開発環境（stable MSVC、Visual C++ビルドツールとWindow
 通知領域のChainHubアイコンを右クリックすると、バージョンと動作状態を確認できます。`Status Details` で詳細を表示し、`Reload Configuration` で設定を再読み込みできます。`Stop All Chains` は実行中のChainを停止し、`Exit` はアプリを終了します。
 
 `Open WebUI` を選ぶと、このPCからのみアクセスできる設定画面が既定のブラウザで開きます。
+
+### MIDI Pass Through（開発版）
+
+Settings → MIDI Devices で入力と出力を登録し、入力ごとに Pass Through を選んで「保存・適用」します。どのモードでも有効な MIDI Trigger による Chain 起動判定は続きます。
+
+- **Off**（初期値）：転送しません。
+- **Full Pass Through**：対象の短文をそのまま転送します。
+- **Filtered Pass Through**：有効な MIDI Trigger に一致した短文だけを転送から除きます。Chain が起動しなかった場合や失敗した場合も同じです。
+
+転送先は各入力につき1出力です。複数入力と MIDI Action は同じ出力で受付順に合流します。例えば `ChainHubInternal` に転送し、ペアの `ChainHubExternal` を外部アプリで受信します。入力に戻る配線は避けてください。確認できた循環は拒否または休止しますが、外部アプリなど未知の経路は検出できません。
+
+Channel Voice 全7種と定義済みの System Common・Real-Time 短文（System Reset を含む）を転送します。SysEx・単独 EOX は対象外です。Velocity 0 の Note On は判定時のみ Note Off として扱います。Note On／Off の片側だけの抑止、ペダル操作、切断などで発音が残ることがあります。警告は同じ Channel・Note の片側にだけ条件がある場合が対象で、Velocity の部分差は検出しません。自動補完・自動再送はありません。Stop All Chains でも転送は続きます。転送を止めるには Off を適用してください。
+
+### 設定の編集
+
 `Action Chains`、`Triggers`、`Settings` の3タブで設定を編集し、画面右上で動作状態を確認できます。
 `Action Chains` では階層番号と挿入ガイドを見ながらActionやLoopをドラッグ＆ドロップで移動でき、Loopは中身ごと複製できます。Call Chainの候補には循環参照で選べない理由が表示され、入力エラー時には修正箇所を確認できます。
 OSC ActionのAddressは自由入力のほか、VRChat用カタログ（11カテゴリ・112件）から選べます。複数引数にも対応し、推奨構成の生成や引数の上下移動ができます。

@@ -182,6 +182,10 @@ section .add { position:relative }
 .midi-line select,.midi-line label { margin:0; flex:1 1 220px }
 .midi-line button { min-height:40px; padding-inline:16px }
 .midi-device .midi-line { margin:8px 0 4px }
+.route { margin:12px 0; padding-top:5px; border-top:1px solid var(--line) }
+.route-info { font-size:13px; overflow-wrap:anywhere }
+.route-info details { margin:5px 0 }
+.route-link { color:var(--accent) }
 .midi-binding { margin:12px 0 6px; color:var(--text) }
 .midi-binding small { color:var(--muted) }
 .midi-device select,.midi-device input { background:var(--panel) }

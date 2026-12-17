@@ -3,6 +3,7 @@ import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
 import {obs,obsChoices,voices,midiFields,midiMatch,limits,midiAction} from "./config.js";
 import * as OBS from "./obs.js";
 import {editValue,reference,variableIcon} from "./values.js";
+import {routeFields,routeInfo} from "./routes.js";
 
 let saved, draft, base, appliedSettings;
 let credential, activeCredential, runtime;
@@ -418,6 +419,7 @@ function midiEditor(m) {
           <small>${d.binding.kind==="manual" ? "手動接続" : "自動接続"}</small>
           <span class="midi-state"></span></div>
         <div class="midi-live"></div>
+        ${key==="inputs"?routeFields(d,m.outputs,field):""}
         <details class="midi-edit"><summary>登録内容を編集</summary>
           <div class="midi-line">${field(d,"name","表示名")}${button(`removePort:${key}:${i}`,"登録を削除","trash","mini danger")}</div>
           <div class="midi-binding"></div>
@@ -531,6 +533,7 @@ function pickerAction(select) {
     "ポートを変更しても、この登録を使う設定は維持されます。";
 }
 
+let appliedTriggers=[];
 function midiStatus() {
   if (!$("#midi-panel")) return;
   const m = draft.settings.midi;
@@ -547,12 +550,23 @@ function midiStatus() {
     const p = live?.devices.find(x=>x.id===d.id);
     const old = saved.settings.midi[key].find(x=>x.id===d.id);
     connectionView(key,i,d,p,old,unsaved);
+    if(key==="inputs") {
+      const el=$(`#midi-${d.id} .route-info`);
+      const html=routeInfo(d,m.outputs,draft.triggers,appliedSettings?.midi,live,esc,appliedTriggers);
+      if(el.dataset.view!==html) {
+        el.innerHTML=html;
+        el.dataset.view=html;
+      }
+    }
   });
   $("#midi-diagnostics div").innerHTML = live ? `設定世代 ${live.generation} · 所有枠 ${live.owners} · 隔離数 ${live.isolated}<br>起動候補の最大待機 ${live.trigger_peak} · 欠落 ${live.trigger_lost} イベント / ${live.roots_lost} 起点`+
-    live.devices.map(p=>{
+    ` · MIDI Action 受付失敗 ${live.action_rejected}`+live.devices.map(p=>{
       const d = appliedSettings && [...appliedSettings.midi.inputs,...appliedSettings.midi.outputs].find(x=>x.id===p.id);
       return `<p>${esc(d?.name ?? p.id)}（${esc(d?.binding.kind ?? "不明")}） · ${esc(p.state)}${p.error ? ` · WinMM ${esc(p.error)}` : ""}
-        ${p.connection ? `<br>接続世代 ${p.connection} · 成功 ${p.ok} · 失敗 ${p.failed} · 欠落 ${p.lost} · 対象外 ${p.unsupported} · キュー最大 ${p.peak}` : ""}</p>`;
+        ${p.connection ? `<br>接続世代 ${p.connection} · ${p.thru?"受信":"送信API成功"} ${p.ok} · 失敗 ${p.failed} · 欠落 ${p.lost} · 対象外 ${p.unsupported} · キュー最大 ${p.peak}` : ""}
+        ${p.stale_input!=null?`<br>SysEx・EOX ${p.sysex} · 未定義 ${p.undefined} · 不正 ${p.invalid} · 通知エラー ${p.driver_errors} · 旧入力失効 ${p.stale_input}`:""}
+        ${p.thru?`<br>入力ID累計：一致 ${p.thru.matched} · 転送成功 ${p.thru.sent} · 意図的抑止 ${p.thru.suppressed}
+        <br>転送欠落：出力利用不可 ${p.thru.offline} · 満杯 ${p.thru.full} · 送信失敗 ${p.thru.failed} · 失効 ${p.thru.stale} · 循環 ${p.thru.cycle} · 結果不明 ${p.thru.unknown}`:""}</p>`;
     }).join("") : "状態未取得";
 }
 async function connectPort(id,token) {
@@ -599,6 +613,7 @@ async function editMidi(action,key,index) {
       }
       const instant = d?.binding.kind==="manual" && m.enabled && !pending && JSON.stringify(saved)===JSON.stringify(draft);
       const device = d ?? {id:crypto.randomUUID(),name:p.name};
+      if(!d && p.input) device.route={mode:"off"};
       device.binding = p.binding;
       if (p.binding.kind==="manual") portNames.delete(device.id);
       else portNames.set(device.id,p.name);
@@ -773,6 +788,10 @@ main.oninput = e => {
       main.querySelector("#input-error[data-duplicate]")) clearInputError();
   const {obj,key} = binding;
   obj[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+  if(key==="mode" && e.target.closest(".route")) {
+    if(obj.mode==="off") delete obj.output_id;
+    else obj.output_id??="";
+  }
   if(tab==="triggers") {
     const t=current();
     if(obj===t && key==="kind"){
@@ -791,6 +810,7 @@ main.oninput = e => {
   if (e.target.closest(".midi-edit")) {
     const i = draft.settings.midi.outputs.indexOf(obj);
     if (i>=0) $('#midi-panel [aria-label="MIDI 既定出力"]').options[i+1].text = `${i+1}. ${display(obj)}`;
+    if (i>=0) document.querySelectorAll('.route [aria-label="転送先"]').forEach(s=>s.options[i+1].text=`${i+1}. ${display(obj)}`);
   }
   if (obj === draft.settings.obs || obj === OBS.secret) {
     OBS.invalidate();
@@ -1117,13 +1137,14 @@ async function load() {
     // Never bind an older draft to a new revision on a partial decode failure.
     unsupported = true;
     if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
-    if (view.format !== "midi_v4") throw new Error("未対応の設定形式です。");
+    if (view.format !== "midi_v5") throw new Error("未対応の設定形式です。");
     const disk = decode(view.config);
     const applied = view.applied && decode(view.applied);
     unsupported = false;
     saved = disk;
     base = {generation:view.generation, revision:view.revision};
     appliedSettings = applied?.settings;
+    appliedTriggers = applied?.triggers ?? [];
     credential = view.credential;
     activeCredential = view.applied_credential;
     await status();
@@ -1274,13 +1295,13 @@ async function submit(retry) {
         notice(warning);
         return;
       }
-      change = {format:"midi_v4",base,config:encode(draft)};
+      change = {format:"midi_v5",base,config:encode(draft)};
       await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
     }
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await (retry ? api("config/reapply",JSON.stringify({format:"midi_v4",base})) : OBS.post("config/apply",change));
+      result = await (retry ? api("config/reapply",JSON.stringify({format:"midi_v5",base})) : OBS.post("config/apply",change));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
         // Inspect but never rebase or replay an ambiguous publication.
@@ -1307,6 +1328,7 @@ async function submit(retry) {
     } else {
       base.generation = result.applied_generation;
       appliedSettings = saved.settings;
+      appliedTriggers = saved.triggers;
       activeCredential = credential;
       notice();
       if (!retry && saved.settings.midi.enabled) {

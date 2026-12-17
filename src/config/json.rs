@@ -455,10 +455,17 @@ pub(super) fn parse(input: &str) -> Result<RawConfig, ConfigError> {
 pub(super) fn parse_editor(input: &str) -> Result<RawConfig, ConfigError> {
     parse_config(input, true)
 }
-fn midi_settings(node: Node<'_>) -> Result<midi::Settings, ConfigError> {
-    fn device(node: Node<'_>) -> Result<midi::Device, ConfigError> {
+fn midi_settings(node: Node<'_>, editor: bool) -> Result<midi::Settings, ConfigError> {
+    fn device(node: Node<'_>, input: bool, editor: bool) -> Result<midi::Device, ConfigError> {
         let mut o = node.object()?;
         let d = midi::Device {
+            route: if !input {
+                None
+            } else if editor || o.fields.contains_key("route") {
+                Some(o.read("route")?)
+            } else {
+                Some(midi::Route::Off {})
+            },
             id: o.read("id")?,
             name: o.read("name")?,
             binding: o.read("binding")?,
@@ -468,8 +475,8 @@ fn midi_settings(node: Node<'_>) -> Result<midi::Settings, ConfigError> {
     let mut o = node.object()?;
     let s = midi::Settings {
         enabled: o.read("enabled")?,
-        inputs: o.take("inputs")?.array(device)?,
-        outputs: o.take("outputs")?.array(device)?,
+        inputs: o.take("inputs")?.array(|n| device(n, true, editor))?,
+        outputs: o.take("outputs")?.array(|n| device(n, false, editor))?,
         default_output_id: o.read("default_output_id")?,
     };
     o.finish(s)
@@ -502,7 +509,7 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
     })?;
     let config = RawConfig {
         midi: if editor || root.fields.contains_key("midi") {
-            midi_settings(root.take("midi")?)?
+            midi_settings(root.take("midi")?, editor)?
         } else {
             midi::Settings::default()
         },

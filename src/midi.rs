@@ -1,13 +1,15 @@
 //! The ledger outlives individual configurations. Only owners call a driver;
 //! the supervisor deals in snapshots and never waits on an active owner.
 mod action;
+mod thru;
+use thru::{Endpoint, Flow, Transfer};
 mod router;
 pub use action::{Outcome, Receipt, Request};
 #[cfg(test)]
 pub(crate) mod tests;
 mod win;
 mod worker;
-use chainhub::config::midi::{Binding, Device, LIMIT, Settings};
+use chainhub::config::midi::{Binding, Device, LIMIT, Route, Settings};
 pub use router::{Router, Step};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -30,6 +32,8 @@ type ResultList = Result<Vec<Choice>, &'static str>;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 struct Port {
+    #[serde(skip)]
+    endpoint: Option<Endpoint>,
     input: bool,
     index: u32,
     name: String,
@@ -66,6 +70,11 @@ trait Handle {
 
 #[derive(Default)]
 struct Ledger {
+    flows: HashMap<Uuid, Arc<Flow>>,
+    cycles: HashMap<Uuid, String>,
+    action_rejected: u64,
+    last_rejection: Option<(Instant, u64)>,
+    last_loss: Option<(Instant, u64)>,
     action_error: Option<String>,
     router: Option<Router>,
     next_input: usize,
@@ -115,6 +124,7 @@ impl Ledger {
         Ok(p)
     }
     fn wake_jobs(&mut self) {
+        self.cycles = self.cycles_for(&self.settings);
         for j in &self.jobs {
             if !self
                 .settings
@@ -122,7 +132,12 @@ impl Ledger {
                 .any(|(i, d)| d.id == j.id && self.target(i, d) == Ok(&j.port))
                 || j.generation != self.generation
             {
+                if j.port.input {
+                    self.revoke(j.serial);
+                }
                 j.cancel();
+            } else if self.cycles.contains_key(&j.id) {
+                self.revoke(j.serial);
             }
         }
     }
@@ -147,6 +162,10 @@ impl Ledger {
             .devices()
             .map(|(i, d)| {
                 let mut v = json!({"id":d.id});
+                if let Some(f) = self.flows.get(&d.id) {
+                    v["thru"] = json!(**f);
+                    v["cycle"] = json!(self.cycles.get(&d.id));
+                }
                 if let Some(j) = self.jobs.iter().find(|j| j.id == d.id) {
                     j.describe(&mut v);
                 } else {
@@ -179,7 +198,7 @@ impl Ledger {
             })
             .collect();
         let r = self.router.as_ref();
-        json!({"action_error":self.action_error,"devices":rows,"owners":self.jobs.len(),"isolated":self.jobs.iter().filter(|j|j.shared.lock().unwrap().isolated).count(),
+        json!({"action_rejected":self.action_rejected,"action_error":self.action_error,"devices":rows,"owners":self.jobs.len(),"isolated":self.jobs.iter().filter(|j|j.shared.lock().unwrap().isolated).count(),
             "generation":self.generation,"trigger_peak":r.map_or(0,|r|r.peak),"trigger_lost":r.map_or(0,|r|r.lost),"roots_lost":r.map_or(0,|r|r.roots_lost)})
     }
 }
@@ -213,8 +232,10 @@ impl Midi {
     pub fn pause(&self) {
         let mut s = self.state.lock().unwrap();
         s.switching = true;
-        for j in &s.jobs {
-            j.pause()
+        for input in [false, true] {
+            for j in s.jobs.iter().filter(|j| j.port.input == input) {
+                j.pause()
+            }
         }
         s.router = None;
     }
@@ -254,6 +275,11 @@ impl Midi {
         s.router = router;
         s.generation = generation;
         s.settings = settings.clone();
+        s.flows
+            .retain(|id, _| settings.inputs.iter().any(|d| d.id == *id));
+        for d in &settings.inputs {
+            s.flows.entry(d.id).or_default();
+        }
         s.manual = manual;
         s.failures.clear();
         s.wake_jobs();
@@ -457,21 +483,30 @@ impl Midi {
             let i = s.next_input % s.jobs.len();
             s.next_input = i + 1;
             let j = &s.jobs[i];
-            if let Some(msg) = j.read()
-                && let Some(r) = &mut s.router
-            {
-                r.begin(j.id, j.serial, msg);
+            if let Some(msg) = j.read() {
+                if msg.status < 0xf0
+                    && let Some(r) = &mut s.router
+                {
+                    r.begin(j.id, j.serial, msg);
+                } else {
+                    s.forward(j.id, j.serial, msg, false);
+                }
             }
         }
         if let Some(r) = &mut s.router
             && r.busy()
         {
-            r.advance(&self.wake);
-            self.notify.notify_one();
-            if let Some(tx) = &s.diagnostics {
-                r.report(tx, now)
+            if let Some((id, serial, msg, matched)) = r.advance() {
+                s.forward(id, serial, msg, matched);
+                let r = s.router.as_mut().unwrap();
+                r.dispatch(&self.wake);
+                if let Some(tx) = &s.diagnostics {
+                    r.report(tx, now)
+                }
             }
+            self.notify.notify_one();
         }
+        s.report_loss(now);
         for f in s.failures.values_mut() {
             if let Some(t) = f.next {
                 if t <= now {

@@ -174,16 +174,26 @@ fn boundary_and_late_delivery() {
 }
 impl Midi {
     pub fn submit(&self, request: Request, word: u32) -> Result<Receipt, &'static str> {
-        let s = self.state.lock().unwrap();
-        if s.switching || s.exiting || !s.settings.enabled || request.generation != s.generation {
-            return Err("MIDIが無効または設定切替中です。Settings で確認してください");
+        let mut s = self.state.lock().unwrap();
+        let result = (|| {
+            if s.switching || s.exiting || !s.settings.enabled || request.generation != s.generation
+            {
+                return Err("MIDIが無効または設定切替中です。Settings で確認してください");
+            }
+            let j = s
+                .jobs
+                .iter()
+                .find(|j| {
+                    j.id == request.output && j.generation == request.generation && !j.port.input
+                })
+                .ok_or("出力が未接続です。Settings → MIDI Devices で接続してください")?;
+            j.submit(request, word, self.completed.clone())
+        })();
+        if result.is_err() {
+            s.action_rejected += 1;
+            self.notify.notify_one();
         }
-        let j = s
-            .jobs
-            .iter()
-            .find(|j| j.id == request.output && j.generation == request.generation && !j.port.input)
-            .ok_or("出力が未接続です。Settings → MIDI Devices で接続してください")?;
-        j.submit(request, word, self.completed.clone())
+        result
     }
     pub fn current(&self, r: &Receipt) -> bool {
         let s = self.state.lock().unwrap();

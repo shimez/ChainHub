@@ -478,6 +478,7 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
     f.config["midi"]["default_output_id"] = json!(output.id);
     f.config["midi"]["enabled"] = json!(true);
     f.config["midi"]["inputs"] = json!([device]);
+    f.config["midi"]["inputs"][0]["route"] = json!({"mode":"filtered","output_id":output.id});
     let child = f.chain(
         "/child",
         "ignore",
@@ -553,6 +554,7 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         let mut bad = f.config.clone();
         bad["osc"]["receive"]["port"] = json!(blocked.local_addr().unwrap().port());
         bad["triggers"] = json!([]);
+        bad["midi"]["inputs"][0]["route"] = json!({"mode":"off"});
         fs::write(f.folder.join("config.json"), bad.to_string()).unwrap();
         reload.send(Request::Reload).await.unwrap();
         until(|| status.snapshot().phase.contains("reload failed")).await;
@@ -562,6 +564,10 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         send_midi(0x4007bf);
         let req = read(&mut peer).await;
         expect(&req, "PauseRecord", &Json::Null);
+        send_midi(0x4107bf); // Ignore during pending OBS
+        send_midi(0xf8);
+        until(|| status.midi.snapshot()["devices"][0]["thru"]["sent"] == 1).await;
+        assert_eq!(*gates.sent.lock().unwrap(), [(0, 0xf8)]);
         f.trigger("/root", vec![]).await;
         f.trigger("/barrier", vec![]).await;
         f.output("/ok").await;
@@ -571,7 +577,7 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         let msg = osc::decode(&buf[..n]).unwrap();
         assert_eq!(msg.address, "/args");
         assert_eq!(msg.arguments, [16, 7, 64].map(Value::Int32));
-        assert_eq!(*gates.sent.lock().unwrap(), [(0, 0x4007bf)]);
+        assert_eq!(*gates.sent.lock().unwrap(), [(0, 0xf8), (0, 0x4007bf)]);
         for (n, level, gain) in [(0, 0., -60.), (127, 1., 0.)] {
             for osc_input in [false, true] {
                 if osc_input {
@@ -620,6 +626,13 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         f.output("/started").await;
         tray.send(()).await.unwrap();
         until(|| status.snapshot().active == 0).await;
+        send_midi(0xfa);
+        until(|| status.midi.snapshot()["devices"][0]["thru"]["sent"] == 2).await;
+        assert_eq!(
+            status.midi.snapshot()["devices"][0]["thru"]["suppressed"],
+            7
+        );
+        assert_eq!(gates.sent.lock().unwrap().len(), 7);
         exit.send_replace(true);
     };
     timeout(Duration::from_secs(8), async { tokio::join!(core, driver) })

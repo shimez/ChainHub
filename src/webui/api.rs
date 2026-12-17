@@ -24,7 +24,7 @@ const PROBE: &str = "/api/obs/probe";
 const LIST: &str = "/api/obs/candidates";
 const DEVICES: &str = "/api/midi/devices";
 const CONNECT: &str = "/api/midi/connect";
-const FORMAT: &str = "midi_v4";
+const FORMAT: &str = "midi_v5";
 const PREVIEW: &str = "/api/preview";
 
 pub(super) fn takes_body(path: &str) -> bool {
@@ -317,7 +317,7 @@ async fn validate(State(api): State<Api>, body: Bytes) -> Response {
             return failure(
                 StatusCode::BAD_REQUEST,
                 "request",
-                "Expected midi_v4; reload WebUI",
+                "Expected midi_v5; reload WebUI",
             );
         }
         if matches!(change.secret, Intent::Replace { provided: false }) {
@@ -346,6 +346,9 @@ async fn validate(State(api): State<Api>, body: Bytes) -> Response {
         let Ok(text) = std::str::from_utf8(&bytes) else {
             return failure(StatusCode::BAD_REQUEST, "encoding", "Expected UTF-8");
         };
+        if let Err(e) = api.status.midi.check_routes(&raw.config().midi) {
+            return invalid(e);
+        }
         match ValidatedConfig::from_json(text).and_then(|old| {
             startup::check_target(
                 old.config(),
@@ -393,7 +396,7 @@ async fn apply(State(api): State<Api>, body: Bytes) -> Response {
         _ => failure(
             StatusCode::BAD_REQUEST,
             "request",
-            "Expected midi_v4 update with explicit secret action; reload WebUI",
+            "Expected midi_v5 update with explicit secret action; reload WebUI",
         ),
     }
 }
@@ -410,7 +413,7 @@ async fn reapply(State(api): State<Api>, body: Bytes) -> Response {
         _ => failure(
             StatusCode::BAD_REQUEST,
             "request",
-            "Expected midi_v4; reload WebUI",
+            "Expected midi_v5; reload WebUI",
         ),
     }
 }

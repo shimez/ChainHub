@@ -1,8 +1,10 @@
 use super::*;
+mod pass;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
 fn device(p: &Port) -> Device {
     Device {
+        route: p.input.then_some(Route::Off {}),
         id: Uuid::new_v4(),
         name: p.name.clone(),
         binding: p.binding.clone(),
@@ -155,8 +157,11 @@ async fn voice_filters_and_generation_cutover() {
 
 #[tokio::test]
 async fn fanout_is_bounded_and_loss_is_event_atomic() {
-    let (m, d, send) = simulated_input();
+    let (m, mut d, out, g) = simulated_io();
+    let send = |w| g.input(w);
+    d.route = Some(Route::Full { output_id: out.id });
     let cfg = Settings {
+        outputs: vec![out],
         enabled: true,
         inputs: vec![d],
         ..Default::default()
@@ -175,15 +180,17 @@ async fn fanout_is_bounded_and_loss_is_event_atomic() {
     let (tx, mut rx) = tokio::sync::mpsc::channel(4);
     m.diagnostics(tx);
     m.publish(1, &cfg, prepare(&raw));
-    until(|| connected(&m, 1)).await;
+    until(|| connected(&m, 2)).await;
     for i in 0..CAP {
         send(0xc0 | ((i as u32 % 128) << 8))
     }
     until(|| m.snapshot()["trigger_peak"] == CAP).await;
+    until(|| g.sent.lock().unwrap().len() == CAP).await;
     send(0x05c0);
     send(0x06c0);
     until(|| m.snapshot()["trigger_lost"] == 2).await;
     assert_eq!(m.snapshot()["roots_lost"], 134);
+    until(|| g.sent.lock().unwrap().len() == CAP + 2).await;
     assert_eq!(m.snapshot()["devices"][0]["lost"], 0);
     assert!(rx.try_recv().unwrap().contains("roots=67"));
     assert!(rx.try_recv().is_err());
@@ -358,6 +365,7 @@ async fn isolated_loopback() {
 }
 fn port(index: u32, input: bool) -> Port {
     Port {
+        endpoint: None,
         index,
         input,
         name: "same name".into(),
@@ -373,6 +381,7 @@ struct Fake {
 }
 #[derive(Default)]
 pub(crate) struct Gates {
+    keys: Mutex<HashMap<u32, usize>>,
     pub code: AtomicUsize,
     key: AtomicUsize,
     occupied: AtomicBool,
@@ -406,6 +415,7 @@ impl Driver for Fake {
         }
         self.state.opens.fetch_add(1, SeqCst);
         if p.input {
+            self.state.keys.lock().unwrap().insert(p.index, key);
             self.state.key.store(key, SeqCst);
         }
         self.state.call(1);

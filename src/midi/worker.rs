@@ -26,7 +26,7 @@ fn decode(word: u32) -> Option<Short> {
     })
 }
 impl Short {
-    fn packed(self) -> u32 {
+    pub(super) fn packed(self) -> u32 {
         u32::from_le_bytes([self.status, self.data[0], self.data[1], 0])
             & ((1 << (self.len * 8)) - 1)
     }
@@ -34,6 +34,9 @@ impl Short {
 
 #[derive(Default)]
 struct Counts {
+    errors: AtomicUsize,
+    long: AtomicUsize,
+    stale: AtomicUsize,
     lost: AtomicUsize,
     depth: AtomicUsize,
     peak: AtomicUsize,
@@ -50,6 +53,18 @@ struct Input {
 // the channel and wake target until this callback has returned.
 static INPUTS: [RwLock<Option<Input>>; LIMIT] = [const { RwLock::new(None) }; LIMIT];
 static SERIAL: AtomicUsize = AtomicUsize::new(1);
+pub(super) fn excluded(key: usize, error: bool) {
+    if let Ok(slot) = INPUTS[key % LIMIT].try_read()
+        && let Some(i) = slot.as_ref().filter(|i| i.active && i.key == key)
+    {
+        let n = if error {
+            &i.counts.errors
+        } else {
+            &i.counts.long
+        };
+        n.fetch_add(1, Ordering::Relaxed);
+    }
+}
 pub(super) fn receive(key: usize, word: u32, ms: u32) {
     let Ok(slot) = INPUTS[key % LIMIT].try_read() else {
         return;
@@ -118,6 +133,27 @@ enum Phase {
     Closing,
     Done,
 }
+enum SendItem {
+    Action(Arc<Entry>),
+    Thru(Transfer),
+}
+impl SendItem {
+    fn disconnect(&self, started: bool) {
+        match self {
+            Self::Action(e) => {
+                e.finish(Outcome::Disconnected);
+            }
+            Self::Thru(t) => {
+                let count = if started {
+                    &t.flow.unknown
+                } else {
+                    &t.flow.stale
+                };
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
 pub(super) struct Progress {
     phase: Phase,
     deadline: Option<Instant>,
@@ -125,13 +161,15 @@ pub(super) struct Progress {
     pub isolated: bool,
     pub released: bool,
     pub error: Option<u32>,
-    queue: VecDeque<Arc<Entry>>,
-    active: Option<Arc<Entry>>,
+    queue: VecDeque<SendItem>,
+    active: Option<SendItem>,
     peak: usize,
     ok: u64,
     failed: u64,
     dropped: u64,
     unsupported: u64,
+    sysex: u64,
+    undefined: u64,
     pub last: Option<(u32, u32)>,
 }
 impl Progress {
@@ -151,20 +189,33 @@ impl Progress {
         }
     }
     fn cancel(&mut self) {
-        self.cancelled = true;
-        if let Some(entry) = &self.active {
-            entry.finish(Outcome::Disconnected);
+        if !self.cancelled
+            && let Some(entry) = &self.active
+        {
+            entry.disconnect(true);
         }
+        self.cancelled = true;
         self.drain();
     }
     fn drain(&mut self) {
         self.dropped += self.queue.len() as u64;
         for entry in self.queue.drain(..) {
-            entry.finish(Outcome::Disconnected);
+            entry.disconnect(false);
         }
     }
     pub fn remove(&mut self, entry: &Arc<Entry>) {
-        self.queue.retain(|e| !Arc::ptr_eq(e, entry));
+        self.queue
+            .retain(|e| !matches!(e,SendItem::Action(a) if Arc::ptr_eq(a,entry)));
+    }
+    fn available(&mut self) -> Result<(), bool> {
+        self.expire(Instant::now());
+        if self.cancelled || !matches!(self.phase, Phase::Ready | Phase::Sending) {
+            Err(false)
+        } else if self.queue.len() == CAP {
+            Err(true)
+        } else {
+            Ok(())
+        }
     }
 }
 pub(super) struct Job {
@@ -206,6 +257,8 @@ impl Job {
             failed: 0,
             dropped: 0,
             unsupported: 0,
+            sysex: 0,
+            undefined: 0,
             last: None,
         }));
         let owner = Owner {
@@ -248,6 +301,7 @@ impl Job {
             if let Some(i) = slot.as_mut().filter(|i| i.key == r.key) {
                 i.active = false;
                 while r.rx.try_recv().is_ok() {
+                    r.counts.stale.fetch_add(1, Ordering::Relaxed);
                     r.counts.depth.fetch_sub(1, Ordering::Relaxed);
                 }
             }
@@ -310,23 +364,45 @@ impl Job {
         }
         let msg = decode(word).ok_or("不正なMIDIメッセージ")?;
         let mut s = self.shared.lock().unwrap();
-        s.expire(Instant::now());
-        if s.cancelled || !matches!(s.phase, Phase::Ready | Phase::Sending) || s.queue.len() == CAP
-        {
-            s.dropped += 1;
-            return Err(if s.queue.len() == CAP {
+        if let Err(full) = s.available() {
+            return Err(if full {
                 "出力キューが満杯です。送信頻度を下げてください"
             } else {
                 "出力を利用できません。Settings で接続状態を確認してください"
             });
         }
         let entry = Entry::new(msg.packed(), request, self.serial, wake);
-        s.queue.push_back(entry.clone());
-        s.peak = s.peak.max(s.queue.len());
-        self.thread.thread().unpark();
+        self.accept(&mut s, SendItem::Action(entry.clone()));
         Ok(Receipt {
             entry,
             owner: self.shared.clone(),
+        })
+    }
+    fn accept(&self, s: &mut Progress, item: SendItem) {
+        s.queue.push_back(item);
+        s.peak = s.peak.max(s.queue.len());
+        self.thread.thread().unpark();
+    }
+    pub fn forward(&self, t: Transfer) {
+        debug_assert_eq!(self.generation, t.generation);
+        debug_assert_ne!(self.id, t.input);
+        let mut s = self.shared.lock().unwrap();
+        if let Err(full) = s.available() {
+            let counter = if full { &t.flow.full } else { &t.flow.offline };
+            counter.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        self.accept(&mut s, SendItem::Thru(t));
+    }
+    pub fn revoke(&self, serial: usize) {
+        let mut s = self.shared.lock().unwrap();
+        s.queue.retain(|item| {
+            if matches!(item,SendItem::Thru(t) if t.source==serial) {
+                item.disconnect(false);
+                false
+            } else {
+                true
+            }
         })
     }
     pub fn service(&self, now: Instant) -> Option<Instant> {
@@ -360,6 +436,11 @@ impl Job {
             Some(msg)
         } else {
             s.unsupported += 1;
+            match word as u8 {
+                0xf0 | 0xf7 => s.sysex += 1,
+                0xf4 | 0xf5 | 0xf9 | 0xfd => s.undefined += 1,
+                _ => {}
+            }
             None
         }
     }
@@ -419,6 +500,18 @@ impl Job {
         v["ok"] = json!(s.ok);
         v["failed"] = json!(s.failed);
         v["unsupported"] = json!(s.unsupported);
+        if let Some(i) = &self.input {
+            v["sysex"] = json!(s.sysex + i.counts.long.load(Ordering::Relaxed) as u64);
+            v["undefined"] = json!(s.undefined);
+            v["invalid"] = json!(s.unsupported - s.sysex - s.undefined);
+            v["driver_errors"] = json!(i.counts.errors);
+            v["stale_input"] = json!(i.counts.stale);
+            v["unsupported"] = json!(
+                s.unsupported
+                    + (i.counts.long.load(Ordering::Relaxed)
+                        + i.counts.errors.load(Ordering::Relaxed)) as u64
+            );
+        }
         v["error"] = json!(s.error);
         v["lost"] = json!(
             s.dropped
@@ -525,11 +618,16 @@ impl Owner {
                     thread::park();
                     continue;
                 };
-                let Some(now) = entry.start() else {
-                    s.dropped += 1;
-                    continue;
+                let (now, word) = match &entry {
+                    SendItem::Action(e) => {
+                        let Some(now) = e.start() else {
+                            s.dropped += 1;
+                            continue;
+                        };
+                        (now, e.word)
+                    }
+                    SendItem::Thru(t) => (Instant::now(), t.word),
                 };
-                let word = entry.word;
                 s.active = Some(entry);
                 s.begin(Phase::Sending, now);
                 self.notify.notify_one();
@@ -537,13 +635,26 @@ impl Owner {
             };
             let code = h.send(word);
             let mut s = self.shared.lock().unwrap();
-            let entry = s.active.take().unwrap();
-            let (_, now) = entry.finish(if code == 0 {
-                Outcome::Success
-            } else {
-                Outcome::Failed(code)
-            });
+            let now = Instant::now();
             s.expire(now);
+            match s.active.take().unwrap() {
+                SendItem::Action(e) => {
+                    e.finish(if code == 0 {
+                        Outcome::Success
+                    } else {
+                        Outcome::Failed(code)
+                    });
+                }
+                SendItem::Thru(t) if !s.cancelled => {
+                    let count = if code == 0 {
+                        &t.flow.sent
+                    } else {
+                        &t.flow.failed
+                    };
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
             if code == 0 {
                 s.ok += 1
             } else {

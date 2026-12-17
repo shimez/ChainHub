@@ -590,6 +590,7 @@ impl Lifecycle {
         status.config_busy.store(true, Ordering::Release);
         let (request, generation) = (self.request, self.generation);
         let path = self.folder.clone();
+        let midi = status.midi.clone();
         let tx = self.tx.clone();
         status.phase(format!("{} | preparing request {request}", self.phase));
         let (end, done) = std::sync::mpsc::channel();
@@ -599,15 +600,22 @@ impl Lifecycle {
             .spawn(move || {
                 let candidate = match work {
                     Work::Apply(revision, json) => {
-                        startup::prepare_apply(&path, &revision, json).map(Some)
+                        startup::prepare_apply(&path, &revision, json, |c| {
+                            midi.check_routes(&c.midi)
+                        })
+                        .map(Some)
                     }
                     Work::Reload => if initial {
                         startup::load(&path)
                     } else {
                         startup::read(&path)
                     }
-                    .map(|config| Some((config, String::new())))
-                    .map_err(ApplyError::Prepare),
+                    .map_err(ApplyError::Prepare)
+                    .and_then(|config| {
+                        midi.check_routes(&config.config().midi)
+                            .map_err(ApplyError::Invalid)?;
+                        Ok(Some((config, String::new())))
+                    }),
                     Work::Save(json, reply) => {
                         let result = startup::save(&path, &json);
                         let outcome = result
