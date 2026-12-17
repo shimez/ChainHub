@@ -1,8 +1,10 @@
 # ChainHub Phase 4 基本仕様書
 
-2026-12-17｜v0.2.0｜Phase 4-A4 Approved（正式承認済み）。基準 `444fa2effa120af0db00c440bf3bbca1bb091841`。
+2026-12-17｜v0.3.0｜Phase 4-E Approved（正式承認済み）。基準 `a16ebaa5103bfb14d3f492aed14744dfea48fc51`。
 
-Q1～Q13、A3-D01、R1-1・R1-2・R2～R4は人間の確定判断。AdvisorレビューはPASS（軽微な文書修正あり）。M-01を反映し、人間が4文書を正式承認した。製品の実装開始・公開には別途承認が必要。SはP4-S、Dは[技術設計書](phase4-technical-design.md)、工程は[開発計画](phase4-development-plan.md)、Vは[検証計画](phase4-verification-plan.md)を指す。変更を明示しない動作は[Phase 1](phase1-specification.md)・[Phase 2](phase2-specification.md)・[Phase 2.1](phase2.1-improvement-plan.md)・[Phase 3](phase3-specification.md)を継承する。
+前版v0.2.0は4-A4 Approved（Advisor PASS、M-01反映後に人間が正式承認）。Q1～Q13、A3-D01、R1-1・R1-2・R2～R4を維持し、[4-E変更記録](phase4-e-change-record.md)の確定判断を反映した。改訂版は人間が正式承認した。4-E製品実装の着手には別途承認を要する。
+
+SはP4-S、Dは[技術設計書](phase4-technical-design.md)、工程は[開発計画](phase4-development-plan.md)、Vは[検証計画](phase4-verification-plan.md)を指す。変更を明示しない動作は[Phase 1](phase1-specification.md)・[Phase 2](phase2-specification.md)・[Phase 2.1](phase2.1-improvement-plan.md)・[Phase 3](phase3-specification.md)を継承する。
 
 | 承認済み判断 | 内容 | 要求ID |
 |---|---|---|
@@ -59,7 +61,19 @@ Velocity 0のNote OnはTrigger上Note Off（第3引数0）。元の短文は変�
 
 ## P4-S06 共通値変換
 
-OSC・MIDIの入力種別によらず、参照するActionごとに型変換、線形スケーリング、Bool変換を明示指定できる。元の引数は読み取り専用。変換省略時は従来の型・値・エラーを維持する。任意数式・スクリプト・暗黙変換は設けない。
+OSC・MIDIの入力種別によらず、参照するActionごとに型変換、線形スケーリング、Bool変換を明示指定できる。元の引数は読み取り専用。許可された参照で変換を省略した場合は従来の保存形式・型・値・エラーを維持する（P4-E-CR04）。任意数式・スクリプト・暗黙変換は設けない。
+
+**P4-E-CR01（E-R1 A）：** 4-E以降、P3-S02・S03のうち次の名称だけはInput Argumentを廃止し、手入力または候補一覧による固定指定に限定する。空文字・NULを禁止し、大文字小文字・空白・日本語を保持する。正規化・切り詰め・自動補完はしない。
+
+| 保存operation | 固定化する名称 | 維持する動的指定 |
+|---|---|---|
+| `set_current_program_scene` | `scene_name` | なし |
+| `set_input_mute` | `input_name` | `muted` |
+| `toggle_input_mute` | `input_name` | なし |
+| `set_input_volume`（絶対・相対） | `input_name` | `volume_db` |
+| `trigger_media_input_action`（全6操作） | `input_name` | なし |
+
+OBSの19保存operation・31操作選択肢を維持する。`set_scene_item_visibility` の所属名・アイテムIDは従来どおり固定、状態指定時の `enabled` は動的指定可能。OSCのString引数参照を含む他の既存参照は維持する。廃止対象の旧設定はS11に従う。
 
 **R1-1 B：** OSC送信引数、OBSの対応する数値・Bool、MIDIの数値、Wait時間、Loop回数に適用する。変換後もWaitはInt32の1～3,600,000 ms、Loop回数はInt32の1～10,000。Call先でも元の引数を参照する。変換なしの参照、Loop進入時の回数確定、Loop Indexのスコープを維持する。Fixed、Loop Index自体、文字列変換、多段変換は対象外。
 
@@ -103,11 +117,17 @@ Channel Voice全7種（CCのChannel Modeを含む）、定義済みのSystem Com
 
 ## P4-S11 設定・互換性
 
-Schema Version 1拡張を第一候補とする。既存設定を読み込み、MIDI省略は無効・ルートなし、変換省略は変換なし。未実装・未知の設定を部分的に解釈して書き戻さない。旧製品・旧WebUIによる欠落保存を防ぐ。ディスク版と別の設定API契約を導入する。安全に成立しない場合は実装前にVersion 2と移行方針を再協議する。
+Schema Version 1拡張を第一候補とする。下記の例外を除き既存設定を読み込み、MIDI省略は無効・ルートなし、変換省略は変換なし。未実装・未知の設定を部分的に解釈して書き戻さない。旧製品・旧WebUIによる欠落保存を防ぐ。ディスク版と別の設定API契約を導入する。安全に成立しない場合は実装前にVersion 2と移行方針を再協議する。
+
+**P4-E-CR02（E-R2 A）互換性制約：** 固定名称の既存保存表現を維持する。S06の5操作の対象名称にInput Argumentが1件でもあれば、設定全体を非対応として拒否する。廃止理由・対象Chain内のAction位置・パラメータ・固定指定への修正方法を示す。原本と既存の適用中設定を維持し、部分読込・初期化・欠落保存・自動変換・推測補完をしない。利用者が明示的に修正するまで当該設定全体を利用できない。廃止機能専用の恒久的な実行互換処理・移行UIは設けない。
 
 全タブ一括保存と適用を区別し、保存後の適用失敗、保存済み再適用、競合保護、revision、OBSのDPAPI保護と秘密操作を維持する。デバイスのオンライン状態は設定変更・未適用状態と区別する。
 
 ## P4-S12 WebUI・診断
+
+**P4-E-CR03・04：** 受け入れ済みの4-Eモックアップを共通値編集の基準とする。固定値を直接入力し、値源の常設プルダウンや追加選択を要求しない。動的指定可能な項目のみ `(x)` から共通ダイアログを開き、Input Argumentと参照番号、許可されたLoop Index、入力引数の値変換、固定値への復帰を扱う。新規のInput Argumentは「変換なし」で始め、変換しない場合は方式選択不要。設定済みの参照番号・方式・代表範囲等は文字とアクセントカラーで簡潔に示す。Action Chainは既存の鎖、値変換専用アイコンが必要な場合は `{f}` とする。
+
+**P4-E-CR05（E-R4 A）：** 動的指定の変換詳細内で、仮入力から実行時と同じCast・Linear・Boolの結果または失敗理由を確認できる。Error／Clamp、出力反転、丸め、Bool閾値を反映する。設定自体の不正と、妥当な設定で仮入力が失敗した場合を区別し、後者だけで設定保存を妨げない。仮入力は製品設定に保存しない。Chainを実行せず、OSC・OBS・MIDI等への実通信、常駐時の周期処理、外部依存を追加しない。
 
 既存のSettings、Triggers、Action Chains、動作状態を段階的に拡張する。機能ごとに編集・検証・保存・適用・再取得・状態確認までを提供し、未実装の選択肢は出さない。複数の起点やCall経由で引数の意味が異なり得ることを説明する。ルートの向き、合流、Fullの対象範囲、S08の制約を表示し、利用者向け説明にも反映する。
 
