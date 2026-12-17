@@ -1,6 +1,8 @@
 //! The ledger outlives individual configurations. Only owners call a driver;
 //! the supervisor deals in snapshots and never waits on an active owner.
+mod action;
 mod router;
+pub use action::{Outcome, Receipt, Request};
 #[cfg(test)]
 pub(crate) mod tests;
 mod win;
@@ -64,6 +66,7 @@ trait Handle {
 
 #[derive(Default)]
 struct Ledger {
+    action_error: Option<String>,
     router: Option<Router>,
     next_input: usize,
     switching: bool,
@@ -176,12 +179,13 @@ impl Ledger {
             })
             .collect();
         let r = self.router.as_ref();
-        json!({"devices":rows,"owners":self.jobs.len(),"isolated":self.jobs.iter().filter(|j|j.shared.lock().unwrap().isolated).count(),
+        json!({"action_error":self.action_error,"devices":rows,"owners":self.jobs.len(),"isolated":self.jobs.iter().filter(|j|j.shared.lock().unwrap().isolated).count(),
             "generation":self.generation,"trigger_peak":r.map_or(0,|r|r.peak),"trigger_lost":r.map_or(0,|r|r.lost),"roots_lost":r.map_or(0,|r|r.roots_lost)})
     }
 }
 
 pub struct Midi {
+    pub completed: Arc<Notify>,
     pub wake: Notify,
     state: Mutex<Ledger>,
     notify: Arc<Notify>,
@@ -194,6 +198,7 @@ impl Midi {
     fn with(driver: Arc<dyn Driver>) -> Arc<Self> {
         Arc::new(Self {
             wake: Notify::new(),
+            completed: Arc::default(),
             state: Mutex::default(),
             notify: Arc::default(),
             driver,

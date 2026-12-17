@@ -202,6 +202,19 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
     let tag = o.take("kind")?;
     let action = match tag.read::<String>()?.as_str() {
         "obs" => Action::Obs(obs_action(&mut o)?),
+        "midi" => {
+            let output = o.read("output")?;
+            let message: midi::Voice = o.read("message")?;
+            let mut values = std::collections::BTreeMap::new();
+            for &(name, _, _) in message.fields() {
+                values.insert(name, source(o.take(name)?)?);
+            }
+            Action::Midi(midi::SendAction {
+                output,
+                message,
+                values,
+            })
+        }
         "loop" => {
             check_loop_depth(depth, &o.path)?;
             Action::Loop {

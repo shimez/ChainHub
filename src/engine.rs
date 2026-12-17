@@ -1,4 +1,5 @@
 use crate::logging::Log;
+use crate::midi::{Midi, Outcome, Receipt, Request};
 use chainhub::{
     config::{Action, Chain, ChainId, Endpoint, LogMode, Retrigger, ValidatedConfig},
     obs, osc,
@@ -29,6 +30,7 @@ pub(super) struct Ticket {
 type Registration = Rc<Ticket>;
 enum Phase {
     Ready,
+    Midi(Receipt),
     Obs(Registration, obs::Key, u64, obs::Cancellation),
     Waiting(Instant, Registration),
     Sending(Vec<u8>, Endpoint, Registration),
@@ -93,6 +95,8 @@ pub struct Engine<'a> {
     writes: VecDeque<Registration>,
     exiting: bool,
     obs: Option<Arc<obs::Client>>,
+    pub midi: Option<Arc<Midi>>,
+    pending_midi: BTreeMap<(Instant, u64), Ticket>,
     settings: u64,
     wait_id: u64,
     pending_obs: Vec<PendingObs>,
@@ -119,6 +123,8 @@ impl<'a> Engine<'a> {
             writes: VecDeque::new(),
             exiting: false,
             obs: None,
+            midi: None,
+            pending_midi: BTreeMap::new(),
             settings: 0,
             wait_id: 0,
             pending_obs: Vec::new(),
@@ -298,7 +304,77 @@ impl<'a> Engine<'a> {
         ]
     }
     pub fn deadline(&self) -> Option<Instant> {
-        self.deadlines.first_key_value().map(|((when, _), _)| *when)
+        self.deadlines
+            .keys()
+            .next()
+            .into_iter()
+            .chain(self.pending_midi.keys().next())
+            .map(|k| k.0)
+            .min()
+    }
+    fn midi_error(&self, run: &Run<'_>, log: &mut Log, reason: impl fmt::Display) {
+        let message = format!(
+            "MIDI · {}: {reason}",
+            self.config.chain(run.current.chain).unwrap().name
+        );
+        self.event(log, "ERROR", run, &message);
+        if let Some(m) = &self.midi {
+            m.diagnose(message)
+        }
+    }
+    fn cancel_midi(&self, run: &Run<'_>, log: &mut Log) {
+        if let Phase::Midi(r) = &run.phase {
+            let result = r.cancel();
+            if !matches!(result, Outcome::Success | Outcome::Cancelled) {
+                self.midi_error(run, log, result);
+            }
+        }
+    }
+    // Consume only the receipt still held by this exact suspension. A stale
+    // wake never carries a result into a new run or subsequent loop iteration.
+    pub fn finish_midi(&mut self, log: &mut Log) -> bool {
+        let Some((key, result)) = self.pending_midi.values().find_map(|key| {
+            let Phase::Midi(r) = &self.runs.get(&key.chain)?.phase else {
+                return None;
+            };
+            r.result().map(|out| (*key, out))
+        }) else {
+            return false;
+        };
+        let run = self.runs.remove(&key.chain).unwrap();
+        let Phase::Midi(r) = &run.phase else {
+            unreachable!()
+        };
+        self.pending_midi.remove(&(r.deadline(), key.serial));
+        let req = r.key();
+        let m = self.midi.as_ref().unwrap();
+        if result == Outcome::Success
+            && run.key == key
+            && req.root == key.chain.uuid()
+            && req.execution == key.serial
+            && req.generation == self.settings
+            && m.current(r)
+        {
+            self.advance(run, log);
+        } else {
+            let reason = if result == Outcome::Success {
+                "送信API成功後に接続または実行が失効しました".into()
+            } else {
+                result.to_string()
+            };
+            self.midi_error(
+                &run,
+                log,
+                format_args!(
+                    "{} (request={} output={} connection={})",
+                    reason,
+                    req.id,
+                    req.output,
+                    r.connection()
+                ),
+            );
+        }
+        true
     }
     pub fn request(&mut self, id: ChainId, input: Rc<[Value]>, log: &mut Log) {
         if self.exiting {
@@ -314,6 +390,10 @@ impl<'a> Engine<'a> {
             }
             let old = self.runs.remove(&id).unwrap();
             match old.phase {
+                Phase::Midi(ref r) => {
+                    self.pending_midi.remove(&(r.deadline(), old.key.serial));
+                    self.cancel_midi(&old, log);
+                }
                 Phase::Obs(ref reg, ..) => {
                     if let Some(text) = self.cancel_obs(&old, log) {
                         self.obs_cancel = Some(text)
@@ -364,6 +444,10 @@ impl<'a> Engine<'a> {
         self.schedule(run, log);
     }
     pub fn stop(&mut self, reason: &str, exiting: impl Fn() -> bool, log: &mut Log) {
+        for key in self.pending_midi.values() {
+            self.cancel_midi(&self.runs[&key.chain], log);
+        }
+        self.pending_midi.clear();
         for item in &self.pending_obs {
             if let Some(run) = self.runs.get(&item.registration.chain)
                 && let Some(text) = self.cancel_obs(run, log)
@@ -389,6 +473,15 @@ impl<'a> Engine<'a> {
             return;
         };
         if now < deadline {
+            return;
+        }
+        if self
+            .pending_midi
+            .keys()
+            .next()
+            .is_some_and(|k| k.0 == deadline)
+        {
+            self.finish_midi(log);
             return;
         }
         let (_, key) = self.deadlines.pop_first().unwrap();
@@ -498,6 +591,37 @@ impl<'a> Engine<'a> {
             self.event(log, "DEBUG", &run, "action started")
         }
         match action {
+            Action::Midi(action) => {
+                let word = match action.resolve(&run.input, run.current.index()) {
+                    Ok(w) => w,
+                    Err(e) => return self.midi_error(&run, log, format_args!("未送信: {e}")),
+                };
+                let Some(m) = &self.midi else {
+                    return self.midi_error(&run, log, "MIDI無効");
+                };
+                let output = action
+                    .target(&self.config.config().midi)
+                    .expect("validated output");
+                self.wait_id = self
+                    .wait_id
+                    .checked_add(1)
+                    .expect("request counter exhausted");
+                let request = Request {
+                    root: key.chain.uuid(),
+                    execution: key.serial,
+                    id: self.wait_id,
+                    generation: self.settings,
+                    output,
+                };
+                match m.submit(request, word) {
+                    Ok(r) => {
+                        self.pending_midi.insert((r.deadline(), key.serial), key);
+                        run.phase = Phase::Midi(r);
+                        self.runs.insert(key.chain, run);
+                    }
+                    Err(e) => self.midi_error(&run, log, format_args!("未送信: {e} ({output})")),
+                }
+            }
             Action::Obs(action) => {
                 let op = match action.resolve(&run.input) {
                     Ok(op) => op,

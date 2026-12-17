@@ -108,16 +108,24 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert_eq!(view["generation"], 1);
         let base = json!({"generation":1,"revision":view["revision"]});
         let mut config = view["config"].clone();
-        assert_eq!(view["format"], "midi_v2");
+        assert_eq!(view["format"], "midi_v3");
+        let output = uuid::Uuid::new_v4();
+        config["midi"]["outputs"] =
+            json!([{"id":output,"binding":{"kind":"manual"},"name":"offline"}]);
+        config["chains"] = json!([{"id":uuid::Uuid::new_v4(),"name":"send","retrigger":"ignore","actions":[{
+            "kind":"midi","output":{"mode":"device","output_id":output},"message":"program_change",
+            "channel":{"source":"fixed","value":{"type":"int32","value":1}},"program":{"source":"input_argument","index":3}
+        }]}]);
         for path in ["/api/config/validate", "/api/config/apply"] {
             call(&app,path,Some(json!({"format":"obs_v1","secret":{"action":"keep"},"base":base,"config":config}).to_string()),400).await;
             call(&app,path,Some(json!({"format":"midi_v1","secret":{"action":"keep"},"base":base,"config":config}).to_string()),400).await;
+            call(&app,path,Some(json!({"format":"midi_v2","secret":{"action":"keep"},"base":base,"config":config}).to_string()),400).await;
         }
         call(&app, "/api/config/reapply", Some(base.to_string()), 400).await;
         call(
             &app,
             "/api/config/reapply",
-            Some(json!({"format":"midi_v1","base":base}).to_string()),
+            Some(json!({"format":"midi_v2","base":base}).to_string()),
             400,
         )
         .await;
@@ -127,21 +135,21 @@ async fn editor_round_trip_conflicts_and_recovery() {
             &app,
             "/api/config/apply",
             Some(
-                json!({"format":"midi_v2","secret":{"action":"keep"},"base":base,"config":missing})
+                json!({"format":"midi_v3","secret":{"action":"keep"},"base":base,"config":missing})
                     .to_string(),
             ),
             422,
         )
         .await;
         assert_eq!(
-            call(&app, "/api/config/validate", Some(json!({"format":"midi_v2","secret":{"action":"keep"},"base":base,"config":config}).to_string()), 200).await["valid"],
+            call(&app, "/api/config/validate", Some(json!({"format":"midi_v3","secret":{"action":"keep"},"base":base,"config":config}).to_string()), 200).await["valid"],
             true
         );
         let duplicate = config
             .to_string()
             .replacen('{', "{\"schema_version\":1,", 1);
         let invalid = format!(
-            r#"{{"format":"midi_v2","secret":{{"action":"keep"}},"base":{base},"config":{duplicate}}}"#
+            r#"{{"format":"midi_v3","secret":{{"action":"keep"}},"base":{base},"config":{duplicate}}}"#
         );
         let error = call(&app, "/api/config/validate", Some(invalid.clone()), 422).await;
         assert_eq!(
@@ -151,7 +159,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert!(error["message"].as_str().unwrap().contains("duplicate"));
         config["log_mode"] = json!("debug");
         let payload =
-            json!({"format":"midi_v2","secret":{"action":"keep"},"base":base,"config":config})
+            json!({"format":"midi_v3","secret":{"action":"keep"},"base":base,"config":config})
                 .to_string();
         let original = fs::read(&file).unwrap();
         let lock = fs::OpenOptions::new()
@@ -176,7 +184,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         let external = format!("{config}\n");
         fs::write(&file, &external).unwrap();
         let stale =
-            json!({"format":"midi_v2","secret":{"action":"keep"},"base":base,"config":initial});
+            json!({"format":"midi_v3","secret":{"action":"keep"},"base":base,"config":initial});
         assert_eq!(
             call(&app, "/api/config/apply", Some(stale.to_string()), 409).await["error"],
             "conflict"
@@ -186,7 +194,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
             call(
                 &app,
                 "/api/config/reapply",
-                Some(json!({"format":"midi_v2","base":base}).to_string()),
+                Some(json!({"format":"midi_v3","base":base}).to_string()),
                 409
             )
             .await["error"],
@@ -197,7 +205,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         let new = blocked.local_addr().unwrap();
         config["osc"]["receive"]["port"] = json!(new.port());
         let view = call(&app, "/api/config", None, 200).await;
-        let change = json!({"format":"midi_v2","secret":{"action":"keep"},"base":{"generation":2,"revision":view["revision"]},"config":config});
+        let change = json!({"format":"midi_v3","secret":{"action":"keep"},"base":{"generation":2,"revision":view["revision"]},"config":config});
         let failed = call(&app, "/api/config/apply", Some(change.to_string()), 409).await;
         assert_eq!(
             failed["revision"],
@@ -220,7 +228,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         let retry = call(
             &app,
             "/api/config/reapply",
-            Some(json!({"format":"midi_v2","base":base}).to_string()),
+            Some(json!({"format":"midi_v3","base":base}).to_string()),
             200,
         )
         .await;
@@ -230,7 +238,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert!(UdpSocket::bind(old).is_ok());
         // Second editor: unchanged file but stale applied generation.
         let stale =
-            json!({"format":"midi_v2","secret":{"action":"keep"},"base":base,"config":initial});
+            json!({"format":"midi_v3","secret":{"action":"keep"},"base":base,"config":initial});
         assert_eq!(
             call(&app, "/api/config/apply", Some(stale.to_string()), 409).await["error"],
             "conflict"
@@ -273,7 +281,7 @@ async fn credential_edits_are_private_transactional_and_bound_to_disk() {
     let core = crate::core::run_in(folder.clone(), &status, &mut stop, &mut halt, rx);
     let update = |view: &Value, secret: Value| {
         json!({
-            "format":"midi_v2","base":{"generation":view["generation"],"revision":view["revision"]},
+            "format":"midi_v3","base":{"generation":view["generation"],"revision":view["revision"]},
             "config":view["config"],"secret":secret
         })
     };

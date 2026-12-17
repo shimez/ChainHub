@@ -1,6 +1,95 @@
 use super::{ConfigError, check_name};
+use crate::value::{Value, ValueSource};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Output {
+    Default {},
+    Device { output_id: Uuid },
+}
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SendAction {
+    pub(super) output: Output,
+    pub(super) message: Voice,
+    #[serde(flatten)]
+    pub(super) values: std::collections::BTreeMap<&'static str, ValueSource>,
+}
+impl SendAction {
+    pub fn target(&self, s: &Settings) -> Option<Uuid> {
+        match self.output {
+            Output::Default {} => s.default_output_id,
+            Output::Device { output_id } => Some(output_id),
+        }
+    }
+    fn fields(&self) -> impl Iterator<Item = (&'static str, i32, i32)> {
+        self.message
+            .fields()
+            .iter()
+            .map(|&(k, min, max)| (k, if k == "velocity" { 0 } else { min }, max))
+    }
+    pub(super) fn validate(&self, s: &Settings, p: &str, depth: usize) -> Result<(), ConfigError> {
+        if !s.outputs.iter().any(|d| Some(d.id) == self.target(s)) {
+            return Err(ConfigError::new(
+                format!("{p}.output"),
+                "Settingsで既定出力を設定するか、登録済み出力を選択してください",
+            ));
+        }
+        for (k, min, max) in self.fields() {
+            match &self.values[k] {
+                ValueSource::Fixed { value } if !matches!(value,Value::Int32(n) if (min..=max).contains(n)) =>
+                {
+                    return Err(ConfigError::new(
+                        format!("{p}.{k}.value.value"),
+                        format!("Int32 {min}～{max}"),
+                    ));
+                }
+                ValueSource::LoopIndex if depth == 0 => {
+                    return Err(ConfigError::new(
+                        format!("{p}.{k}.source"),
+                        crate::value::ResolveError::LoopScope,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    pub fn resolve(&self, input: &[Value], index: Option<&Value>) -> Result<u32, String> {
+        let mut data = [0; 3];
+        for ((k, min, max), slot) in self.fields().zip(&mut data) {
+            match self.values[k]
+                .resolve_in(input, index)
+                .map_err(|e| format!("{k}: {e}"))?
+            {
+                Value::Int32(n) if (min..=max).contains(n) => *slot = *n,
+                _ => return Err(format!("{k}: Int32 {min}～{max} が必要です")),
+            }
+        }
+        let [ch, a, b] = data;
+        let status = match self.message {
+            Voice::NoteOff => 0x80,
+            Voice::NoteOn => 0x90,
+            Voice::PolyPressure => 0xa0,
+            Voice::ControlChange => 0xb0,
+            Voice::ProgramChange => 0xc0,
+            Voice::ChannelPressure => 0xd0,
+            Voice::PitchBend => 0xe0,
+        };
+        let (a, b) = if self.message == Voice::PitchBend {
+            ((a + 8192) & 127, (a + 8192) >> 7)
+        } else {
+            (a, b)
+        };
+        Ok(u32::from_le_bytes([
+            status | (ch - 1) as u8,
+            a as u8,
+            b as u8,
+            0,
+        ]))
+    }
+}
 
 pub const LIMIT: usize = 16;
 
@@ -186,6 +275,101 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::config::RawConfig;
+    use serde_json::json;
+    #[test]
+    fn send_voice_bytes_and_strict_sources() {
+        use crate::config::{Action, ValidatedConfig};
+        let id = Uuid::new_v4();
+        let mut cfg = json!(RawConfig::default());
+        cfg["midi"]["outputs"] = json!([{"id":id,"name":"off","binding":{"kind":"manual"}}]);
+        cfg["midi"]["default_output_id"] = json!(id);
+        cfg["chains"] =
+            json!([{"id":Uuid::new_v4(),"name":"caller","retrigger":"ignore","actions":[]}]);
+        let fixed = |x: i32| json!({"source":"fixed","value":{"type":"int32","value":x}});
+        for (voice, ch, values, word) in [
+            (
+                "note_off",
+                1,
+                json!({"note":fixed(60),"release_velocity":fixed(127)}),
+                0x7f3c80,
+            ),
+            (
+                "note_on",
+                16,
+                json!({"note":fixed(127),"velocity":fixed(0)}),
+                0x7f9f,
+            ),
+            (
+                "poly_pressure",
+                1,
+                json!({"note":fixed(1),"pressure":fixed(2)}),
+                0x0201a0,
+            ),
+            (
+                "control_change",
+                16,
+                json!({"controller":fixed(7),"value":fixed(64)}),
+                0x4007bf,
+            ),
+            ("program_change", 1, json!({"program":fixed(127)}), 0x7fc0),
+            (
+                "channel_pressure",
+                16,
+                json!({"pressure":fixed(64)}),
+                0x40df,
+            ),
+            ("pitch_bend", 1, json!({"bend":fixed(-8192)}), 0xe0),
+            ("pitch_bend", 16, json!({"bend":fixed(0)}), 0x4000ef),
+            ("pitch_bend", 1, json!({"bend":fixed(8191)}), 0x7f7fe0),
+        ] {
+            let mut a = values;
+            a["kind"] = json!("midi");
+            a["message"] = json!(voice);
+            a["channel"] = fixed(ch);
+            a["output"] = json!({"mode":"default"});
+            cfg["chains"][0]["actions"] = json!([a]);
+            let parsed = ValidatedConfig::from_json(&cfg.to_string()).unwrap();
+            let Action::Midi(send) = &parsed.config().chains[0].actions[0] else {
+                panic!()
+            };
+            assert_eq!(send.resolve(&[], None).unwrap(), word);
+            assert_eq!(
+                serde_json::to_value(parsed.config()).unwrap()["chains"][0]["actions"][0],
+                a
+            );
+        }
+        let reject = |cfg: &serde_json::Value| {
+            assert!(ValidatedConfig::from_json(&cfg.to_string()).is_err())
+        };
+        for (k, v) in [
+            ("bend", fixed(8192)),
+            ("bend", fixed(-8193)),
+            ("channel", fixed(0)),
+            ("channel", fixed(17)),
+            ("note", fixed(0)),
+            ("bend", json!({"source":"loop_index"})),
+            (
+                "bend",
+                json!({"source":"fixed","value":{"type":"float32","value":1}}),
+            ),
+            ("output", json!({"mode":"default","output_id":id})),
+            (
+                "output",
+                json!({"mode":"device","output_id":Uuid::new_v4()}),
+            ),
+        ] {
+            let mut bad = cfg.clone();
+            bad["chains"][0]["actions"][0][k] = v;
+            reject(&bad);
+        }
+        cfg["midi"]["default_output_id"] = json!(null);
+        reject(&cfg);
+        cfg["chains"][0]["actions"][0]["output"] = json!({"mode":"device","output_id":id});
+        cfg["chains"][0]["actions"][0]["bend"] = json!({"source":"loop_index"});
+        let callee = cfg["chains"][0]["id"].clone();
+        cfg["chains"].as_array_mut().unwrap().push(json!({"id":Uuid::new_v4(),"name":"outer","retrigger":"ignore","actions":[{"kind":"loop","count":fixed(2),"actions":[{"kind":"call_chain","chain_id":callee}]}]}));
+        reject(&cfg);
+    }
     #[test]
     fn legacy_disk_and_strict_editor() {
         let mut legacy = serde_json::to_value(RawConfig::default()).unwrap();

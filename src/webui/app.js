@@ -1,6 +1,6 @@
 import {api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
-import {obs,voices,midiFields,midiMatch,limits} from "./config.js";
+import {obs,voices,midiFields,midiMatch,limits,midiAction} from "./config.js";
 import * as OBS from "./obs.js";
 
 let saved, draft, base, appliedSettings;
@@ -16,6 +16,7 @@ const main = $("main");
 const dialog = $("dialog");
 const tabs = {chains:"Action Chains",triggers:"Triggers",settings:"Settings"};
 const paths = {
+  MIDI:"M3 5h18v14H3z M9 5v14M15 5v14M8 5v8h2V5M14 5v8h2V5",
   OBS:"M3 5h18v14H3z M10 9l5 3-5 3z",
   chains:"M10 13a5 5 0 0 0 7 .1l4-4a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7-.1l-4 4a5 5 0 0 0 7 7l2-2",
   triggers:"M13 2 4 14h7l-1 8 10-13h-8z",
@@ -152,6 +153,7 @@ const argText = arg => arg.source === "Loop Index" ? arg.source : arg.source ===
   arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
 function summary(a) {
   if (a.kind === "OBS") return OBS.summary(a,argText);
+  if (a.kind === "MIDI") return `${voices[a.message][0]} · ${midiFields(a.message).map(k=>`${fieldTitle(k)} ${argText(a.values[k])}`).join(" · ")} → ${a.output ? draft.settings.midi.outputs.find(d=>d.id===a.output)?.name || "登録なし" : "既定出力"}`;
   if (a.kind === "Call Chain") {
     const target = draft.chains.find(c => c.id === a.target);
     return target ? title(target,draft.chains) : "呼び出し先を選択してください";
@@ -184,9 +186,36 @@ function argumentsEditor(item, isTrigger = false, parent = "") {
       ${tool(`removeArg:${i}`,"引数を削除","close")}</div>`).join("")}
     ${button("addArg","引数を追加","plus","mini")}`;
 }
+const sendLimits=k=>k==="velocity" ? [0,127] : limits(k);
+function outputHint(a) {
+  const m=draft.settings.midi,id=a.output||m.default_output_id;
+  const d=m.outputs.find(x=>x.id===id);
+  if(!d) return "Settings → MIDI Devices で既定出力を設定するか、登録済みの出力を選択してください。";
+  if(!m.enabled) return "MIDI は無効です。送信するには Settings で有効にしてください。";
+  const active=appliedSettings?.midi.outputs.find(x=>x.id===id);
+  if(JSON.stringify(active?.binding)!==JSON.stringify(d.binding)) return "登録の変更は保存・適用後に反映されます。";
+  const state=runtime?.generation===base.generation && runtime.midi?.devices.find(x=>x.id===id)?.state;
+  return state==="接続済み" ? "出力デバイスは接続済みです。" : `${state||"接続状態未確認"}。未接続でも保存できます。送信前に Settings → MIDI Devices で接続を確認してください。`;
+}
+function sendEditor(a,parent) {
+  const m=draft.settings.midi;
+  const options=m.outputs.map((d,i)=>[d.id,`${i+1}. ${display(d)}`]);
+  if(a.output && !options.some(([id])=>id===a.output)) options.push([a.output,"登録が削除されています"]);
+  options.unshift(["",`既定出力 · ${m.outputs.find(d=>d.id===m.default_output_id)?.name||"未設定"}`]);
+  return `<div class="fields">${field(a,"output","MIDI出力",options)}
+    ${field(a,"message","メッセージ",Object.entries(voices).map(([id,[name]])=>[id,name]))}</div>
+    <p class="hint">既定出力は Settings の選択に従います。個別指定はこの Action だけに適用します。<br><span id="midi-output-hint">${esc(outputHint(a))}</span></p>
+    ${midiFields(a.message).map(k=>{
+      const v=a.values[k],label=`${fieldTitle(k)}（${sendLimits(k).join("～")}）`;
+      return `<div class="fields">${field(v,"source",label,sources(v,parent))}
+        ${v.source==="Loop Index" ? indexHint(parent) : v.source==="Input Argument" ? field(v,"index","参照番号（1始まり・Int32）") : field(v,"value",`${fieldTitle(k)} の値`)}</div>`;
+    }).join("")}
+    <p class="hint">${a.message==="note_on" ? "Velocity 0 も Note On として送信します。" : ""}値はすべて Int32 です。送信 API の成功後に次へ進みます。受信側の処理や発音は確認しません。</p>`;
+}
 function details(a, references, path) {
   if (a.kind === "OBS") return OBS.editor(a,path,field,button);
   const parent = parentPath(path);
+  if(a.kind==="MIDI") return sendEditor(a,parent);
   if (a.kind === "Loop") {
     const v = a.count;
     return `<div class="fields">${field(v,"source","回数の指定",["Fixed Value","Input Argument"])}
@@ -669,7 +698,7 @@ function moveDialog(from) {
 }
 function addAction(parent = "") {
   showDialog("Actionを追加","",null);
-  for (const action of [osc("/",fixed()),obs(),wait("500"),stop(),callChain(),loop()]) {
+  for (const action of [osc("/",fixed()),obs(),midiAction(),wait("500"),stop(),callChain(),loop()]) {
     const option = document.createElement("button");
     option.innerHTML = icon(action.kind) + action.kind;
     if (action.kind === "Loop" && depth(parent) >= maxDepth) {
@@ -734,6 +763,7 @@ main.oninput = e => {
     obsStatus();
   }
   const card = e.target.closest(".card");
+  if(card && obj.kind==="MIDI" && key==="message") obj.values=midiAction(obj.message,obj.output,obj.values.channel).values;
   if (card && at(card.dataset.index).kind === "OBS") {
     if (key === "selected") {
       const path = card.dataset.index;
@@ -1004,6 +1034,8 @@ async function status(details = false) {
     runtime = s;
     const hint=$("#midi-trigger-hint");
     if(hint) hint.textContent=inputHint(current());
+    const output=$("#midi-output-hint");
+    if(output) output.textContent=outputHint(at(output.closest(".card").dataset.index));
     obsStatus();
     stopped = !s.receiving;
     const settings = s.generation === base?.generation && appliedSettings;
@@ -1016,6 +1048,7 @@ async function status(details = false) {
     if (details) showDialog("動作状態", [
       `${reception} ${address}`, phase, s.busy ? "設定処理中" : "",
       OBS.diagnostic(s),
+      s.midi?.action_error ? `直近のMIDI Action診断：${s.midi.action_error}` : "",
       `実行中の起点Chain：${s.active}（内部呼び出しを除く）`,
       `OSC受信：${s.received}（不正：${s.invalid}）`,
       `ログ：${s.log_error || "正常"}・欠落 ${s.log_drops} 件${s.log_dropping ? "（欠落中）" : ""}`,
@@ -1042,7 +1075,7 @@ async function load() {
     if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
     // Never bind an older draft to a new revision on a partial decode failure.
     unsupported = true;
-    if (view.format !== "midi_v2") throw new Error("未対応の設定形式です。");
+    if (view.format !== "midi_v3") throw new Error("未対応の設定形式です。");
     const disk = decode(view.config);
     const applied = view.applied && decode(view.applied);
     unsupported = false;
@@ -1080,6 +1113,11 @@ function inputIssue(item, key, message, names) {
   const port = "ポートには1～65,535の整数を入力してください。";
   const ip = "送信先をIPv4形式（例：127.0.0.1）で入力してください。";
   if (item.kind === "OBS") return OBS.issue(item,key);
+  if(item.kind==="MIDI" && item.values) {
+    const [k,part]=key.split(".");
+    if(k==="output") return issue("output","Settings で既定出力を設定するか、登録済み出力を選んでください。");
+    if(item.values[k]) return issue(part,part==="source" ? "Loop 内で指定してください。" : part==="index" ? "1以上の引数番号を指定してください。" : `${sendLimits(k).join("～")} の整数を指定してください。`,item.values[k]);
+  }
   if(item.kind==="MIDI" && key.startsWith("match.")){
     const [,k,part]=key.split(".");
     if(k==="input_id") return issue("input","Settingsで登録したMIDI入力を選択してください。");
@@ -1181,13 +1219,13 @@ async function submit(retry) {
         notice(warning);
         return;
       }
-      change = {format:"midi_v2",base,config:encode(draft)};
+      change = {format:"midi_v3",base,config:encode(draft)};
       await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
     }
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await (retry ? api("config/reapply",JSON.stringify({format:"midi_v2",base})) : OBS.post("config/apply",change));
+      result = await (retry ? api("config/reapply",JSON.stringify({format:"midi_v3",base})) : OBS.post("config/apply",change));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
         // Inspect but never rebase or replay an ambiguous publication.

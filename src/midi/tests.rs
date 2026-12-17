@@ -9,13 +9,22 @@ fn device(p: &Port) -> Device {
     }
 }
 
-pub(crate) fn simulated_input() -> (Arc<Midi>, Device, impl Fn(u32)) {
+fn simulated_input() -> (Arc<Midi>, Device, impl Fn(u32)) {
+    let (m, d, _, g) = simulated_io();
+    (m, d, move |word| g.input(word))
+}
+
+pub(crate) fn simulated_io() -> (Arc<Midi>, Device, Device, Arc<Gates>) {
     let driver = Arc::new(Fake::default());
     let p = port(0, true);
-    driver.ports.lock().unwrap().push(p.clone());
-    (Midi::with(driver.clone()), device(&p), move |word| {
-        receive(driver.state.key.load(SeqCst), word, 0)
-    })
+    let out = port(0, false);
+    *driver.ports.lock().unwrap() = vec![p.clone(), out.clone()];
+    (
+        Midi::with(driver.clone()),
+        device(&p),
+        device(&out),
+        driver.state.clone(),
+    )
 }
 
 fn routes(cfg: &Settings, filters: Vec<(usize, Value, bool)>) -> Value {
@@ -363,16 +372,20 @@ struct Fake {
     state: Arc<Gates>,
 }
 #[derive(Default)]
-struct Gates {
+pub(crate) struct Gates {
+    pub code: AtomicUsize,
     key: AtomicUsize,
     occupied: AtomicBool,
     opens: AtomicUsize,
-    holding: AtomicBool,
-    sent: Mutex<Vec<(u32, u32)>>,
+    pub holding: AtomicBool,
+    pub sent: Mutex<Vec<(u32, u32)>>,
     stall: AtomicUsize,
     entered: AtomicUsize,
 }
 impl Gates {
+    pub fn input(&self, word: u32) {
+        receive(self.key.load(SeqCst), word, 0)
+    }
     fn call(&self, step: usize) {
         if self.stall.load(SeqCst) != step {
             return;
@@ -420,7 +433,7 @@ impl Handle for Mock {
         while self.0 == 0 && self.1.holding.load(SeqCst) {
             thread::park_timeout(Duration::from_millis(2))
         }
-        0
+        self.1.code.load(SeqCst) as u32
     }
 }
 async fn until(mut ok: impl FnMut() -> bool) {
@@ -601,6 +614,93 @@ async fn ambiguous_disconnected_occupied_and_renumbered() {
     until(|| connected(&m, 1)).await;
     assert_ne!(old, f.state.key.load(SeqCst));
     assert!(m.shutdown(Instant::now() + SECOND).await);
+}
+
+#[tokio::test]
+async fn receipts_do_not_survive_reuse_disconnect_or_stall() {
+    let (m, _, out, g) = simulated_io();
+    let cfg = Settings {
+        enabled: true,
+        outputs: vec![out.clone()],
+        ..Default::default()
+    };
+    let send = |generation, id| {
+        m.submit(
+            Request {
+                generation,
+                id,
+                output: out.id,
+                root: Uuid::nil(),
+                execution: 1,
+            },
+            0x123490,
+        )
+    };
+    m.apply(1, &cfg);
+    until(|| connected(&m, 1)).await;
+    let first = send(1, 1).unwrap();
+    until(|| first.result() == Some(Outcome::Success)).await;
+    m.apply(2, &cfg);
+    assert!(!m.current(&first));
+    assert!(send(1, 2).is_err());
+    let second = send(2, 2).unwrap();
+    assert_eq!(first.connection(), second.connection());
+    until(|| second.result() == Some(Outcome::Success)).await;
+    g.holding.store(true, SeqCst);
+    let active = send(2, 3).unwrap();
+    until(|| g.sent.lock().unwrap().len() == 3).await;
+    let queued = send(2, 4).unwrap();
+    let stopped = send(2, 5).unwrap();
+    for id in 6..260 {
+        send(2, id).unwrap();
+    }
+    assert!(send(2, 260).is_err());
+    assert_eq!(stopped.cancel(), Outcome::Cancelled);
+    let replacement = send(2, 261).unwrap();
+    assert_eq!(active.cancel(), Outcome::Unknown);
+    {
+        let s = m.state.lock().unwrap();
+        let j = &s.jobs[0];
+        let limit = j.service(Instant::now()).unwrap();
+        // The API watchdog survives root cancellation.
+        j.service(limit - Duration::from_nanos(1));
+        assert!(j.live());
+        j.service(limit);
+        assert!(!j.live());
+    }
+    assert_eq!(queued.result(), Some(Outcome::Disconnected));
+    assert_eq!(replacement.result(), Some(Outcome::Disconnected));
+    assert!(!m.current(&second));
+    assert!(send(2, 6).is_err());
+    g.holding.store(false, SeqCst);
+    until(|| connected(&m, 1)).await;
+    assert_eq!(active.result(), Some(Outcome::Unknown));
+    assert_eq!(g.sent.lock().unwrap().len(), 3);
+    let last = send(2, 7).unwrap();
+    assert_ne!(last.connection(), active.connection());
+    until(|| last.result() == Some(Outcome::Success)).await;
+    assert!(!m.current(&second));
+    g.holding.store(true, SeqCst);
+    let in_flight = send(2, 262).unwrap();
+    until(|| g.sent.lock().unwrap().len() == 5).await;
+    let waiting = send(2, 263).unwrap();
+    m.apply(
+        3,
+        &Settings {
+            enabled: true,
+            outputs: vec![Device {
+                binding: Binding::Manual {},
+                ..out.clone()
+            }],
+            ..Default::default()
+        },
+    );
+    assert!(send(3, 8).is_err());
+    assert_eq!(in_flight.result(), Some(Outcome::Unknown));
+    assert_eq!(waiting.result(), Some(Outcome::Disconnected));
+    g.holding.store(false, SeqCst);
+    assert!(m.shutdown(Instant::now() + SECOND).await);
+    assert_eq!(g.sent.lock().unwrap().len(), 5);
 }
 
 #[tokio::test]

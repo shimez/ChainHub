@@ -466,7 +466,10 @@ async fn interrupted_root_runs_and_stale_results() {
 #[tokio::test]
 async fn midi_and_osc_share_roots_calls_and_obs_completion() {
     let mut f = Fixture::new().await;
-    let (midi, device, send_midi) = crate::midi::tests::simulated_input();
+    let (midi, device, output, gates) = crate::midi::tests::simulated_io();
+    let send_midi = |word| gates.input(word);
+    f.config["midi"]["outputs"] = json!([output]);
+    f.config["midi"]["default_output_id"] = json!(output.id);
     f.config["midi"]["enabled"] = json!(true);
     f.config["midi"]["inputs"] = json!([device]);
     let child = f.chain(
@@ -474,6 +477,7 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         "ignore",
         json!([
             {"kind":"obs","operation":"pause_record"},
+            {"kind":"midi","message":"control_change","output":{"mode":"default"},"channel":arg(1),"controller":arg(2),"value":arg(3)},
             {"kind":"osc","address":"/args","arguments":[arg(1),arg(2),arg(3)]}
         ]),
     );
@@ -512,7 +516,7 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
     let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
     let driver = async {
         let mut peer = f.peer(&status).await;
-        until(|| status.midi.snapshot()["devices"][0]["state"] == "接続済み").await;
+        until(|| (0..2).all(|i| status.midi.snapshot()["devices"][i]["state"] == "接続済み")).await;
         let serial = status.midi.snapshot()["devices"][0]["connection"].clone();
         let blocked = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let mut bad = f.config.clone();
@@ -536,6 +540,7 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         let msg = osc::decode(&buf[..n]).unwrap();
         assert_eq!(msg.address, "/args");
         assert_eq!(msg.arguments, [16, 7, 64].map(Value::Int32));
+        assert_eq!(*gates.sent.lock().unwrap(), [(0, 0x4007bf)]);
         f.trigger("/restart", vec![Value::Int32(1), Value::Int32(60000)])
             .await;
         f.output("/started").await;
@@ -549,6 +554,103 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         exit.send_replace(true);
     };
     timeout(Duration::from_secs(8), async { tokio::join!(core, driver) })
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+}
+#[tokio::test]
+async fn osc_to_midi_waits_for_api_and_revokes_previous_runs() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut f = Fixture::new().await;
+    f.config["obs"]["enabled"] = json!(false);
+    let (midi, _, out, g) = crate::midi::tests::simulated_io();
+    f.config["midi"]["enabled"] = json!(true);
+    f.config["midi"]["outputs"] = json!([out]);
+    let send = json!({"kind":"midi","message":"note_on","output":{"mode":"device","output_id":out.id},"channel":arg(1),"note":arg(2),"velocity":arg(3)});
+    f.chain(
+        "/play",
+        "restart",
+        json!([send,{"kind":"osc","address":"/after","arguments":[arg(2)]}]),
+    );
+    let program = json!({"kind":"midi","message":"program_change","output":send["output"],"channel":arg(1),"program":{"source":"loop_index"}});
+    let two = fixed("int32", json!(2));
+    f.chain("/loop","ignore",json!([{"kind":"loop","count":two,"actions":[{"kind":"loop","count":two,"actions":[program]}]},marker("/done")]));
+    f.chain(
+        "/stop",
+        "ignore",
+        json!([{"kind":"stop_all_chains"},marker("/stopped")]),
+    );
+    f.chain("/barrier", "ignore", json!([marker("/ok")]));
+    f.save();
+    let mut status = Status::new(|| {});
+    Arc::get_mut(&mut status).unwrap().midi = midi;
+    let (exit, mut stop) = watch::channel(false);
+    let (tray, mut halt) = mpsc::channel(1);
+    let (_tx, rx) = mpsc::channel(1);
+    let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+    let driver = async {
+        until(|| status.midi.snapshot()["devices"][0]["state"] == "接続済み").await;
+        let args = |note| vec![Value::Int32(16), Value::Int32(note), Value::Int32(0)];
+        for bad in [
+            vec![],
+            args(128),
+            vec![db(1.), Value::Int32(2), Value::Int32(3)],
+        ] {
+            f.trigger("/play", bad).await;
+            f.trigger("/barrier", vec![]).await;
+            f.output("/ok").await;
+        }
+        assert!(g.sent.lock().unwrap().is_empty());
+        g.holding.store(true, SeqCst);
+        f.trigger("/play", args(60)).await;
+        until(|| g.sent.lock().unwrap().len() == 1).await;
+        for note in [61, 62] {
+            f.trigger("/play", args(note)).await;
+            f.trigger("/barrier", vec![]).await;
+            f.output("/ok").await;
+        }
+        g.holding.store(false, SeqCst);
+        let mut buf = [0; 128];
+        let len = f.udp.recv(&mut buf).await.unwrap();
+        let msg = osc::decode(&buf[..len]).unwrap();
+        assert_eq!(msg.address, "/after");
+        assert_eq!(msg.arguments, [Value::Int32(62)]);
+        assert_eq!(*g.sent.lock().unwrap(), [(0, 0x3c9f), (0, 0x3e9f)]);
+        g.code.store(1, SeqCst);
+        f.trigger("/play", args(63)).await;
+        until(|| {
+            status.midi.snapshot()["devices"][0]["failed"] == 1 && status.snapshot().active == 0
+        })
+        .await;
+        g.code.store(0, SeqCst);
+        g.holding.store(true, SeqCst);
+        f.trigger("/play", args(64)).await;
+        until(|| g.sent.lock().unwrap().len() == 4).await;
+        tray.send(()).await.unwrap();
+        until(|| status.snapshot().active == 0).await;
+        g.holding.store(false, SeqCst);
+        f.trigger("/loop", vec![Value::Int32(1)]).await;
+        f.output("/done").await;
+        assert_eq!(
+            g.sent.lock().unwrap()[4..],
+            [(0, 0x1c0), (0, 0x2c0), (0, 0x1c0), (0, 0x2c0)]
+        );
+        g.holding.store(true, SeqCst);
+        f.trigger("/play", args(65)).await;
+        until(|| g.sent.lock().unwrap().len() == 9).await;
+        f.trigger("/loop", vec![Value::Int32(1)]).await;
+        until(|| status.snapshot().active == 2).await;
+        f.trigger("/stop", vec![]).await;
+        f.output("/stopped").await;
+        g.holding.store(false, SeqCst);
+        until(|| status.midi.snapshot()["devices"][0]["ok"] == 8).await;
+        f.trigger("/barrier", vec![]).await;
+        f.output("/ok").await;
+        assert_eq!(g.sent.lock().unwrap().len(), 9);
+        exit.send_replace(true);
+    };
+    timeout(Duration::from_secs(6), async { tokio::join!(core, driver) })
         .await
         .unwrap()
         .0

@@ -89,6 +89,11 @@ export const voices = {
   channel_pressure:["Channel Pressure","pressure"]
 };
 export const midiFields = message => ["channel",...voices[message].slice(1)];
+export function midiAction(message="note_on",output="",channel=fixed()) {
+  const values=Object.fromEntries(midiFields(message).map(k=>[k,k==="channel" ? channel :
+    fixed("Int32",({note:"60",velocity:"100",controller:"1"})[k] ?? "0")]));
+  return {kind:"MIDI",message,output,values};
+}
 export const limits = key => key==="bend" ? [-8192,8191] : key==="channel" ? [1,16] : [key==="velocity" ? 1 : 0,127];
 export function midiMatch(message,from={}) {
   return Object.fromEntries(midiFields(message).map(key=>{
@@ -121,6 +126,11 @@ function readSource(v) {
 function readAction(a) {
   switch (a.kind) {
     case "obs": return readObs(a);
+    case "midi": {
+      const item=midiAction(a.message,a.output.mode==="default" ? "" : a.output.output_id);
+      for(const k of midiFields(a.message)) item.values[k]=readSource(a[k]);
+      return item;
+    }
     case "stop_all_chains": return stop();
     case "call_chain": return callChain(a.chain_id);
     case "loop": return loop(readSource(a.count),a.actions.map(readAction));
@@ -179,6 +189,12 @@ function writeSource(arg) {
   }
 }
 function writeAction(a) {
+  if(a.kind==="MIDI") {
+    const output=a.output ? {mode:"device",output_id:a.output} : {mode:"default"};
+    const item={kind:"midi",message:a.message,output};
+    for(const k of midiFields(a.message)) item[k]=writeSource(a.values[k]);
+    return item;
+  }
   switch (a.kind) {
     case "OBS": return writeObs(a);
     case "Stop All Chains": return {kind:"stop_all_chains"};

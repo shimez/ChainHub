@@ -24,7 +24,7 @@ const PROBE: &str = "/api/obs/probe";
 const LIST: &str = "/api/obs/candidates";
 const DEVICES: &str = "/api/midi/devices";
 const CONNECT: &str = "/api/midi/connect";
-const FORMAT: &str = "midi_v2";
+const FORMAT: &str = "midi_v3";
 
 pub(super) fn takes_body(path: &str) -> bool {
     matches!(
@@ -305,7 +305,7 @@ async fn validate(State(api): State<Api>, body: Bytes) -> Response {
             return failure(
                 StatusCode::BAD_REQUEST,
                 "request",
-                "Expected midi_v2; reload WebUI",
+                "Expected midi_v3; reload WebUI",
             );
         }
         if matches!(change.secret, Intent::Replace { provided: false }) {
@@ -381,7 +381,7 @@ async fn apply(State(api): State<Api>, body: Bytes) -> Response {
         _ => failure(
             StatusCode::BAD_REQUEST,
             "request",
-            "Expected midi_v2 update with explicit secret action; reload WebUI",
+            "Expected midi_v3 update with explicit secret action; reload WebUI",
         ),
     }
 }
@@ -398,7 +398,7 @@ async fn reapply(State(api): State<Api>, body: Bytes) -> Response {
         _ => failure(
             StatusCode::BAD_REQUEST,
             "request",
-            "Expected midi_v2; reload WebUI",
+            "Expected midi_v3; reload WebUI",
         ),
     }
 }

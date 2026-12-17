@@ -1,3 +1,4 @@
+use super::action::Entry;
 use super::*;
 use std::sync::{RwLock, mpsc};
 
@@ -124,7 +125,8 @@ pub(super) struct Progress {
     pub isolated: bool,
     pub released: bool,
     pub error: Option<u32>,
-    queue: VecDeque<u32>,
+    queue: VecDeque<Arc<Entry>>,
+    active: Option<Arc<Entry>>,
     peak: usize,
     ok: u64,
     failed: u64,
@@ -150,8 +152,19 @@ impl Progress {
     }
     fn cancel(&mut self) {
         self.cancelled = true;
+        if let Some(entry) = &self.active {
+            entry.finish(Outcome::Disconnected);
+        }
+        self.drain();
+    }
+    fn drain(&mut self) {
         self.dropped += self.queue.len() as u64;
-        self.queue.clear();
+        for entry in self.queue.drain(..) {
+            entry.finish(Outcome::Disconnected);
+        }
+    }
+    pub fn remove(&mut self, entry: &Arc<Entry>) {
+        self.queue.retain(|e| !Arc::ptr_eq(e, entry));
     }
 }
 pub(super) struct Job {
@@ -183,6 +196,7 @@ impl Job {
             phase: Phase::Opening,
             deadline: Some(Instant::now() + SECOND * 2),
             cancelled: false,
+            active: None,
             isolated: false,
             released: false,
             error: None,
@@ -243,8 +257,7 @@ impl Job {
                 s.cancel();
                 return;
             }
-            s.dropped += s.queue.len() as u64;
-            s.queue.clear();
+            s.drain();
         }
     }
     pub fn reuse(&mut self, generation: u64) -> bool {
@@ -262,26 +275,59 @@ impl Job {
         self.generation = generation;
         true
     }
-    // Transport entry point. No production caller until MIDI Action / routing.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn enqueue(&self, generation: u64, serial: usize, word: u32) -> bool {
-        if self.input.is_some() || self.generation != generation || self.serial != serial {
-            return false;
+        self.serial == serial
+            && self
+                .submit(
+                    Request {
+                        generation,
+                        output: self.id,
+                        root: Uuid::nil(),
+                        execution: 0,
+                        id: 0,
+                    },
+                    word,
+                    Arc::default(),
+                )
+                .is_ok()
+    }
+    pub fn live(&self) -> bool {
+        let s = self.shared.lock().unwrap();
+        !s.cancelled && matches!(s.phase, Phase::Ready | Phase::Sending)
+    }
+    pub fn submit(
+        &self,
+        request: Request,
+        word: u32,
+        wake: Arc<Notify>,
+    ) -> Result<Receipt, &'static str> {
+        if self.input.is_some()
+            || self.generation != request.generation
+            || request.output != self.id
+        {
+            return Err("出力または設定世代が一致しません");
         }
-        let Some(msg) = decode(word) else {
-            return false;
-        };
+        let msg = decode(word).ok_or("不正なMIDIメッセージ")?;
         let mut s = self.shared.lock().unwrap();
         s.expire(Instant::now());
         if s.cancelled || !matches!(s.phase, Phase::Ready | Phase::Sending) || s.queue.len() == CAP
         {
             s.dropped += 1;
-            return false;
+            return Err(if s.queue.len() == CAP {
+                "出力キューが満杯です。送信頻度を下げてください"
+            } else {
+                "出力を利用できません。Settings で接続状態を確認してください"
+            });
         }
-        s.queue.push_back(msg.packed());
+        let entry = Entry::new(msg.packed(), request, self.serial, wake);
+        s.queue.push_back(entry.clone());
         s.peak = s.peak.max(s.queue.len());
         self.thread.thread().unpark();
-        true
+        Ok(Receipt {
+            entry,
+            owner: self.shared.clone(),
+        })
     }
     pub fn service(&self, now: Instant) -> Option<Instant> {
         let mut s = self.shared.lock().unwrap();
@@ -474,18 +520,29 @@ impl Owner {
                 if s.cancelled {
                     return None;
                 }
-                let Some(word) = s.queue.pop_front() else {
+                let Some(entry) = s.queue.pop_front() else {
                     drop(s);
                     thread::park();
                     continue;
                 };
-                s.begin(Phase::Sending, Instant::now());
+                let Some(now) = entry.start() else {
+                    s.dropped += 1;
+                    continue;
+                };
+                let word = entry.word;
+                s.active = Some(entry);
+                s.begin(Phase::Sending, now);
                 self.notify.notify_one();
                 word
             };
             let code = h.send(word);
             let mut s = self.shared.lock().unwrap();
-            let now = Instant::now();
+            let entry = s.active.take().unwrap();
+            let (_, now) = entry.finish(if code == 0 {
+                Outcome::Success
+            } else {
+                Outcome::Failed(code)
+            });
             s.expire(now);
             if code == 0 {
                 s.ok += 1
@@ -495,6 +552,7 @@ impl Owner {
             s.begin(Phase::Ready, now);
             self.notify.notify_one();
             if matches!(code, 2 | 5 | 6) {
+                s.cancel();
                 return Some(code);
             }
         }

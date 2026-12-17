@@ -62,6 +62,7 @@ pub struct OscConfig {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
+    Midi(midi::SendAction),
     Obs(ObsAction),
     Osc {
         address: String,
@@ -333,6 +334,7 @@ impl RawConfig {
             check_name(&chain.name, format!("{p}.name"))?;
             walk_actions(&chain.actions, &p, 0, &mut |action, p, depth| {
                 match action {
+                    Action::Midi(a) => a.validate(&self.midi, p, depth)?,
                     Action::Obs(action) => action.validate(p)?,
                     Action::CallChain { chain_id } => {
                         edges[i].push((*chain_id, format!("{p}.chain_id")))

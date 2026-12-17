@@ -854,6 +854,8 @@ async fn listen(
     let mut buffer = vec![0; 65536];
     let mut engine = Engine::resume(config, sequence.0, sequence.1);
     engine.attach_obs(lifecycle.obs.clone(), lifecycle.generation);
+    engine.midi = Some(status.midi.clone());
+    let mut completing = false;
     let mut terminal = None;
     let mut dispatch = None;
     let mut candidate = None;
@@ -905,6 +907,10 @@ async fn listen(
             if let Ok(event) = lifecycle.midi_rx.try_recv() {
                 log.record("WARN", "midi", event);
                 progress = true;
+            }
+            if completing || status.midi.completed.notified().now_or_never().is_some() {
+                completing = engine.finish_midi(log);
+                progress |= completing;
             }
             if engine.has_obs() && terminal.is_none() {
                 terminal = engine.next_obs().now_or_never();
@@ -1013,6 +1019,7 @@ async fn listen(
                     Some(event)=lifecycle.midi_rx.recv()=>log.record("WARN","midi",event),
                     _=status.midi.wake.notified(),if config.config().midi.enabled=>midi_pending=true,
                     done=engine.next_obs(),if observing=>terminal=Some(done),
+                    _=status.midi.completed.notified()=>completing=true,
                     result=receiver.readable()=>if let Err(e)=result{break 'service Err(e)},
                     _=async{tokio::time::sleep_until(deadline.unwrap().into()).await},if deadline.is_some()=>{},
                     result=sender.writable(),if writing=>if let Err(e)=result{engine.writable(|_,_|Err(e),log)},
