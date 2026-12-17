@@ -92,46 +92,109 @@ fn loopback(binding: &Binding) -> Option<Endpoint> {
         Binding::Pnp { port_key, .. } => port_key,
         _ => return None,
     };
-    fn property(path: &str, pid: u32, kind: u32) -> Option<Vec<u16>> {
-        let path: Vec<_> = path.encode_utf16().chain([0]).collect();
-        let key = DEVPROPKEY {
-            fmtid: windows_sys::core::GUID::from_u128(0x3f114a6a_11fa_4bd0_9d2c_6b7780cd80ad),
-            pid,
-        };
-        let mut data = vec![0u16; 2048];
-        let mut size = (data.len() * 2) as u32;
-        let mut ty = 0;
-        if unsafe {
-            CM_Get_Device_Interface_PropertyW(
-                path.as_ptr(),
-                &key,
-                &mut ty,
-                data.as_mut_ptr().cast(),
-                &mut size,
-                0,
-            )
-        } != 0
-            || ty != kind
-            || !size.is_multiple_of(2)
-        {
-            return None;
-        }
-        data.truncate(size as usize / 2);
-        Some(data)
+    resolve_loopback(path, property)
+}
+
+fn property(path: &str, pid: u32, kind: u32) -> Result<Vec<u16>, CONFIGRET> {
+    let path: Vec<_> = path.encode_utf16().chain([0]).collect();
+    let key = DEVPROPKEY {
+        fmtid: windows_sys::core::GUID::from_u128(0x3f114a6a_11fa_4bd0_9d2c_6b7780cd80ad),
+        pid,
+    };
+    let mut data = vec![0u16; 2048];
+    let mut size = (data.len() * 2) as u32;
+    let mut ty = 0;
+    let rc = unsafe {
+        CM_Get_Device_Interface_PropertyW(
+            path.as_ptr(),
+            &key,
+            &mut ty,
+            data.as_mut_ptr().cast(),
+            &mut size,
+            0,
+        )
+    };
+    if rc != CR_SUCCESS {
+        return Err(rc);
     }
-    let ump = text(&property(path, 52, DEVPROP_TYPE_STRING)?)?;
-    let transport = property(&ump, 1, DEVPROP_TYPE_GUID)?;
+    if ty != kind || !size.is_multiple_of(2) {
+        return Err(CR_INVALID_DATA);
+    }
+    data.truncate(size as usize / 2);
+    Ok(data)
+}
+
+fn resolve_loopback(
+    path: &str,
+    read: impl Fn(&str, u32, u32) -> Result<Vec<u16>, CONFIGRET>,
+) -> Option<Endpoint> {
+    // WinMM can expose the UMP interface itself. Only a missing association
+    // permits that interpretation; a failed or malformed query does not.
+    let associated = match read(path, 52, DEVPROP_TYPE_STRING) {
+        Ok(value) => Some(text(&value)?),
+        Err(CR_NO_SUCH_VALUE) => None,
+        Err(_) => return None,
+    };
+    let ump = associated.as_deref().unwrap_or(path);
+    let transport = read(ump, 1, DEVPROP_TYPE_GUID).ok()?;
     let bytes: Vec<_> = transport.into_iter().flat_map(u16::to_le_bytes).collect();
     if bytes != Uuid::from_u128(0x942bf02d_93c0_4ea8_b03e_d51156ca75e1).to_bytes_le() {
         return None;
     }
-    let pair = text(&property(&ump, 905, DEVPROP_TYPE_STRING)?)?;
+    let pair = text(&read(ump, 905, DEVPROP_TYPE_STRING).ok()?)?;
     let side_a = match ump.to_ascii_uppercase().split('#').nth(2)? {
         s if s.starts_with("MIDIU_LOOP_A_") => true,
         s if s.starts_with("MIDIU_LOOP_B_") => false,
         _ => return None,
     };
     Some(Endpoint { pair, side_a })
+}
+
+#[test]
+fn loopback_requires_confirmed_transport_pair_and_side() {
+    let a = r"\\?\swd#midisrv#midiu_loop_a_test#{interface}";
+    let b = r"\\?\swd#midisrv#midiu_loop_b_test#{interface}";
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let transport = vec![
+        0xf02d, 0x942b, 0x93c0, 0x4ea8, 0x3eb0, 0x11d5, 0xca56, 0xe175,
+    ];
+    let probe = |path: &str, link: Result<Vec<u16>, CONFIGRET>, guid: Vec<u16>, pair: &str| {
+        resolve_loopback(path, |p, id, ty| match (id, ty) {
+            (52, DEVPROP_TYPE_STRING) => link.clone(),
+            (1, DEVPROP_TYPE_GUID) => Ok(guid.clone()),
+            (905, DEVPROP_TYPE_STRING) if p == a => Ok(wide(pair)),
+            (905, DEVPROP_TYPE_STRING) => Ok(wide("other")),
+            _ => panic!("unexpected property"),
+        })
+    };
+    let expected = Some(Endpoint {
+        pair: "test".into(),
+        side_a: true,
+    });
+    assert_eq!(probe(b, Ok(wide(a)), transport.clone(), "test"), expected);
+    let missing = Err(CR_NO_SUCH_VALUE);
+    assert_eq!(
+        probe(a, missing.clone(), transport.clone(), "test"),
+        expected
+    );
+    assert_eq!(
+        probe(b, missing.clone(), transport.clone(), "test"),
+        Some(Endpoint {
+            pair: "other".into(),
+            side_a: false
+        })
+    );
+    for link in [
+        Err(CR_FAILURE),
+        Err(CR_INVALID_DATA),
+        Ok(wide("")),
+        Ok(vec![65]),
+    ] {
+        assert_eq!(probe(a, link, transport.clone(), "test"), None);
+    }
+    assert_eq!(probe(a, missing.clone(), vec![0; 8], "test"), None);
+    assert_eq!(probe(a, missing.clone(), transport.clone(), " "), None);
+    assert_eq!(probe("unknown", missing, transport, "test"), None);
 }
 fn port(input: bool, index: u32) -> Option<Port> {
     let n = index as usize;
