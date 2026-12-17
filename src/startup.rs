@@ -273,20 +273,36 @@ fn publish_with(
 }
 pub fn save(folder: &Path, json: &str) -> io::Result<()> {
     // This legacy internal save path has no credential intent or base revision.
-    // Never let it replace an OBS-bearing or unrecognized configuration.
+    // It cannot express the versioned editor contract (including convert-only files).
     let candidate = ValidatedConfig::from_json(json).map_err(io::Error::other)?;
     let legacy = |cfg: &RawConfig| {
-        fn has_obs(actions: &[crate::config::Action]) -> bool {
+        fn needs_versioned_update(actions: &[crate::config::Action]) -> bool {
             use crate::config::Action;
+            let converted = |source: &crate::value::ValueSource| {
+                matches!(
+                    source,
+                    crate::value::ValueSource::InputArgument {
+                        convert: Some(_),
+                        ..
+                    }
+                )
+            };
             actions.iter().any(|a| match a {
-                Action::Obs(_) => true,
-                Action::Loop { actions, .. } => has_obs(actions),
-                _ => false,
+                Action::Obs(_) | Action::Midi(_) => true,
+                Action::Loop { count, actions } => {
+                    converted(count) || needs_versioned_update(actions)
+                }
+                Action::Wait { duration_ms } => converted(duration_ms),
+                Action::Osc { arguments, .. } => arguments.iter().any(converted),
+                Action::CallChain { .. } | Action::StopAllChains => false,
             })
         }
         cfg.midi == Default::default()
             && cfg.obs == Default::default()
-            && !cfg.chains.iter().any(|c| has_obs(&c.actions))
+            && !cfg
+                .chains
+                .iter()
+                .any(|c| needs_versioned_update(&c.actions))
     };
     let path = folder.join("config.json");
     let disk = fs::read_to_string(&path)?;
@@ -298,7 +314,7 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
         )
     {
         return Err(io::Error::other(
-            "OBS or MIDI requires an explicit configuration update",
+            "OBS, MIDI or conversion requires an explicit configuration update",
         ));
     }
     publish(

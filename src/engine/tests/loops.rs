@@ -30,6 +30,46 @@ fn indices(e: &mut Engine<'_>, log: &mut Log) -> Vec<i32> {
 }
 
 #[test]
+fn converted_count_and_wait_are_checked_at_entry() {
+    use serde_json::json;
+    let mut raw = json!(config(vec![(Retrigger::Ignore, vec![repeat(1, vec![wait()])])]).config());
+    let cast = |index: usize| {
+        json!({"source":"input_argument","index":index,
+        "convert":{"kind":"cast","from":"float32","to":"int32"}})
+    };
+    let action = &mut raw["chains"][0]["actions"][0];
+    action["count"] = cast(1);
+    action["actions"][0]["duration_ms"] = cast(2);
+    let cfg = ValidatedConfig::from_json(&raw.to_string()).unwrap();
+    let id = cfg.config().chains[0].id();
+    let float = |n: i32| Value::Float32(chainhub::value::FiniteF32::new(n as f32).unwrap());
+    with_log(|log| {
+        let now = Instant::now();
+        for (n, ms) in [
+            (1, 1),
+            (10000, 3600000),
+            (0, 1),
+            (10001, 1),
+            (2, 0),
+            (2, 3600001),
+        ] {
+            let mut e = Engine::new(&cfg);
+            e.request(id, Rc::from([float(n), float(ms)]), log);
+            e.step(now, || false, no_send, log);
+            if (1..=10000).contains(&n) {
+                assert_eq!(e.runs[&id].current.iteration.as_ref().unwrap().count, n);
+                e.step(now, || false, no_send, log);
+                if (1..=3600000).contains(&ms) {
+                    assert_eq!(e.deadline(), Some(now + Duration::from_millis(ms as u64)));
+                    continue;
+                }
+            }
+            assert_eq!(e.counts(), [0; 4]);
+        }
+    });
+}
+
+#[test]
 fn fixed_and_dynamic_count_boundaries_send_once_per_index() {
     for n in [1, 10_000] {
         for action in [

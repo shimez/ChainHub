@@ -660,7 +660,7 @@ impl<'a> Engine<'a> {
                 }
             }
             Action::Loop { count, actions } => {
-                let count = match count.resolve(&run.input).and_then(Value::loop_count) {
+                let count = match count.resolve(&run.input).and_then(|v| v.loop_count()) {
                     Ok(n) => n,
                     Err(e) => return self.event(log, "ERROR", &run, e),
                 };
@@ -710,7 +710,7 @@ impl<'a> Engine<'a> {
             Action::Wait { duration_ms } => {
                 match duration_ms
                     .resolve_in(&run.input, run.current.index())
-                    .and_then(Value::wait_ms)
+                    .and_then(|v| v.wait_ms())
                 {
                     Ok(ms) => {
                         if self.debug() {
@@ -763,7 +763,7 @@ impl<'a> Engine<'a> {
                         ),
                     )
                 }
-                match osc::encode_values(address, values.iter().copied()) {
+                match osc::encode_values(address, values.iter().map(|v| v.as_ref())) {
                     Ok(bytes) => self.send(run, send, bytes, target.clone(), None, log),
                     Err(e) => self.event(log, "ERROR", &run, e),
                 }

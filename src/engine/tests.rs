@@ -8,6 +8,7 @@ mod loops;
 fn arg(n: usize) -> ValueSource {
     ValueSource::InputArgument {
         index: NonZeroUsize::new(n).unwrap(),
+        convert: None,
     }
 }
 fn input(i: i32) -> Rc<[Value]> {

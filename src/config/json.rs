@@ -1,7 +1,7 @@
 //! Keep each field's original JSON until its variant is known. Unlike parsing into
 //! serde_json::Value, this preserves duplicate keys and the original number tokens.
 use super::*;
-use crate::value::FiniteF32;
+use crate::value::{Conversion, FiniteF32, Kind, Number, Rule, Target, Test};
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde_json::value::RawValue;
 use std::collections::BTreeMap;
@@ -120,7 +120,97 @@ fn value(node: Node) -> Result<Value, ConfigError> {
     };
     o.finish(v)
 }
-fn source(node: Node) -> Result<ValueSource, ConfigError> {
+fn number(o: &mut Object, key: &str, kind: Kind) -> Result<Number, ConfigError> {
+    let n = o.take(key)?;
+    match kind {
+        Kind::Int32 => n.read().map(Number::Int),
+        Kind::Float32 => n
+            .text
+            .parse::<f32>()
+            .ok()
+            .and_then(FiniteF32::new)
+            .map(Number::Float)
+            .ok_or_else(|| ConfigError::new(n.path, "有限の Float32 が必要です")),
+        Kind::Bool => Err(ConfigError::new(n.path, "数値型が必要です")),
+    }
+}
+
+fn conversion(node: Node, target: Target) -> Result<Conversion, ConfigError> {
+    let mut o = node.object()?;
+    let from = o.take("from")?.string_enum()?;
+    let to = o.take("to")?.string_enum()?;
+    let tag = o.take("kind")?;
+    let rule = match tag.read::<String>()?.as_str() {
+        "cast" => Rule::Cast,
+        "linear" => Rule::Linear {
+            in_min: number(&mut o, "in_min", from)?,
+            in_max: number(&mut o, "in_max", from)?,
+            out_start: number(&mut o, "out_start", to)?,
+            out_end: number(&mut o, "out_end", to)?,
+            out_of_range: if o.fields.contains_key("out_of_range") {
+                Some(o.take("out_of_range")?.string_enum()?)
+            } else {
+                None
+            },
+        },
+        "bool" => {
+            let test = o.take("test")?;
+            Rule::Bool {
+                condition: match test.read::<String>()?.as_str() {
+                    "nonzero" => Test::Nonzero,
+                    "at_least" => Test::AtLeast {
+                        threshold: number(&mut o, "threshold", from)?,
+                    },
+                    _ => return Err(ConfigError::new(test.path, "unknown Bool test")),
+                },
+            }
+        }
+        _ => return Err(ConfigError::new(tag.path, "unknown conversion")),
+    };
+    o.finish(
+        Conversion::new(from, to, rule, target)
+            .map_err(|(field, e)| ConfigError::new(format!("{}.{field}", node.path), e))?,
+    )
+}
+
+/// Pure preview boundary. A bad plan is a validation error; a failed trial
+/// is an ordinary response and never participates in validation of a draft.
+pub fn preview(input: &str) -> Result<serde_json::Value, ConfigError> {
+    let mut o = Node {
+        text: input,
+        path: "$".into(),
+    }
+    .object()?;
+    let target = match o.read::<String>("target")?.as_str() {
+        "osc" => Target::Osc,
+        "wait" => Target::Wait,
+        "loop" => Target::Loop,
+        "muted" | "enabled" => Target::State,
+        "volume_db" => o.take("mode")?.string_enum::<obs::Volume>()?.target(),
+        "midi" => {
+            let message = o.take("message")?.string_enum::<midi::Voice>()?;
+            let key = o.read::<String>("field")?;
+            let (_, min, max) = message
+                .send_fields()
+                .find(|(name, ..)| *name == key)
+                .ok_or_else(|| ConfigError::new("field", "unknown MIDI parameter"))?;
+            Target::Midi(min, max)
+        }
+        _ => return Err(ConfigError::new("target", "unknown target")),
+    };
+    let plan = conversion(o.take("convert")?, target)?;
+    let sample = o.take("sample")?;
+    o.finish(())?;
+    let Ok(sample) = value(sample) else {
+        return Ok(serde_json::json!({"failure":"仮入力の型・数値を確認してください"}));
+    };
+    Ok(match plan.apply(&sample) {
+        Ok((result, clamped)) => serde_json::json!({"result":result,"clamped":clamped}),
+        Err(reason) => serde_json::json!({"failure":reason}),
+    })
+}
+
+fn source(node: Node, target: Target) -> Result<ValueSource, ConfigError> {
     let mut o = node.object()?;
     let tag = o.take("source")?;
     let s = match tag.read::<String>()?.as_str() {
@@ -130,6 +220,11 @@ fn source(node: Node) -> Result<ValueSource, ConfigError> {
         },
         "input_argument" => ValueSource::InputArgument {
             index: o.read("index")?,
+            convert: if o.fields.contains_key("convert") {
+                Some(Box::new(conversion(o.take("convert")?, target)?))
+            } else {
+                None
+            },
         },
         _ => return Err(ConfigError::new(tag.path, "unknown value source")),
     };
@@ -206,8 +301,8 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
             let output = o.read("output")?;
             let message: midi::Voice = o.read("message")?;
             let mut values = std::collections::BTreeMap::new();
-            for &(name, _, _) in message.fields() {
-                values.insert(name, source(o.take(name)?)?);
+            for (name, min, max) in message.send_fields() {
+                values.insert(name, source(o.take(name)?, Target::Midi(min, max))?);
             }
             Action::Midi(midi::SendAction {
                 output,
@@ -218,13 +313,13 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
         "loop" => {
             check_loop_depth(depth, &o.path)?;
             Action::Loop {
-                count: source(o.take("count")?)?,
+                count: source(o.take("count")?, Target::Loop)?,
                 actions: o.take("actions")?.array(|child| action(child, depth + 1))?,
             }
         }
         "osc" => Action::Osc {
             address: o.read("address")?,
-            arguments: o.take("arguments")?.array(source)?,
+            arguments: o.take("arguments")?.array(|n| source(n, Target::Osc))?,
             destination_override: if o.fields.contains_key("destination_override") {
                 Some(endpoint(o.take("destination_override")?)?)
             } else {
@@ -232,7 +327,7 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
             },
         },
         "wait" => Action::Wait {
-            duration_ms: source(o.take("duration_ms")?)?,
+            duration_ms: source(o.take("duration_ms")?, Target::Wait)?,
         },
         "stop_all_chains" => Action::StopAllChains,
         "call_chain" => Action::CallChain {
@@ -242,11 +337,30 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
     };
     o.finish(action)
 }
+fn fixed_name(node: Node) -> Result<obs::FixedName, ConfigError> {
+    let mut o = node.object()?;
+    let tag = o.take("source")?;
+    match tag.read::<String>()?.as_str() {
+        "fixed" => {}
+        "input_argument" => {
+            return Err(ConfigError::new(
+                &node.path,
+                "OBS操作対象名の入力引数指定は廃止されました。旧版等で固定名称に修正してください。",
+            ));
+        }
+        _ => return Err(ConfigError::new(tag.path, "expected fixed OBS name")),
+    }
+    let name = value(o.take("value")?)?;
+    o.finish(
+        obs::FixedName::new(name)
+            .map_err(|e| ConfigError::new(format!("{}.value", node.path), e))?,
+    )
+}
 fn obs_action(o: &mut Object<'_>) -> Result<ObsAction, ConfigError> {
     let tag = o.take("operation")?;
     Ok(match tag.read::<String>()?.as_str() {
         "set_current_program_scene" => ObsAction::SetCurrentProgramScene {
-            scene_name: source(o.take("scene_name")?)?,
+            scene_name: fixed_name(o.take("scene_name")?)?,
         },
         "set_scene_item_visibility" => {
             let mode = o.take("mode")?;
@@ -256,7 +370,7 @@ fn obs_action(o: &mut Object<'_>) -> Result<ObsAction, ConfigError> {
                 scene_item_id: o.read("scene_item_id")?,
                 visibility: match mode.read::<String>()?.as_str() {
                     "set" => obs::Visibility::Set {
-                        enabled: source(o.take("enabled")?)?,
+                        enabled: source(o.take("enabled")?, Target::State)?,
                     },
                     "toggle" => obs::Visibility::Toggle,
                     _ => return Err(ConfigError::new(mode.path, "unknown visibility mode")),
@@ -264,19 +378,22 @@ fn obs_action(o: &mut Object<'_>) -> Result<ObsAction, ConfigError> {
             }
         }
         "set_input_mute" => ObsAction::SetInputMute {
-            input_name: source(o.take("input_name")?)?,
-            muted: source(o.take("muted")?)?,
+            input_name: fixed_name(o.take("input_name")?)?,
+            muted: source(o.take("muted")?, Target::State)?,
         },
         "toggle_input_mute" => ObsAction::ToggleInputMute {
-            input_name: source(o.take("input_name")?)?,
+            input_name: fixed_name(o.take("input_name")?)?,
         },
-        "set_input_volume" => ObsAction::SetInputVolume {
-            input_name: source(o.take("input_name")?)?,
-            mode: o.take("mode")?.string_enum()?,
-            volume_db: source(o.take("volume_db")?)?,
-        },
+        "set_input_volume" => {
+            let mode: obs::Volume = o.take("mode")?.string_enum()?;
+            ObsAction::SetInputVolume {
+                input_name: fixed_name(o.take("input_name")?)?,
+                mode,
+                volume_db: source(o.take("volume_db")?, mode.target())?,
+            }
+        }
         "trigger_media_input_action" => ObsAction::TriggerMediaInputAction {
-            input_name: source(o.take("input_name")?)?,
+            input_name: fixed_name(o.take("input_name")?)?,
             media_action: o.take("media_action")?.string_enum()?,
         },
         _ => ObsAction::Output {

@@ -122,9 +122,38 @@ section .add { position:relative }
 .arg-moves { display:flex; margin-left:auto; border-right:1px solid var(--line); padding-right:5px }
 .arg-moves .plain { padding:5px }
 .arg-moves button:disabled { opacity:.32 }
-.args:has(.arg-moves) label:first-of-type { flex-basis:114px }
-.args:has(.arg-moves) label:nth-of-type(n+2) { flex-basis:81px }
-.args:has(.arg-moves) .hint { flex:1 1 165px }
+.detail.converted { color:var(--accent); font:13px/1.4 "Segoe UI","Yu Gothic UI",sans-serif; white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow-wrap:anywhere }
+.editor,.source-dialog { --control:40px; --space:8px }
+.editor { container-type:inline-size }
+.editor :is(.osc-address,.fields),.param-grid,.control-track,.value-row.args { align-items:end }
+.editor .osc-address { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--space) }
+.editor .osc-address button { white-space:nowrap }
+.param-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:14px; margin:14px 0 }
+.value-row,.control-track>* { min-width:0 }
+.param-name { display:flex; align-items:baseline; gap:6px; flex-wrap:wrap; margin-bottom:6px; color:#c6d3e3; font-size:13px }
+.param-name small { font-size:12px }
+.control-track,.value-row.args { display:grid; gap:var(--space); grid-template-columns:minmax(0,1fr) var(--control) }
+.value-row.args { grid-template-columns:22px minmax(0,1fr) auto 32px }
+.value-row.args .control-track:not(:has(.reference)) { grid-template-columns:minmax(92px,30%) minmax(0,1fr) var(--control) }
+.value-row :is(select,input,button,.number),.editor .osc-address :is(button,input),.editor .fields select { height:var(--control) }
+.editor .control-track :is(input,select),.value-row .arg-moves,.source-dialog .pick-source input { margin:0 }
+.value-row .number { display:grid; place-items:center }
+.value-row .link-edit { padding:0; color:#b2c7df; background:#202d3d }
+.value-row .link-edit:hover,.value-row .link-edit.on,.reference { color:var(--accent); background:#193638; border-color:#36766e }
+.reference { justify-content:flex-start; text-align:left; min-width:0; padding:0 10px; font-size:13px }
+.reference span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.value-row .arg-moves { gap:2px }
+.value-row .plain { width:32px; padding:5px }
+@container (max-width:435px) {
+  .value-row.args { grid-template-columns:20px 1fr auto 32px; gap:5px }
+  .value-row.args .control-track { grid-column:2/-1 }
+  .value-row.args .arg-moves { grid-column:3 }
+}
+@container (max-width:305px) {
+  .value-row.args .control-track:not(:has(.reference)) { grid-template-columns:minmax(0,1fr) var(--control) }
+  .value-row.args .control-track label:first-child { grid-column:1/-1 }
+  .editor .osc-address { grid-template-columns:minmax(0,1fr) }
+}
 .add { width:100%; background:transparent; color:var(--accent); border:1px dashed #47706f; padding:11px }
 .pills { flex-wrap:wrap; margin-top:18px }
 .pills button,.mini { font-size:13px; padding:5px 10px }
@@ -176,6 +205,62 @@ footer { position:fixed; bottom:0; width:100%; border-top:1px solid var(--line);
 #message:not(.dirty) svg { color:var(--accent) }
 dialog { width:min(440px,92%); padding:24px; color:var(--text) }
 dialog::backdrop { background:#050a12aa }
+.source-dialog { width:min(660px,96vw); max-height:96dvh; padding:18px; overscroll-behavior:contain }
+.source-top,.source-top h2,.segments,.source-dialog .pick-source,.source-dialog .pick-source label { display:flex; align-items:center; gap:10px }
+.source-top { justify-content:space-between; margin-bottom:14px }
+.source-top h2 svg { color:var(--accent) }
+.source-dialog .pick-source { flex-wrap:wrap; justify-content:space-between }
+.source-dialog .pick-source input { width:80px }
+.source-dialog .pick-source :is(button,input),.source-dialog .end button { height:var(--control) }
+.segments { gap:0; flex-wrap:wrap }
+.segments button { font-size:13px; padding-inline:12px; border-radius:0; color:var(--muted) }
+.segments button:first-child { border-radius:7px 0 0 7px }
+.segments button:last-child { border-radius:0 7px 7px 0 }
+.segments [aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:#1c383b }
+.source-dialog .end { border-top:1px solid var(--line); padding-top:12px }
+.source-dialog [aria-invalid=true] { border-color:#ff9d99 }
+.conv { margin:12px 0; container-type:inline-size }
+.conv.active { border:1px solid #395563; border-radius:10px; padding:14px 16px; background:#1b2937 }
+.conv :is(.types,.policy,.bool-test,.example,.pair,.range-map) { display:grid; gap:10px; align-items:end }
+.conv .types { grid-template-columns:minmax(160px,1.6fr) 1fr auto 1fr }
+.conv:not(.active) .types,.conv .policy,.conv .bool-test { grid-template-columns:minmax(165px,34%) 1fr }
+.conv :is(.types,.policy,.bool-test) small { padding-bottom:5px }
+.conv i { color:var(--accent); font:18px/36px "Segoe UI",sans-serif }
+.conv .range-map { grid-template-columns:1fr 118px; gap:12px; align-items:center }
+.conv .range-map,.conv .bool-test,.conv .policy { margin-top:13px }
+.conv .pair { grid-template-columns:1fr auto 1fr; gap:6px 10px }
+.conv .curve { display:grid; gap:8px }
+.conv .curve svg { width:100%; height:78px; background:#14202b; border-radius:8px; padding:6px }
+.conv g { stroke:var(--accent); stroke-width:2.5 }
+.conv circle { fill:var(--accent) }
+.conv circle.point { fill:#f8fcff; stroke:#237d6b }
+.conv [data-fx] { height:36px; padding:6px 8px; margin-top:4px }
+.conv .example [data-fx] { margin-top:0 }
+.conv .curve button { height:36px; font-size:12px; padding:7px 2px; color:var(--accent); background:#1b383b; border-color:#365858 }
+.conv .example { margin-top:14px; padding-top:12px; border-top:1px solid #374859; align-items:center; grid-template-columns:auto minmax(110px,28%) auto 1fr }
+.example label { display:flex; align-items:center; gap:8px; white-space:nowrap }
+.example strong { font-size:13px }
+.conv output { font-size:16px; color:var(--accent); font-weight:600; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.conv .failed,.fxerror { font-size:13px; color:#ffb6ae }
+.fxerror { margin:10px 0; overflow-wrap:anywhere }
+.conv .note { display:block; margin-top:8px; font-size:12px }
+.conv select:disabled { opacity:1; color:#c4d2e5; background:#233244; border-color:#374859 }
+@container (max-width:410px) {
+  .conv .types { grid-template-columns:1fr auto 1fr }
+  .conv .types label:first-child,.conv .example strong { grid-column:1/-1 }
+  .conv:not(.active) .types,.conv .policy,.conv .bool-test { grid-template-columns:1fr }
+  .conv .range-map { grid-template-columns:1fr; gap:8px }
+  .conv .curve { display:flex; align-items:center; justify-content:space-between }
+  .conv .curve svg { height:48px; width:42% }
+  .conv .example { grid-template-columns:45% auto 1fr }
+}
+@media (min-width:741px) and (max-height:800px) {
+  .conv.active { padding:10px 12px }
+  .conv .range-map,.conv .policy,.conv .example { margin-top:9px }
+  .conv .example { padding-top:8px }
+  .conv .curve svg { height:70px }
+  .conv .note { margin-top:4px }
+}
 .osc-address { display:flex; gap:10px; align-items:end; flex-wrap:wrap }
 .osc-address label { flex:1 1 200px }
 .osc-address button { height:40px; color:var(--accent) }

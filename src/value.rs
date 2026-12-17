@@ -1,5 +1,8 @@
 use serde::Serialize;
-use std::{fmt, num::NonZeroUsize};
+use std::{borrow::Cow, fmt, num::NonZeroUsize};
+mod conversion;
+pub use conversion::Conversion;
+pub(crate) use conversion::{Kind, Number, Rule, Target, Test};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct FiniteF32(f32);
@@ -44,30 +47,46 @@ impl Value {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "source", rename_all = "snake_case")]
 pub enum ValueSource {
-    Fixed { value: Value },
-    InputArgument { index: NonZeroUsize },
+    Fixed {
+        value: Value,
+    },
+    InputArgument {
+        index: NonZeroUsize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        convert: Option<Box<Conversion>>,
+    },
     LoopIndex,
 }
 
 impl ValueSource {
-    pub fn resolve<'a>(&'a self, input: &'a [Value]) -> Result<&'a Value, ResolveError> {
+    pub fn resolve<'a>(&'a self, input: &'a [Value]) -> Result<Cow<'a, Value>, ResolveError> {
         self.resolve_in(input, None)
     }
     pub fn resolve_in<'a>(
         &'a self,
         input: &'a [Value],
         index: Option<&'a Value>,
-    ) -> Result<&'a Value, ResolveError> {
+    ) -> Result<Cow<'a, Value>, ResolveError> {
         match self {
-            Self::LoopIndex => index.ok_or(ResolveError::LoopScope),
-            Self::Fixed { value } => Ok(value),
-            Self::InputArgument { index } => {
-                input
+            Self::LoopIndex => index.map(Cow::Borrowed).ok_or(ResolveError::LoopScope),
+            Self::Fixed { value } => Ok(Cow::Borrowed(value)),
+            Self::InputArgument { index, convert } => {
+                let value = input
                     .get(index.get() - 1)
                     .ok_or(ResolveError::MissingArgument {
                         index: index.get(),
                         count: input.len(),
-                    })
+                    })?;
+                match convert {
+                    None => Ok(Cow::Borrowed(value)),
+                    Some(c) => c
+                        .apply(value)
+                        .map(|(out, _)| Cow::Owned(out))
+                        .map_err(|reason| ResolveError::Conversion {
+                            index: index.get(),
+                            reason,
+                        }),
+                }
             }
         }
     }
@@ -76,6 +95,7 @@ impl ValueSource {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ResolveError {
     MissingArgument { index: usize, count: usize },
+    Conversion { index: usize, reason: &'static str },
     WaitType,
     WaitRange,
     LoopType,
@@ -86,6 +106,7 @@ pub enum ResolveError {
 impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Conversion { index, reason } => write!(f, "argument {index}: {reason}"),
             Self::MissingArgument { index, count } => {
                 write!(f, "argument {index} does not exist ({count} arguments)")
             }

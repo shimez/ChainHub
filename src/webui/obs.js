@@ -106,12 +106,12 @@ function operation(a) {
   if (state?.source === "Input Argument") return c.label.split(" · ")[0]+" · 状態を参照";
   return c.label;
 }
-export function summary(a,argText) {
+export function summary(a) {
   const c = obsChoices[a.selected];
   const target = c.params.container_type ? `「${a.scene_name}」 ID ${a.scene_item_id}` : "";
-  return [operation(a),target,...Object.keys(c.sources).map(k => argText(a[k])+(k === "volume_db" ? " dB" : ""))].filter(Boolean).join(" · ");
+  return [operation(a),target,...Object.keys(c.sources).map(k => a[k].value+(k === "volume_db" ? " dB" : ""))].filter(Boolean).join(" · ");
 }
-export function editor(a,path,field,button) {
+export function editor(a,path,field,button,values) {
   const c = obsChoices[a.selected], container = c.params.container_type;
   const options = obsChoices.map((v,i) => [String(i),String(i) === a.selected ? operation(a) : v.label]);
   let html = field(a,"selected","OBS操作",options);
@@ -123,15 +123,12 @@ export function editor(a,path,field,button) {
       <div class="osc-address">${field(a,"scene_item_id","アイテムID（0～9,007,199,254,740,991）")}${pick(container+"_items")}</div></div>`;
   }
   for (const [key,type] of Object.entries(c.sources)) {
+    if (type !== "String") continue;
     const category = key === "scene_name" ? "scenes" : c.params.media_action ? "media" : "audio";
-    const title = {enabled:"表示状態",muted:"ミュート状態",volume_db:`音量（${volume(a)}）`}[key] || titles[category]+"名";
-    const v = a[key];
-    html += `<div class="fields obs-fields">${field(v,"source",`${title} · ${type}`,["Fixed Value","Input Argument"])}
-      ${v.source === "Input Argument" ? field(v,"index","参照番号（1始まり）") :
-      type === "String" ? `<div class="osc-address">${field(v,"value",title+"（空文字・NUL不可）")}${pick(category)}</div>` :
-      field(v,"value",title,type === "Bool" ? ["True","False"] : null)}</div>`;
+    const title = key==="scene_name" ? "Program シーン名" : titles[category]+"名";
+    html += `<div class="fields obs-fields"><div class="osc-address">${field(a[key],"value",title)}${pick(category)}</div></div>`;
   }
-  return html;
+  return html+values;
 }
 export function changed(a,obj,key) {
   if (key !== "value" || obj.type !== "Bool") return;

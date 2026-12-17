@@ -466,6 +466,7 @@ fn v04_resolve_mixed_repeated_and_missing() {
     ];
     let arg = |n| ValueSource::InputArgument {
         index: NonZeroUsize::new(n).unwrap(),
+        convert: None,
     };
     let sources = [
         arg(3),
@@ -477,7 +478,7 @@ fn v04_resolve_mixed_repeated_and_missing() {
     ];
     let values: Vec<_> = sources
         .iter()
-        .map(|s| s.resolve(&input).unwrap().clone())
+        .map(|s| s.resolve(&input).unwrap().into_owned())
         .collect();
     assert_eq!(
         values,
@@ -498,7 +499,7 @@ fn v04_resolve_mixed_repeated_and_missing() {
                 value: value.clone()
             }
             .resolve(&[]),
-            Ok(value)
+            Ok(std::borrow::Cow::Borrowed(value))
         );
     }
     let float = Value::Float32(FiniteF32::new(1.25).unwrap());
@@ -507,7 +508,7 @@ fn v04_resolve_mixed_repeated_and_missing() {
             value: float.clone()
         }
         .resolve(&[]),
-        Ok(&float)
+        Ok(std::borrow::Cow::Borrowed(&float))
     );
 }
 #[test]

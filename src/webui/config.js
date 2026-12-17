@@ -63,8 +63,8 @@ function readObs(a) {
   if (a.container_type) Object.assign(item,{scene_name:a.scene_name,scene_item_id:String(a.scene_item_id)});
   for (const key of Object.keys(obsChoices[index].sources)) {
     const v = a[key];
-    if (v.source === "input_argument") Object.assign(item[key],{source:"Input Argument",index:String(v.index)});
-    else item[key] = readSource(v);
+    if (item[key].type === "String" && v.source !== "fixed") throw new Error("OBSの対象名は固定指定が必要です。");
+    item[key] = readSource(v,item[key]);
   }
   return item;
 }
@@ -115,10 +115,17 @@ function writeMidi(t) {
 function readValue(v) {
   return fixed(types[v.type], v.type === "bool" ? label(String(v.value)) : text(v.value));
 }
-function readSource(v) {
+function readSource(v,initial = fixed()) {
   switch (v.source) {
     case "fixed": return readValue(v.value);
-    case "input_argument": return {...fixed(), source:"Input Argument", index:String(v.index)};
+    case "input_argument": {
+      const source={...initial,source:"Input Argument",index:String(v.index)};
+      if (v.convert) {
+        const fx=source.convert={...v.convert};
+        for (const key of numbers) if (key in fx) fx[key]=text(fx[key]);
+      }
+      return source;
+    }
     case "loop_index": return {...fixed(), source:"Loop Index"};
     default: throw new Error(`未対応の値の指定：${v.source}`);
   }
@@ -137,7 +144,7 @@ function readAction(a) {
     case "wait": return {kind:"Wait", duration:readSource(a.duration_ms)};
     case "osc": {
       const item = osc(a.address);
-      item.args = a.arguments.map(readSource);
+      item.args = a.arguments.map(v=>readSource(v));
       const dest = a.destination_override;
       if (dest) Object.assign(item, {override:true, ip:dest.ip, port:String(dest.port)});
       return item;
@@ -180,10 +187,30 @@ function writeValue(arg) {
   const value = type === "string" ? arg.value : type === "bool" ? arg.value === "True" : numeric(arg.value);
   return {type,value};
 }
+const numbers=["in_min","in_max","out_start","out_end","threshold"];
+export function writeConversion(fx) {
+  const result={...fx};
+  for (const key of numbers) if (key in result) result[key]=numeric(result[key]);
+  return result;
+}
+export function preview(target,fx,trial) {
+  // A malformed trial must not break serialization of a valid plan.
+  let value=null;
+  if (fx.from==="bool") value=trial==="true";
+  else {
+    try { value=numeric(trial); } catch { /* Rust reports a failed trial. */ }
+  }
+  const sample={type:fx.from,value};
+  const plan={...target,convert:writeConversion(fx)};
+  const body=JSON.stringify({...plan,sample});
+  return api("preview",new TextEncoder().encode(body).length>16384 ?
+    JSON.stringify({...plan,sample:null}) : body);
+}
 function writeSource(arg) {
   switch (arg.source) {
     case "Loop Index": return {source:"loop_index"};
-    case "Input Argument": return {source:"input_argument",index:numeric(arg.index)};
+    case "Input Argument": return {source:"input_argument",index:numeric(arg.index),
+      convert:arg.convert && writeConversion(arg.convert)};
     case "Fixed Value": return {source:"fixed",value:writeValue(arg)};
     default: throw new Error(`未対応の値の指定：${arg.source}`);
   }

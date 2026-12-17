@@ -264,8 +264,8 @@ impl Drop for Fixture {
 #[tokio::test]
 async fn interrupted_root_runs_and_stale_results() {
     let mut f = Fixture::new().await;
-    let program = json!({"kind":"obs","operation":"set_current_program_scene","scene_name":arg(1)});
-    let relative = json!({"kind":"obs","operation":"set_input_volume","input_name":arg(1),"volume_db":arg(2),"mode":"relative"});
+    let program = json!({"kind":"obs","operation":"set_current_program_scene","scene_name":fixed("string",json!("old"))});
+    let relative = json!({"kind":"obs","operation":"set_input_volume","input_name":fixed("string",json!("Mic")),"volume_db":arg(2),"mode":"relative"});
     let child = f.chain("/child", "ignore", json!([program, marker("/child_done")]));
     let repeat = json!({"kind":"loop","count":fixed("int32",json!(2)),"actions":[{"kind":"call_chain","chain_id":child}]});
     f.chain("/root", "ignore", json!([repeat, marker("/root_done")]));
@@ -275,6 +275,9 @@ async fn interrupted_root_runs_and_stale_results() {
         json!([program, marker("/restart_done")]),
     );
     f.chain("/vol", "restart", json!([relative, marker("/vol_done")]));
+    let mut scaled = relative.clone();
+    scaled["volume_db"]["convert"] = json!({"kind":"linear","from":"int32","to":"float32","in_min":0,"in_max":127,"out_start":-60,"out_end":0});
+    f.chain("/scaled", "ignore", json!([scaled, marker("/scaled_done")]));
     f.chain(
         "/independent",
         "ignore",
@@ -301,14 +304,16 @@ async fn interrupted_root_runs_and_stale_results() {
         for args in [
             vec![],
             vec![text("A")],
-            vec![text(""), db(1.)],
             vec![text("A"), Value::Int32(1)],
             vec![text("A"), db(127.)],
-            vec![Value::Bool(false), db(1.)],
         ] {
             f.trigger("/vol", args).await;
             barrier().await;
         }
+        f.trigger("/scaled", vec![text("ignored"), Value::Int32(128)])
+            .await;
+        barrier().await;
+        // A failed conversion must not even enqueue the relative volume Get.
         f.trigger("/root", vec![text("old")]).await;
         let first = read(&mut peer).await;
         expect(
@@ -358,7 +363,8 @@ async fn interrupted_root_runs_and_stale_results() {
         barrier().await;
         respond(&mut peer, &old, 100, json!({})).await;
         let new = read(&mut peer).await;
-        expect(&new, "SetCurrentProgramScene", &json!({"sceneName":"new"}));
+        assert_ne!(old["d"]["requestId"], new["d"]["requestId"]);
+        expect(&new, "SetCurrentProgramScene", &json!({"sceneName":"old"}));
         barrier().await;
         respond(&mut peer, &new, 100, json!({})).await;
         f.output("/restart_done").await;
@@ -494,7 +500,7 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         "ignore",
         json!([{"kind":"osc","address":"/bad","arguments":[arg(3)]},marker("/bad")]),
     );
-    let wrong=f.chain("/wrong","ignore",json!([{"kind":"obs","operation":"set_current_program_scene","scene_name":arg(1)},marker("/bad")]));
+    let wrong=f.chain("/wrong","ignore",json!([{"kind":"obs","operation":"set_input_mute","input_name":fixed("string",json!("Mic")),"muted":arg(1)},marker("/bad")]));
     for (target, message, field) in [
         (root, "control_change", "controller"),
         (restart, "program_change", "program"),
@@ -506,6 +512,31 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
             filter["value"] = json!({"op":"any"})
         }
         f.config["triggers"].as_array_mut().unwrap().push(json!({"id":Uuid::new_v4(),"name":"MIDI","enabled":true,"chain_id":target,"match":filter}));
+    }
+    let linear = |start: i32, end: i32| {
+        json!({"source":"input_argument","index":3,"convert":{
+        "kind":"linear","from":"int32","to":"float32","in_min":0,"in_max":127,"out_start":start,"out_end":end}})
+    };
+    let mic = fixed("string", json!("Mic"));
+    let scaled=f.chain("/values","ignore",json!([
+        {"kind":"obs","operation":"set_input_volume","input_name":mic,"mode":"absolute","volume_db":linear(-60,0)},
+        {"kind":"obs","operation":"set_input_mute","input_name":mic,"muted":{"source":"input_argument","index":3,
+            "convert":{"kind":"bool","from":"int32","to":"bool","test":"at_least","threshold":64}}},
+        {"kind":"osc","address":"/normalized","arguments":[linear(0,1)]},
+        {"kind":"midi","message":"control_change","output":{"mode":"default"},"channel":arg(1),"controller":arg(2),"value":arg(3)}
+    ]));
+    let caller = f.chain(
+        "/caller",
+        "ignore",
+        json!([{"kind":"call_chain","chain_id":scaled},
+        {"kind":"osc","address":"/original","arguments":[arg(3)]}]),
+    );
+    f.config["triggers"].as_array_mut().unwrap().push(json!({"id":Uuid::new_v4(),"name":"scale","enabled":true,"chain_id":caller,
+        "match":{"mode":"midi","input_id":device.id,"message":"control_change","channel":{"op":"any"},"controller":{"op":"exact","value":8},"value":{"op":"any"}}}));
+    for t in f.config["triggers"].as_array_mut().unwrap() {
+        if t["chain_id"] == json!(root) && t["match"]["mode"] == "midi" {
+            t["match"]["controller"] = json!({"op":"exact","value":7});
+        }
     }
     f.save();
     let mut status = Status::new(|| {});
@@ -541,6 +572,44 @@ async fn midi_and_osc_share_roots_calls_and_obs_completion() {
         assert_eq!(msg.address, "/args");
         assert_eq!(msg.arguments, [16, 7, 64].map(Value::Int32));
         assert_eq!(*gates.sent.lock().unwrap(), [(0, 0x4007bf)]);
+        for (n, level, gain) in [(0, 0., -60.), (127, 1., 0.)] {
+            for osc_input in [false, true] {
+                if osc_input {
+                    f.trigger(
+                        "/caller",
+                        vec![Value::Int32(1), Value::Int32(8), Value::Int32(n)],
+                    )
+                    .await;
+                } else {
+                    send_midi(0x08b0 | ((n as u32) << 16));
+                }
+                let vol = read(&mut peer).await;
+                expect(
+                    &vol,
+                    "SetInputVolume",
+                    &json!({"inputName":"Mic","inputVolumeDb":gain}),
+                );
+                respond(&mut peer, &vol, 100, json!({})).await;
+                let mute = read(&mut peer).await;
+                expect(
+                    &mute,
+                    "SetInputMute",
+                    &json!({"inputName":"Mic","inputMuted":n==127}),
+                );
+                respond(&mut peer, &mute, 100, json!({})).await;
+                for (address, value) in [("/normalized", db(level)), ("/original", Value::Int32(n))]
+                {
+                    let len = f.udp.recv(&mut buf).await.unwrap();
+                    let msg = osc::decode(&buf[..len]).unwrap();
+                    assert_eq!(msg.address, address);
+                    assert_eq!(msg.arguments, [value]);
+                }
+                assert_eq!(
+                    gates.sent.lock().unwrap().last(),
+                    Some(&(0, 0x08b0 | ((n as u32) << 16)))
+                );
+            }
+        }
         f.trigger("/restart", vec![Value::Int32(1), Value::Int32(60000)])
             .await;
         f.output("/started").await;
@@ -574,6 +643,27 @@ async fn osc_to_midi_waits_for_api_and_revokes_previous_runs() {
         json!([send,{"kind":"osc","address":"/after","arguments":[arg(2)]}]),
     );
     let program = json!({"kind":"midi","message":"program_change","output":send["output"],"channel":arg(1),"program":{"source":"loop_index"}});
+    let cast = |index: usize| json!({"source":"input_argument","index":index,"convert":{"kind":"cast","from":"float32","to":"int32"}});
+    let cc=f.chain("/cc","ignore",json!([{"kind":"midi","message":"control_change","output":send["output"],
+        "channel":cast(1),"controller":cast(2),"value":{"source":"input_argument","index":3,
+            "convert":{"kind":"linear","from":"float32","to":"int32","in_min":0,"in_max":1,"out_start":0,"out_end":127}}},
+        marker("/cc_ok")]));
+    f.chain(
+        "/mapped",
+        "ignore",
+        json!([{"kind":"call_chain","chain_id":cc},marker("/returned")]),
+    );
+    let body=f.chain("/emit","ignore",json!([{"kind":"osc","address":"/wire","arguments":[arg(1),cast(2),cast(3),
+        {"source":"input_argument","index":4,"convert":{"kind":"cast","from":"int32","to":"float32"}},
+        {"source":"input_argument","index":5,"convert":{"kind":"bool","from":"float32","to":"bool","test":"nonzero"}},
+        {"source":"input_argument","index":6,"convert":{"kind":"cast","from":"bool","to":"int32"}}]}]));
+    f.chain(
+        "/repeat",
+        "ignore",
+        json!([{"kind":"loop","count":cast(1),"actions":[
+        {"kind":"wait","duration_ms":cast(2)},{"kind":"call_chain","chain_id":body}
+    ]},marker("/finished")]),
+    );
     let two = fixed("int32", json!(2));
     f.chain("/loop","ignore",json!([{"kind":"loop","count":two,"actions":[{"kind":"loop","count":two,"actions":[program]}]},marker("/done")]));
     f.chain(
@@ -648,6 +738,48 @@ async fn osc_to_midi_waits_for_api_and_revokes_previous_runs() {
         f.trigger("/barrier", vec![]).await;
         f.output("/ok").await;
         assert_eq!(g.sent.lock().unwrap().len(), 9);
+        for args in [
+            vec![db(17.), db(7.), db(0.5)],
+            vec![db(1.), db(7.), db(2.)],
+            vec![db(1.), db(7.)],
+        ] {
+            f.trigger("/mapped", args).await;
+        }
+        f.trigger("/mapped", vec![db(1.), db(7.), db(0.5)]).await;
+        f.output("/cc_ok").await;
+        f.output("/returned").await;
+        assert_eq!(g.sent.lock().unwrap()[9..], [(0, 0x4007b0)]);
+        let args = vec![
+            db(1.5),
+            db(1.5),
+            db(-1.5),
+            Value::Int32(16_777_217),
+            db(-1.),
+            Value::Bool(true),
+        ];
+        for (i, bad) in [
+            (0, db(0.)),
+            (1, db(0.)),
+            (2, db(f32::MAX)),
+            (5, Value::Int32(1)),
+        ] {
+            let mut invalid = args.clone();
+            invalid[i] = bad;
+            f.trigger("/repeat", invalid).await;
+            f.trigger("/barrier", vec![]).await;
+            f.output("/ok").await;
+            until(|| status.snapshot().active == 0).await;
+        }
+        f.trigger("/repeat", args).await;
+        for _ in 0..2 {
+            let n = f.udp.recv(&mut buf).await.unwrap();
+            // Check the actual OSC packet without using the product decoder.
+            assert_eq!(
+                &buf[..n],
+                b"/wire\0\0\0,fiifTi\0\x3f\xc0\0\0\0\0\0\x02\xff\xff\xff\xfe\x4b\x80\0\0\0\0\0\x01"
+            );
+        }
+        f.output("/finished").await;
         exit.send_replace(true);
     };
     timeout(Duration::from_secs(6), async { tokio::join!(core, driver) })
@@ -693,7 +825,7 @@ async fn all_choices_over_osc_with_independent_success_markers() {
         cases.push((address, kind, data));
     };
     add(
-        json!({"operation":"set_current_program_scene","scene_name":arg(1)}),
+        json!({"operation":"set_current_program_scene","scene_name":fixed("string",json!("対象"))}),
         "SetCurrentProgramScene",
         json!({"sceneName":"対象"}),
     );
@@ -714,7 +846,7 @@ async fn all_choices_over_osc_with_independent_success_markers() {
     }
     for muted in [true, false] {
         add(
-            json!({"operation":"set_input_mute","input_name":arg(1),"muted":if muted{arg(2)}else{fixed("bool",json!(false))}}),
+            json!({"operation":"set_input_mute","input_name":fixed("string",json!("対象")),"muted":if muted{arg(2)}else{fixed("bool",json!(false))}}),
             "SetInputMute",
             json!({"inputName":"対象","inputMuted":muted}),
         );
@@ -726,7 +858,7 @@ async fn all_choices_over_osc_with_independent_success_markers() {
     );
     for mode in ["absolute", "relative"] {
         add(
-            json!({"operation":"set_input_volume","input_name":arg(1),"mode":mode,"volume_db":arg(3)}),
+            json!({"operation":"set_input_volume","input_name":fixed("string",json!("対象")),"mode":mode,"volume_db":arg(3)}),
             "SetInputVolume",
             json!({"inputName":"対象","inputVolumeDb":if mode=="absolute"{7.5}else{26.0}}),
         );
@@ -740,7 +872,7 @@ async fn all_choices_over_osc_with_independent_success_markers() {
         ("previous", "PREVIOUS"),
     ] {
         add(
-            json!({"operation":"trigger_media_input_action","input_name":arg(1),"media_action":action}),
+            json!({"operation":"trigger_media_input_action","input_name":fixed("string",json!("対象")),"media_action":action}),
             "TriggerMediaInputAction",
             json!({"inputName":"対象","mediaAction":format!("OBS_WEBSOCKET_MEDIA_INPUT_ACTION_{suffix}")}),
         );

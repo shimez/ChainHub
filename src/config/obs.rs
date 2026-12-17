@@ -48,6 +48,35 @@ pub enum Volume {
     Relative,
 }
 
+impl Volume {
+    pub(super) fn target(self) -> crate::value::Target {
+        match self {
+            Self::Absolute => crate::value::Target::Absolute,
+            Self::Relative => crate::value::Target::Relative,
+        }
+    }
+}
+
+// Retain the fixed String envelope on disk without an executable value source.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixedName(String);
+impl FixedName {
+    pub(super) fn new(value: Value) -> Result<Self, &'static str> {
+        match value {
+            Value::String(s) if !s.is_empty() && !s.contains('\0') => Ok(Self(s)),
+            _ => Err("expected a nonempty String without NUL"),
+        }
+    }
+}
+impl Serialize for FixedName {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        ValueSource::Fixed {
+            value: Value::String(self.0.clone()),
+        }
+        .serialize(s)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Visibility {
@@ -59,7 +88,7 @@ pub enum Visibility {
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum ObsAction {
     SetCurrentProgramScene {
-        scene_name: ValueSource,
+        scene_name: FixedName,
     },
     SetSceneItemVisibility {
         container_type: Container,
@@ -69,19 +98,19 @@ pub enum ObsAction {
         visibility: Visibility,
     },
     SetInputMute {
-        input_name: ValueSource,
+        input_name: FixedName,
         muted: ValueSource,
     },
     ToggleInputMute {
-        input_name: ValueSource,
+        input_name: FixedName,
     },
     SetInputVolume {
-        input_name: ValueSource,
+        input_name: FixedName,
         mode: Volume,
         volume_db: ValueSource,
     },
     TriggerMediaInputAction {
-        input_name: ValueSource,
+        input_name: FixedName,
         media_action: Media,
     },
     #[serde(untagged)]
@@ -90,12 +119,6 @@ pub enum ObsAction {
     },
 }
 
-fn name(value: &Value) -> Result<&str, &'static str> {
-    match value {
-        Value::String(s) if !s.is_empty() && !s.contains('\0') => Ok(s),
-        _ => Err("expected a nonempty String without NUL"),
-    }
-}
 fn boolean(value: &Value) -> Result<bool, &'static str> {
     match value {
         Value::Bool(b) => Ok(*b),
@@ -106,15 +129,8 @@ fn volume(value: &Value, mode: Volume) -> Result<f64, &'static str> {
     let Value::Float32(db) = value else {
         return Err("expected Float32");
     };
-    let range = match mode {
-        Volume::Absolute => -100.0..=26.0,
-        Volume::Relative => -126.0..=126.0,
-    };
-    if range.contains(&db.get()) {
-        Ok(db.get().into())
-    } else {
-        Err("volume outside dB range")
-    }
+    mode.target().check(value)?;
+    Ok(db.get().into())
 }
 
 impl ObsAction {
@@ -133,11 +149,7 @@ impl ObsAction {
                 }
             }
         };
-        let valid_name = |v: &Value| name(v).map(drop);
         match self {
-            Self::SetCurrentProgramScene { scene_name } => {
-                check("scene_name", scene_name, &valid_name)
-            }
             Self::SetSceneItemVisibility {
                 scene_name,
                 scene_item_id,
@@ -161,23 +173,14 @@ impl ObsAction {
                 }
                 Ok(())
             }
-            Self::SetInputMute { input_name, muted } => {
-                check("input_name", input_name, &valid_name)?;
-                check("muted", muted, &|v| boolean(v).map(drop))
-            }
-            Self::ToggleInputMute { input_name }
-            | Self::TriggerMediaInputAction { input_name, .. } => {
-                check("input_name", input_name, &valid_name)
-            }
+            Self::SetInputMute { muted, .. } => check("muted", muted, &|v| boolean(v).map(drop)),
             Self::SetInputVolume {
-                input_name,
-                mode,
-                volume_db,
-            } => {
-                check("input_name", input_name, &valid_name)?;
-                check("volume_db", volume_db, &|v| volume(v, *mode).map(drop))
-            }
-            Self::Output { .. } => Ok(()),
+                mode, volume_db, ..
+            } => check("volume_db", volume_db, &|v| volume(v, *mode).map(drop)),
+            Self::SetCurrentProgramScene { .. }
+            | Self::ToggleInputMute { .. }
+            | Self::TriggerMediaInputAction { .. }
+            | Self::Output { .. } => Ok(()),
         }
     }
 
@@ -194,13 +197,14 @@ impl ObsAction {
     }
 
     pub fn resolve(&self, input: &[Value]) -> Result<Operation, String> {
-        fn read<'a>(source: &'a ValueSource, input: &'a [Value]) -> Result<&'a Value, String> {
+        fn read<'a>(
+            source: &'a ValueSource,
+            input: &'a [Value],
+        ) -> Result<std::borrow::Cow<'a, Value>, String> {
             source.resolve(input).map_err(|e| e.to_string())
         }
         Ok(match self {
-            Self::SetCurrentProgramScene { scene_name } => {
-                Operation::Program(name(read(scene_name, input)?)?.into())
-            }
+            Self::SetCurrentProgramScene { scene_name } => Operation::Program(scene_name.0.clone()),
             Self::SetSceneItemVisibility {
                 scene_name,
                 scene_item_id,
@@ -214,23 +218,20 @@ impl ObsAction {
                 Visibility::Set { enabled } => Operation::Item {
                     container: scene_name.clone(),
                     id: *scene_item_id,
-                    enabled: boolean(read(enabled, input)?)?,
+                    enabled: boolean(read(enabled, input)?.as_ref())?,
                 },
             },
-            Self::SetInputMute { input_name, muted } => Operation::Mute(
-                name(read(input_name, input)?)?.into(),
-                boolean(read(muted, input)?)?,
-            ),
-            Self::ToggleInputMute { input_name } => {
-                Operation::ToggleMute(name(read(input_name, input)?)?.into())
+            Self::SetInputMute { input_name, muted } => {
+                Operation::Mute(input_name.0.clone(), boolean(read(muted, input)?.as_ref())?)
             }
+            Self::ToggleInputMute { input_name } => Operation::ToggleMute(input_name.0.clone()),
             Self::SetInputVolume {
                 input_name,
                 mode,
                 volume_db,
             } => {
-                let target = name(read(input_name, input)?)?.to_owned();
-                let db = volume(read(volume_db, input)?, *mode)?;
+                let target = input_name.0.clone();
+                let db = volume(read(volume_db, input)?.as_ref(), *mode)?;
                 match mode {
                     Volume::Absolute => Operation::Volume(target, db),
                     Volume::Relative => Operation::AdjustVolume(target, db),
@@ -239,7 +240,7 @@ impl ObsAction {
             Self::TriggerMediaInputAction {
                 input_name,
                 media_action,
-            } => Operation::Media(name(read(input_name, input)?)?.into(), *media_action),
+            } => Operation::Media(input_name.0.clone(), *media_action),
             Self::Output { operation } => Operation::Output(*operation),
         })
     }

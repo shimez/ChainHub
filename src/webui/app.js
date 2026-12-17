@@ -1,7 +1,8 @@
 import {api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
-import {obs,voices,midiFields,midiMatch,limits,midiAction} from "./config.js";
+import {obs,obsChoices,voices,midiFields,midiMatch,limits,midiAction} from "./config.js";
 import * as OBS from "./obs.js";
+import {editValue,reference,variableIcon} from "./values.js";
 
 let saved, draft, base, appliedSettings;
 let credential, activeCredential, runtime;
@@ -106,7 +107,7 @@ function tool(action, label, symbol, disabled = false) {
 }
 // Bind controls directly to the current draft, without rebuilding text inputs while typing.
 let bindings = [];
-function field(obj, key, label, options, compact = false) {
+function field(obj, key, label, options, compact = false, number = "") {
   const id = bindings.push({obj,key}) - 1;
   const attrs = `data-field="${id}" aria-label="${label}"`;
   if (typeof obj[key] === "boolean") return `<label class="choice"><input type="checkbox" ${attrs} ${obj[key] ? "checked" : ""}>${label}</label>`;
@@ -115,7 +116,7 @@ function field(obj, key, label, options, compact = false) {
       const [value,text,disabled] = Array.isArray(option) ? option : [option,option];
       return `<option value="${esc(value)}" ${obj[key] === value ? "selected" : ""} ${disabled ? "disabled" : ""}>${esc(text)}</option>`;
     }).join("")}</select>`
-    : `<input ${attrs} value="${esc(obj[key])}" autocomplete="off" spellcheck="false">`;
+    : `<input ${attrs} ${number} value="${esc(obj[key])}" autocomplete="off" spellcheck="false">`;
   return `<label>${compact ? "" : label}${control}</label>`;
 }
 function updateBar(note) {
@@ -149,34 +150,77 @@ function sidebar() {
         : `${item.enabled ? "有効" : "無効"} · ${item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span>${icon("right")}</button>`).join("")}
     ${button("new",chains ? "Chainを追加" : "Triggerを追加","plus","add")}</aside>`;
 }
-const argText = arg => arg.source === "Loop Index" ? arg.source : arg.source === "Input Argument" ? `Arg #${arg.index}` :
-  arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
+const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
 function summary(a) {
-  if (a.kind === "OBS") return OBS.summary(a,argText);
-  if (a.kind === "MIDI") return `${voices[a.message][0]} · ${midiFields(a.message).map(k=>`${fieldTitle(k)} ${argText(a.values[k])}`).join(" · ")} → ${a.output ? draft.settings.midi.outputs.find(d=>d.id===a.output)?.name || "登録なし" : "既定出力"}`;
+  const linked=parameters(a).filter(s=>s.v.source!=="Fixed Value");
+  if (linked.length) {
+    const s=linked.find(s=>s.v.convert) || linked[0];
+    const context=a.kind==="OSC" ? a.address : a.kind==="MIDI" ? voices[a.message][0] :
+      a.kind==="OBS" ? a.input_name?.value ?? `${a.scene_name} ID ${a.scene_item_id}` : "";
+    const policy=s.v.convert?.kind==="linear" ? " · "+(s.v.convert.out_of_range==="clamp"?"Clamp":"Error") : "";
+    return `${s.name} · ${reference(s)}${policy}${linked.length>1?" ＋"+(linked.length-1):""}${context?" · "+context:""}`;
+  }
+  if (a.kind === "OBS") return OBS.summary(a);
+  if (a.kind === "MIDI") return `${voices[a.message][0]} · ${midiFields(a.message).map(k=>`${fieldTitle(k)} ${a.values[k].value}`).join(" · ")} → ${a.output ? draft.settings.midi.outputs.find(d=>d.id===a.output)?.name || "登録なし" : "既定出力"}`;
   if (a.kind === "Call Chain") {
     const target = draft.chains.find(c => c.id === a.target);
     return target ? title(target,draft.chains) : "呼び出し先を選択してください";
   }
-  if (a.kind === "Loop") return `${a.count.source === "Fixed Value" ? a.count.value : argText(a.count)} 回 · ${a.actions.length} Actions`;
-  if (a.kind === "Wait") return a.duration.source !== "Fixed Value" ? argText(a.duration) : `${a.duration.value} ms`;
+  if (a.kind === "Loop") return `${a.count.value} 回 · ${a.actions.length} Actions`;
+  if (a.kind === "Wait") return `${a.duration.value} ms`;
   if (a.kind === "OSC") return `${a.address}  ${a.args.map(argText).join(", ")}${a.override ? ` → ${a.ip}:${a.port}` : ""}`;
   return "自身以外のChainを停止";
 }
-function sources(v,parent) {
-  const options = ["Fixed Value","Input Argument"];
-  if (parent || v.source === "Loop Index") options.push("Loop Index");
-  return options;
+function parameters(a) {
+  const slot=(v,name,target,type,min,max,unit="")=>({v,name,target,type,min,max,unit});
+  switch (a.kind) {
+    case "OSC": return a.args.map((v,i)=>slot(v,`引数 ${i+1}`,{target:"osc"}));
+    case "Wait": return [slot(a.duration,"待機時間",{target:"wait"},"int32",1,3600000," ms")];
+    case "Loop": return [slot(a.count,"反復回数",{target:"loop"},"int32",1,10000," 回")];
+    case "MIDI": return midiFields(a.message).map(k=>slot(a.values[k],fieldTitle(k),
+      {target:"midi",message:a.message,field:k},"int32",...sendLimits(k)));
+    case "OBS":
+      if (a.volume_db) {
+        const mode=obsChoices[a.selected].params.mode;
+        return [slot(a.volume_db,"音量",{target:"volume_db",mode},"float32",...(mode==="absolute"?[-100,26]:[-126,126])," dB")];
+      }
+      if (a.muted) return [slot(a.muted,"ミュート",{target:"muted"},"bool")];
+      if (a.enabled) return [slot(a.enabled,"表示状態",{target:"enabled"},"bool")];
+  }
+  return [];
 }
-function indexHint(parent,unit = "") {
-  return parent ? `<span class="hint">Loop ${position(parent)} の現在の反復番号（Int32・1始まり${unit}）</span>` :
-    '<span class="call-error">参照範囲外です。Loop内へ移動するか、値の指定を変更してください。</span>';
+const indexScope=(a,parent)=>parent && ["OSC","MIDI","Wait"].includes(a.kind) ? position(parent) : "";
+function control(s,i,scope) {
+  const {v,name,min,max}=s,linked=v.source!=="Fixed Value";
+  const title=esc(linked ? `${name}の動的指定を編集・解除（${reference(s)}）` :
+    `${name}の動的指定を設定（入力引数${scope?"・Loop Index":""}）`);
+  const attrs=`data-action="value:${i}" aria-label="${title}" title="${title}" aria-haspopup="dialog"`;
+  let html="";
+  if (linked) {
+    const invalid=v.source==="Loop Index"&&!scope;
+    html=`<button class="reference" ${attrs}><span>${esc(reference(s))}${invalid?"（範囲外）":""}</span></button>`;
+  } else {
+    if (!s.type) html+=field(v,"type",name+"の型",["Int32","Float32","String","Bool"],true);
+    const options=v.type!=="Bool" ? null : s.target.target==="muted" ? [["True","ミュート"],["False","解除"]] :
+      s.target.target==="enabled" ? [["True","表示"],["False","非表示"]] : ["True","False"];
+    const numeric=["Int32","Float32"].includes(v.type) ?
+      `type="number" step="${v.type==="Int32"?1:"any"}" ${min==null?"":`min="${min}" max="${max}"`}` : "";
+    html+=field(v,"value",name,options,true,numeric);
+  }
+  return `<div class="control-track">${html}<button class="link-edit${linked?" on":""}" ${attrs}>${variableIcon}</button></div>`;
+}
+function valueGrid(a,parent) {
+  const slots=parameters(a);
+  if (!slots.length) return "";
+  return `<div class="param-grid">${slots.map((s,i)=>`<div class="value-row">
+    <div class="param-name">${s.name}${s.unit?`（${s.unit.trim()}）`:""}${s.min==null?"":`<small>${s.min}～${s.max}</small>`}</div>
+    ${control(s,i,indexScope(a,parent))}</div>`).join("")}</div>`;
 }
 function argumentsEditor(item, isTrigger = false, parent = "") {
+  const slots=isTrigger ? [] : parameters(item);
   return `<h3 class="rule">Arguments <span class="count">${item.args.length}</span></h3>
-    ${item.args.map((arg,i) => `<div class="args"><span class="number">${i+1}</span>
-      ${isTrigger ? "" : field(arg,"source","値の指定",sources(arg,parent),true)}
-      ${arg.source === "Loop Index" ? indexHint(parent) : arg.source === "Input Argument" ? field(arg,"index","参照番号（1始まり）") :
+    ${item.args.map((arg,i) => `<div class="args${isTrigger?"":" value-row"}"><span class="number">${i+1}</span>
+      ${!isTrigger ? control(slots[i],i,indexScope(item,parent)) :
         field(arg,"type","型",["Int32","Float32","String","Bool"],true) +
         field(arg,"value","値",arg.type === "Bool" ? ["True","False"] : null,true)}
       ${isTrigger ? "" : `<div class="arg-moves">
@@ -205,31 +249,21 @@ function sendEditor(a,parent) {
   return `<div class="fields">${field(a,"output","MIDI出力",options)}
     ${field(a,"message","メッセージ",Object.entries(voices).map(([id,[name]])=>[id,name]))}</div>
     <p class="hint">既定出力は Settings の選択に従います。個別指定はこの Action だけに適用します。<br><span id="midi-output-hint">${esc(outputHint(a))}</span></p>
-    ${midiFields(a.message).map(k=>{
-      const v=a.values[k],label=`${fieldTitle(k)}（${sendLimits(k).join("～")}）`;
-      return `<div class="fields">${field(v,"source",label,sources(v,parent))}
-        ${v.source==="Loop Index" ? indexHint(parent) : v.source==="Input Argument" ? field(v,"index","参照番号（1始まり・Int32）") : field(v,"value",`${fieldTitle(k)} の値`)}</div>`;
-    }).join("")}
-    <p class="hint">${a.message==="note_on" ? "Velocity 0 も Note On として送信します。" : ""}値はすべて Int32 です。送信 API の成功後に次へ進みます。受信側の処理や発音は確認しません。</p>`;
+    ${valueGrid(a,parent)}
+    <p class="hint">${a.message==="note_on" ? "Velocity 0 も Note On として送信します。" : ""}送信 API の成功後に次へ進みます。受信側の処理や発音は確認しません。</p>`;
 }
 function details(a, references, path) {
-  if (a.kind === "OBS") return OBS.editor(a,path,field,button);
   const parent = parentPath(path);
+  if (a.kind === "OBS") return OBS.editor(a,path,field,button,valueGrid(a,parent));
   if(a.kind==="MIDI") return sendEditor(a,parent);
   if (a.kind === "Loop") {
-    const v = a.count;
-    return `<div class="fields">${field(v,"source","回数の指定",["Fixed Value","Input Argument"])}
-      ${v.source === "Fixed Value" ? field(v,"value","反復回数（1～10,000）") : field(v,"index","参照番号（1始まり・Int32）")}</div>
+    return `${valueGrid(a,parent)}
       <div class="loop-body"><h3>Loop ${position(path)} <span class="count">${a.actions.length}</span></h3>
       ${a.actions.map((child,i) => card(child,i,references,path)).join("") || '<p class="hint">本体にActionを追加してください。</p>'}
       ${button(`add:${path}`,"Loop内にActionを追加","plus","add")}</div>`;
   }
   if (a.kind === "Call Chain") return callEditor(a,references);
-  if (a.kind === "Wait") {
-    const v = a.duration;
-    return `<div class="fields">${field(v,"source","値の指定",sources(v,parent))}
-      ${v.source === "Loop Index" ? indexHint(parent,"・ms") : v.source === "Fixed Value" ? field(v,"value","待機時間（1～3,600,000 ms）") : field(v,"index","参照番号（1始まり・Int32）")}</div>`;
-  }
+  if (a.kind === "Wait") return valueGrid(a,parent);
   if (a.kind !== "OSC") return "<p>他の実行中のChainを停止し、このChainの後続Actionは継続します。</p>";
   return `<div class="osc-address">${field(a,"address","OSC Address")}
       ${button(`pick:${path}`,"一覧から選択",null,"mini")}</div>
@@ -249,7 +283,7 @@ function card(a,i,references,parent = "") {
       <span class="number">${position(path)}</span>
       <button data-action="expand:${path}" class="summary" aria-expanded="${open}">
         <span class="tile ${tile}">${icon(a.kind)}</span>
-        <b>${a.kind}</b><span class="detail">${esc(summary(a))}</span>
+        <b>${a.kind}</b><span class="detail${parameters(a).some(s=>s.v.source!=="Fixed Value")?" converted":""}">${esc(summary(a))}</span>
       </button>
       ${tool(`duplicate:${path}`,a.kind === "Loop" ? "Loop全体を複製" : "Actionを複製","duplicate")}
       ${tool(`up:${path}`,"上へ移動","moveUp",i === 0)}
@@ -666,7 +700,7 @@ function move(from,parent,boundary) {
     render();
     cardAt(moved).querySelector(".card-head").scrollIntoView({block:"nearest"});
   };
-  const usesIndex = [action.duration,...(action.args || [])].some(v => v?.source === "Loop Index");
+  const usesIndex = parameters(action).some(s=>s.v.source==="Loop Index");
   if (list !== dest && usesIndex) {
     const scope = p => p ? `Loop ${position(p)}` : "範囲外";
     return showDialog("Loop Indexの参照範囲が変わります",
@@ -791,6 +825,14 @@ main.onclick = e => {
   const i = Number(id), item = tab === "settings" ? null : current();
   if (["ports","connections","register","choose","manualPort","removePort","retryPort"].includes(action)) return editMidi(action,id,position);
   switch (action) {
+    case "value": {
+      const path=target.closest(".card").dataset.index,a=at(path),s=parameters(a)[i];
+      return editValue(s,a.kind,indexScope(a,parentPath(path)),esc,()=>{
+        if (a.kind==="OBS" && s.v.source==="Fixed Value") OBS.changed(a,s.v,"value");
+        render();
+        cardAt(path).querySelector(`[data-action="value:${i}"]`)?.focus({preventScroll:true});
+      });
+    }
     case "probe": return OBS.probe(draft.settings.obs,base,obsStatus);
     case "candidates": return OBS.candidates(at(id),position,base,appliedSettings?.obs,draft.settings.obs,() => render());
     case "pick":
@@ -1072,10 +1114,10 @@ async function load() {
   updateBar("設定を取得中…");
   try {
     const view = await api("config");
-    if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
     // Never bind an older draft to a new revision on a partial decode failure.
     unsupported = true;
-    if (view.format !== "midi_v3") throw new Error("未対応の設定形式です。");
+    if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
+    if (view.format !== "midi_v4") throw new Error("未対応の設定形式です。");
     const disk = decode(view.config);
     const applied = view.applied && decode(view.applied);
     unsupported = false;
@@ -1182,6 +1224,19 @@ function validationError(e) {
   const item = indices.reduce((node,i) => node?.actions?.[i],owner);
   if (!item) return fallback();
   const path = indices.join(".");
+  if (path) {
+    const key=match[4].split(".")[0];
+    const slot=parameters(item).findIndex((s,i)=>s.v.source!=="Fixed Value" &&
+      (item.args ? key===`arguments[${i}]` : (item.values?.[key] || item[key] || (key==="duration_ms" && item.duration))===s.v));
+    if (slot>=0) {
+      navigate(page,owner.id,path);
+      notice(`Action ${position(path)} · ${e.message}`);
+      const edit=cardAt(path).querySelector(`[data-action="value:${slot}"]`);
+      edit.focus();
+      edit.click();
+      return;
+    }
+  }
   const problem = inputIssue(item,match ? match[4] : e.path.slice(4),e.message,names);
   if (!problem) return fallback();
   navigate(page,owner.id,path);
@@ -1219,13 +1274,13 @@ async function submit(retry) {
         notice(warning);
         return;
       }
-      change = {format:"midi_v3",base,config:encode(draft)};
+      change = {format:"midi_v4",base,config:encode(draft)};
       await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
     }
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await (retry ? api("config/reapply",JSON.stringify({format:"midi_v3",base})) : OBS.post("config/apply",change));
+      result = await (retry ? api("config/reapply",JSON.stringify({format:"midi_v4",base})) : OBS.post("config/apply",change));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
         // Inspect but never rebase or replay an ambiguous publication.

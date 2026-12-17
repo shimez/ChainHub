@@ -24,10 +24,7 @@ impl SendAction {
         }
     }
     fn fields(&self) -> impl Iterator<Item = (&'static str, i32, i32)> {
-        self.message
-            .fields()
-            .iter()
-            .map(|&(k, min, max)| (k, if k == "velocity" { 0 } else { min }, max))
+        self.message.send_fields()
     }
     pub(super) fn validate(&self, s: &Settings, p: &str, depth: usize) -> Result<(), ConfigError> {
         if !s.outputs.iter().any(|d| Some(d.id) == self.target(s)) {
@@ -62,6 +59,7 @@ impl SendAction {
             match self.values[k]
                 .resolve_in(input, index)
                 .map_err(|e| format!("{k}: {e}"))?
+                .as_ref()
             {
                 Value::Int32(n) if (min..=max).contains(n) => *slot = *n,
                 _ => return Err(format!("{k}: Int32 {min}～{max} が必要です")),
@@ -105,6 +103,11 @@ pub enum Voice {
     ChannelPressure,
 }
 impl Voice {
+    pub(super) fn send_fields(self) -> impl Iterator<Item = (&'static str, i32, i32)> {
+        self.fields()
+            .iter()
+            .map(|&(k, min, max)| (k, if k == "velocity" { 0 } else { min }, max))
+    }
     pub fn fields(self) -> &'static [(&'static str, i32, i32)] {
         const CH: (&str, i32, i32) = ("channel", 1, 16);
         const NOTE: (&str, i32, i32) = ("note", 0, 127);
