@@ -84,6 +84,35 @@ async fn api_rejects_unauthenticated_reads_and_writes() {
 }
 
 #[tokio::test]
+async fn legacy_editor_rejects_v6_without_dispatch() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&folder).unwrap();
+    let file = folder.join("config.json");
+    let data = json!(chainhub::config::RawConfig::default()).to_string();
+    fs::write(&file, &data).unwrap();
+    let app = routes(api::Api::new(Status::new(|| {}), tx, folder));
+    let base = json!({"generation":0,"revision":startup::revision(data.as_bytes()).unwrap()});
+    for path in [
+        "/api/config/validate",
+        "/api/config/apply",
+        "/api/config/reapply",
+        "/api/midi/connect",
+    ] {
+        let body = match path {
+            "/api/config/reapply" => json!({"format":"midi_v6","base":base}),
+            "/api/midi/connect" => {
+                json!({"format":"midi_v6","generation":0,"id":uuid::Uuid::new_v4()})
+            }
+            _ => json!({"format":"midi_v6","base":base,"secret":{"action":"keep"},"config":{}}),
+        };
+        call(&app, path, Some(body.to_string()), 400).await;
+    }
+    assert!(rx.try_recv().is_err());
+    assert!(fs::read_to_string(file).unwrap() == data);
+}
+
+#[tokio::test]
 async fn editor_round_trip_conflicts_and_recovery() {
     let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let file = folder.join("config.json");

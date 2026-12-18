@@ -39,6 +39,37 @@ pub enum SecretEdit {
     Delete {},
     Replace { password: crate::obs::Password },
 }
+impl SecretEdit {
+    pub fn resolve(self, old: &RawConfig, raw: &mut RawConfig) -> Result<(), ApplyError> {
+        resolve_secret(self, old, raw, crate::obs::Password::seal)
+    }
+}
+fn resolve_secret(
+    secret: SecretEdit,
+    old: &RawConfig,
+    raw: &mut RawConfig,
+    seal: impl FnOnce(
+        crate::obs::Password,
+        std::net::SocketAddrV4,
+    ) -> Result<crate::obs::Protected, crate::obs::Failure>,
+) -> Result<(), ApplyError> {
+    check_target(old, raw, matches!(secret, SecretEdit::Keep {})).map_err(ApplyError::Invalid)?;
+    raw.obs.password_dpapi = match secret {
+        SecretEdit::Keep {} => old.obs.password_dpapi.clone(),
+        SecretEdit::Delete {} => None,
+        SecretEdit::Replace { ref password } if password.is_empty() => {
+            return Err(ApplyError::Invalid(ConfigError::new(
+                "obs.password",
+                "password required",
+            )));
+        }
+        SecretEdit::Replace { password } => Some(
+            seal(password, raw.obs.endpoint())
+                .map_err(|e| ApplyError::Prepare(io::Error::other(e.description())))?,
+        ),
+    };
+    Ok(())
+}
 
 pub fn check_target(old: &RawConfig, next: &RawConfig, keep: bool) -> Result<(), ConfigError> {
     if keep && old.obs.password_dpapi.is_some() && old.obs.endpoint() != next.obs.endpoint() {
@@ -181,27 +212,7 @@ fn prepare_with(
     let disk = ValidatedConfig::from_json(text).map_err(ApplyError::Invalid)?;
     if let Some(edit) = json {
         let mut raw = RawConfig::from_editor(&edit.config).map_err(ApplyError::Invalid)?;
-        check_target(
-            disk.config(),
-            &raw,
-            matches!(edit.secret, SecretEdit::Keep {}),
-        )
-        .map_err(ApplyError::Invalid)?;
-        let old = &disk.config().obs;
-        raw.obs.password_dpapi = match edit.secret {
-            SecretEdit::Keep {} => old.password_dpapi.clone(),
-            SecretEdit::Delete {} => None,
-            SecretEdit::Replace { ref password } if password.is_empty() => {
-                return Err(ApplyError::Invalid(ConfigError::new(
-                    "obs.password",
-                    "password required",
-                )));
-            }
-            SecretEdit::Replace { password } => Some(
-                seal(password, raw.obs.endpoint())
-                    .map_err(|e| ApplyError::Prepare(io::Error::other(e.description())))?,
-            ),
-        };
+        resolve_secret(edit.secret, disk.config(), &mut raw, seal)?;
         let config = raw.validate().map_err(ApplyError::Invalid)?;
         check(config.config()).map_err(ApplyError::Invalid)?;
         let json = config

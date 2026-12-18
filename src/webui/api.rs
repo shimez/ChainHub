@@ -235,6 +235,10 @@ fn public_config(raw: &RawConfig) -> PublicConfig<'_> {
         chains: &raw.chains,
     }
 }
+#[cfg(test)]
+pub(crate) fn editor_fields(raw: &RawConfig) -> serde_json::Value {
+    json!(public_config(raw))
+}
 
 fn credential(raw: &RawConfig, unavailable: bool) -> &'static str {
     match &raw.obs.password_dpapi {

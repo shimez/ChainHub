@@ -137,7 +137,7 @@ pub(super) fn assess(key: &Key, rows: &[Row], devices: &[Aep]) -> Match {
     Available
 }
 
-const LOOP: Uuid = Uuid::from_u128(0x942bf02d_93c0_4ea8_b03e_d51156ca75e1);
+pub(super) const LOOP: Uuid = Uuid::from_u128(0x942bf02d_93c0_4ea8_b03e_d51156ca75e1);
 fn string(words: &[u16]) -> Option<String> {
     let (&0, body) = words.split_last()? else {
         return None;

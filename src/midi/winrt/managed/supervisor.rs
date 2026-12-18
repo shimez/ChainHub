@@ -66,7 +66,7 @@ pub(super) fn supervise(h: Arc<Shared>, route: owner::Route) -> Unconfirmed {
 
 pub(super) fn drive(
     h: Arc<Shared>,
-    watch_fn: impl Fn(Arc<Shared>, Source, u64) -> Result<()> + Send + Copy + 'static,
+    watch_fn: impl Fn(Arc<Shared>, Source, u64) -> Result<()> + Send + Clone + 'static,
     port_fn: impl Fn(Arc<Shared>, Serial) -> Exit + Send + Copy + 'static,
 ) -> Unconfirmed {
     let mut ports = HashMap::new();
@@ -106,6 +106,7 @@ pub(super) fn drive(
                 && !watchers.contains_key(&src)
                 && state.inventory.get(src).recovery == Recovery::Available
             {
+                state.inventory.lanes[src.index()].running = true;
                 watch.push((src, state.restart(src)));
             }
         }
@@ -114,7 +115,16 @@ pub(super) fn drive(
                 retry.until = None
             }
         }
-        let ids = state.regs.iter().map(|r| r.id).collect::<Vec<_>>();
+        // A probe of a safely stopped watcher is not a connection retry.
+        let ids = state
+            .regs
+            .iter()
+            .filter(|r| {
+                state.inventory.lane(r.key.direction).suspended.is_none()
+                    && (!r.key.ble() || state.inventory.get(Source::Bluetooth).suspended.is_none())
+            })
+            .map(|r| r.id)
+            .collect::<Vec<_>>();
         let jobs = ids
             .into_iter()
             .filter_map(|id| state.reserve(id, now))
@@ -146,6 +156,7 @@ pub(super) fn drive(
         drop(state);
         for (src, epoch) in watch {
             let shared = h.clone();
+            let watch_fn = watch_fn.clone();
             match thread::Builder::new().spawn(move || {
                 let result =
                     catch_unwind(AssertUnwindSafe(|| watch_fn(shared.clone(), src, epoch)))

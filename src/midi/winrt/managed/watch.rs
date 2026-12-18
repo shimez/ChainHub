@@ -25,6 +25,13 @@ pub(super) enum Recovery {
 }
 #[derive(Default)]
 pub(super) struct Lane {
+    // A request borrows the same native owner as continuous monitoring.
+    pub requested: bool,
+    pub suspended: Option<Fault>,
+    pub running: bool,
+    pub draining: bool,
+    // Unlike a live manual lease, a search ticket survives a clean teardown.
+    pub discovery: u64,
     pub recovery: Recovery,
     pub epoch: u64,
     pub revision: u64,
@@ -42,7 +49,7 @@ impl Lane {
         self.revision += 1;
         self.dirty = true
     }
-    fn usable(&self) -> bool {
+    pub fn usable(&self) -> bool {
         self.complete && !self.stopped && !self.dirty && self.fault.is_none()
     }
 }
@@ -80,11 +87,15 @@ impl Source {
         }
     }
     pub fn needed(self, state: &State) -> bool {
+        let lane = state.inventory.get(self);
         state.exit.is_none()
-            && state.regs.iter().any(|r| match self {
-                Midi(d) => r.key.direction == d,
-                Bluetooth => r.key.ble(),
-            })
+            && (lane.requested || lane.suspended.is_none() && self.registered(state))
+    }
+    pub fn registered(self, state: &State) -> bool {
+        state.regs.iter().any(|r| match self {
+            Midi(d) => r.key.direction == d,
+            Bluetooth => r.key.ble(),
+        })
     }
 }
 pub(super) enum Event {
@@ -154,9 +165,14 @@ impl State {
     // Stopped event alone is never proof that callbacks were released.
     pub fn watch_finished(&mut self, src: Source, result: Result<()>) {
         let lane = &mut self.inventory.lanes[src.index()];
+        lane.running = false;
+        lane.draining = false;
+        if result.is_err() {
+            lane.discovery += 1;
+        }
         lane.complete = false;
         lane.stopped = true;
-        lane.fault = result.err();
+        lane.fault = result.err().or(lane.suspended.take());
         lane.recovery = match lane.fault {
             None => Recovery::Available,
             Some(f)
@@ -201,6 +217,11 @@ impl State {
             Event::Status(..) => return,
             other => other,
         };
+        if lane.complete && !(lane.draining && matches!(event, Event::Stopped))
+            || matches!(event, Event::Removed(_))
+        {
+            lane.discovery += 1;
+        }
         lane.selection += 1;
         lane.request();
         match event {
@@ -247,7 +268,10 @@ impl State {
         lane.dirty = false;
         lane.fault = result.as_ref().err().copied();
         match result {
-            Err(_) => return, // a failed query is not an empty snapshot
+            Err(_) => {
+                lane.discovery += 1;
+                return;
+            } // a failed query is not an empty snapshot
             Ok(Snapshot::Ports(rows)) => {
                 let changed = rows.len() != lane.rows.len()
                     || rows.iter().any(|r| {
@@ -258,13 +282,30 @@ impl State {
                     });
                 lane.rows = rows;
                 if changed {
+                    lane.discovery += 1;
                     lane.selection += 1;
                     if Bluetooth.needed(self) {
                         self.inventory.lanes[Bluetooth.index()].request()
                     }
                 }
             }
-            Ok(Snapshot::BluetoothDevices(devices)) => self.inventory.devices = devices,
+            Ok(Snapshot::BluetoothDevices(devices)) => {
+                if devices.len() != self.inventory.devices.len()
+                    || devices.iter().any(|a| {
+                        !self.inventory.devices.iter().any(|b| {
+                            a.id == b.id
+                                && a.container == b.container
+                                && a.address == b.address
+                                && a.kind == b.kind
+                                && a.connected == b.connected
+                                && a.paired == b.paired
+                        })
+                    })
+                {
+                    lane.discovery += 1;
+                }
+                self.inventory.devices = devices
+            }
         }
         let stale = self
             .leases

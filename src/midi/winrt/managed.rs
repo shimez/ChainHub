@@ -14,6 +14,7 @@ mod owner;
 mod queue;
 mod supervisor;
 mod tests;
+mod v6;
 mod watch;
 use Direction::*;
 use identity::*;

@@ -1,5 +1,7 @@
 mod api;
 #[cfg(test)]
+pub(crate) use api::editor_fields;
+#[cfg(test)]
 mod api_tests;
 
 use super::{Notifications, WEB_ERROR, core::Status};
@@ -173,16 +175,20 @@ async fn serve(
 }
 
 fn router(session: Arc<Session>, api: api::Api) -> Router {
+    editor(
+        session,
+        api.routes(),
+        concat!("const format = 'midi_v5';\n", include_str!("webui/app.js")),
+    )
+}
+fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
     let public = Router::new()
         .route("/", get(async || Html(include_str!("webui/entry.html"))))
         .route(
             "/entry.js",
             get(async || script(include_str!("webui/entry.js"))),
         )
-        .route(
-            "/app.js",
-            get(async || script(include_str!("webui/app.js"))),
-        )
+        .route("/app.js", get(async move || script(app)))
         .route(
             "/routes.js",
             get(async || script(include_str!("webui/routes.js"))),
@@ -216,8 +222,7 @@ fn router(session: Arc<Session>, api: api::Api) -> Router {
                 )
             }),
         );
-    let private = api
-        .routes()
+    let private = routes
         .route(
             "/session",
             post(async || Html(include_str!("webui/index.html"))),
@@ -229,6 +234,18 @@ fn router(session: Arc<Session>, api: api::Api) -> Router {
     public
         .merge(private)
         .layer(middleware::from_fn_with_state(session, local_only))
+}
+#[cfg(test)]
+pub(crate) fn isolated_editor(host: String, token: uuid::Uuid, routes: Router) -> Router {
+    editor(
+        Arc::new(Session {
+            origin: format!("http://{host}"),
+            host,
+            bearer: format!("Bearer {token}"),
+        }),
+        routes,
+        concat!("const format = 'midi_v6';\n", include_str!("webui/app.js")),
+    )
 }
 
 fn script(source: &'static str) -> impl axum::response::IntoResponse {
