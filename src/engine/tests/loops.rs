@@ -1,5 +1,79 @@
 use super::{calls::*, *};
 
+#[cfg(feature = "trial")]
+#[test]
+fn c02_c03_accepted_frames_and_explicit_stops() {
+    use crate::trial::boundary;
+    for mode in [Retrigger::Restart, Retrigger::Ignore] {
+        let child = chain(vec![wait(), output()]);
+        let mut root = chain(vec![repeat(2, vec![call(&child)]), output()]);
+        root.retrigger = mode;
+        let id = root.id();
+        let cfg = validated(vec![root, child]);
+        with_log(|log| {
+            // Cross T while the first child's Wait is already suspended.
+            let mut e = Engine::new(&cfg);
+            boundary(-1);
+            e.request(id, input(17), log);
+            assert!(drain(&mut e, log).is_empty());
+            let first = e.deadline().unwrap();
+            boundary(0);
+            e.request(id, input(99), log);
+            e.expire(first, log);
+            assert_eq!(indices(&mut e, log), [17]);
+            e.expire(e.deadline().unwrap(), log);
+            assert_eq!(indices(&mut e, log), [17, 17]);
+            assert_eq!(e.counts(), [0; 4]);
+            println!("C03 T inside Loop/Call/Wait: original arguments 17,17,17");
+            for stop in ["none", "stop", "reload", "exit"] {
+                let mut e = Engine::new(&cfg);
+                boundary(-1);
+                e.request(id, input(25), log);
+                let serial = e.sequence();
+                boundary(0);
+                e.request(id, input(99), log);
+                assert_eq!(e.sequence(), serial);
+                assert_eq!(e.counts(), [1, 1, 0, 0]);
+                assert!(drain(&mut e, log).is_empty());
+                let deadline = e.deadline().unwrap();
+                let reg = e.deadlines.values().next().unwrap().clone();
+                e.request(id, input(99), log);
+                assert_eq!(e.deadline(), Some(deadline));
+                assert!(Rc::ptr_eq(&reg, e.deadlines.values().next().unwrap()));
+                if stop == "stop" {
+                    e.stop(stop, || false, log)
+                }
+                if matches!(stop, "reload" | "exit") {
+                    e.terminate(stop, log)
+                }
+                e.expire(deadline, log);
+                if stop == "none" {
+                    e.step(deadline, || false, blocked, log);
+                    let send = e.writes.front().unwrap().clone();
+                    e.request(id, input(99), log);
+                    assert!(Rc::ptr_eq(&send, e.writes.front().unwrap()));
+                    e.writable(
+                        |data, _| {
+                            assert_eq!(osc::decode(data).unwrap().arguments, [Value::Int32(25)]);
+                            Ok(())
+                        },
+                        log,
+                    );
+                    assert!(drain(&mut e, log).is_empty());
+                    e.expire(e.deadline().unwrap(), log);
+                    assert_eq!(indices(&mut e, log), [25, 25]);
+                }
+                assert_eq!(e.sequence(), serial);
+                assert_eq!(e.counts(), [0; 4]);
+                println!(
+                    "C02/C03 {:?} {stop}: original Ready, Wait, Loop/Call; no replacement",
+                    cfg.config().chains[0].retrigger
+                );
+            }
+        });
+    }
+}
+
 fn repeat(n: i32, actions: Vec<Action>) -> Action {
     Action::Loop {
         count: ValueSource::Fixed {

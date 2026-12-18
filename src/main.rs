@@ -5,6 +5,8 @@ mod engine;
 mod logging;
 mod menu;
 mod midi;
+#[cfg(feature = "trial")]
+mod trial;
 mod webui;
 use std::{
     cell::RefCell,
@@ -29,6 +31,11 @@ use windows_sys::{
 const TRAY_EVENT: u32 = WM_APP + 1;
 const STATUS_EVENT: u32 = WM_APP + 2;
 const WEB_ERROR: u32 = WM_APP + 3;
+const EDITION: &str = if cfg!(feature = "trial") {
+    "Trial Edition"
+} else {
+    "Full Edition"
+};
 struct Notifications {
     window: Mutex<Option<usize>>,
     fallback: OwnedHandle,
@@ -198,6 +205,13 @@ unsafe fn show_menu(hwnd: HWND) {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
+            #[cfg(feature = "trial")]
+            WM_POWERBROADCAST => {
+                // A sent broadcast can be dispatched inside the wait. Queue a
+                // wake so the loop resamples interrupt time even without input.
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+                1
+            }
             WEB_ERROR => {
                 let error = if wp == 0 {
                     "WebUI server failed. Retry Open WebUI."
@@ -338,15 +352,23 @@ unsafe fn run() -> io::Result<()> {
         }));
         let handles = [worker.as_raw_handle(), target.fallback.as_raw_handle()];
         let mut msg = MSG::default();
+        #[cfg(feature = "trial")]
+        let mut notified = false;
         let result = loop {
+            #[cfg(feature = "trial")]
+            let timeout = trial::wait(&mut notified, || trial::notify(hwnd));
+            #[cfg(not(feature = "trial"))]
+            let timeout = u32::MAX;
             match MsgWaitForMultipleObjectsEx(
                 2,
                 handles.as_ptr(),
-                u32::MAX,
+                timeout,
                 QS_ALLINPUT,
                 MWMO_INPUTAVAILABLE,
             ) {
                 0 => break Ok(()), // A terminated OS thread is signalled even on unwind.
+                #[cfg(feature = "trial")]
+                WAIT_TIMEOUT => continue,
                 1 => {
                     SendMessageW(hwnd, STATUS_EVENT, 0, 0);
                 }
@@ -373,20 +395,39 @@ unsafe fn run() -> io::Result<()> {
     }
 }
 
+fn lock_folder(dir: &std::path::Path) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::create_dir_all(dir)?;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir.join("instance.lock"))
+}
+
 fn main() -> io::Result<()> {
+    #[cfg(feature = "trial")]
+    trial::start();
     unsafe {
         let mutex = CreateMutexW(ptr::null(), 0, w!("Local\\ChainHub.Instance"));
         if mutex.is_null() {
             return Err(io::Error::last_os_error());
         }
         // Merely holding the named handle keeps the session-local marker alive.
-        let result = if GetLastError() == ERROR_ALREADY_EXISTS {
-            Ok(())
-        } else {
-            run()
+        let duplicate = GetLastError() == ERROR_ALREADY_EXISTS;
+        let _session = OwnedHandle::from_raw_handle(mutex);
+        if duplicate {
+            return Ok(());
+        }
+        let _folder = match lock_folder(&chainhub::startup::folder()?) {
+            Ok(file) => file,
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => return Ok(()),
+            Err(e) => return Err(e),
         };
-        CloseHandle(mutex);
-        result
+        run()
     }
 }
 

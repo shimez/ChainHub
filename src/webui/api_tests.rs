@@ -21,6 +21,22 @@ async fn loopback_browser() {
     browser(true).await
 }
 
+#[tokio::test]
+#[ignore = "Isolated browser; simulated Loopback after Trial deadline"]
+async fn c06_edition_browser() {
+    #[cfg(feature = "trial")]
+    crate::trial::boundary(0);
+    browser(true).await
+}
+
+#[tokio::test]
+#[ignore = "Isolated browser; real status API with a controlled Trial clock"]
+async fn c05_visible_browser() {
+    #[cfg(feature = "trial")]
+    crate::trial::boundary(-7_540_000_000);
+    browser(true).await
+}
+
 async fn browser(simulate: bool) {
     use std::{
         io::Write,
@@ -326,6 +342,17 @@ async fn editor_rejects_v5_without_dispatch() {
 
 #[tokio::test]
 async fn editor_round_trip_conflicts_and_recovery() {
+    editor_round_trip(false).await
+}
+
+#[cfg(feature = "trial")]
+#[tokio::test]
+async fn c06_expired_editor_round_trip() {
+    crate::trial::boundary(0);
+    editor_round_trip(true).await
+}
+
+async fn editor_round_trip(expired: bool) {
     let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let file = folder.join("config.json");
     let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -520,7 +547,29 @@ async fn editor_round_trip_conflicts_and_recovery() {
             call(&app, "/api/config/apply", Some(stale.to_string()), 409).await["error"],
             "conflict"
         );
-        assert_eq!(call(&app, "/api/status", None, 200).await["generation"], 3);
+        let state = call(&app, "/api/status", None, 200).await;
+        assert_eq!(state["generation"], 3);
+        assert_eq!(state["edition"], crate::EDITION);
+        assert_eq!(state["expired"], expired);
+        #[cfg(feature = "trial")]
+        {
+            if expired {
+                assert_eq!(state["remaining_ms"], 0)
+            } else {
+                assert!(state["remaining_ms"].as_u64().unwrap() > 0)
+            }
+        }
+        #[cfg(not(feature = "trial"))]
+        {
+            assert_eq!(state["expired"], false);
+            assert!(state["remaining_ms"].is_null());
+        }
+        println!(
+            "C06 {} generation=3 remaining={} expired={}",
+            crate::EDITION,
+            state["remaining_ms"],
+            state["expired"]
+        );
         assert_eq!(
             call(&app, "/api/config", None, 200).await["applied"],
             config

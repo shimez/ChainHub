@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+# Default: unlimited Full Edition. --features trial and --all-features build Trial.
+trial = ["windows-sys/Win32_System_WindowsProgramming"]
+
 [dependencies]
 axum = { version = "0.8", default-features = false }
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }

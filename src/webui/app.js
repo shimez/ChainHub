@@ -1176,13 +1176,65 @@ const diskLabels = new Map([
   ["read failed","読込失敗"],["read or validation failed","読込・検証失敗"],["save failed","保存失敗"]
 ]);
 const refreshHint = "未保存の変更を控えてから「設定を再取得」してください。";
-let statusNumber = 0;
+let statusNumber = 0, editionRequest = 0, editionTimer, lastEdition = "";
+function showEdition(s, rechecked = false) {
+  clearTimeout(editionTimer);
+  const label = $("#edition"), note = $("#trial-note");
+  note.hidden = true;
+  if (!s || !["Trial Edition","Full Edition"].includes(s.edition)) {
+    label.textContent = lastEdition ? `状態取得失敗（前回：${lastEdition}）` : "Edition 未取得";
+    return;
+  }
+  lastEdition = s.edition;
+  label.textContent = lastEdition;
+  if (s.edition === "Full Edition") return;
+  if (s.expired === true && s.remaining_ms === 0) {
+    label.textContent += " · 残り 00:00";
+    note.textContent = (s.clock_fault ? "経過時間の異常を検出しました。" : "体験時間に到達しました。") +
+      "新規Chain起動は停止中です。実行中の処理とMIDI転送は継続します。";
+    note.hidden = false;
+    return;
+  }
+  if (s.expired !== false || !Number.isSafeInteger(s.remaining_ms) || s.remaining_ms <= 0) {
+    label.textContent += " · 残時間未取得";
+    return;
+  }
+  const end = performance.now() + s.remaining_ms;
+  function tick() {
+    if (document.hidden) return;
+    const left = end - performance.now();
+    if (left <= 0) {
+      if (rechecked) label.textContent = `${lastEdition} · 残時間を再取得してください`;
+      else syncEdition(true);
+      return;
+    }
+    const seconds = Math.ceil(left / 1000);
+    const pad = n => String(n).padStart(2,"0");
+    label.textContent = `${lastEdition} · 残り ${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
+    editionTimer = setTimeout(tick, Math.ceil(left - (seconds - 1) * 1000));
+  }
+  tick();
+}
+// Display only. Syncing the clock must not cancel an open status dialog request.
+async function syncEdition(rechecked = false) {
+  const number = ++editionRequest;
+  $("#edition").textContent = "Edition 確認中…";
+  $("#trial-note").hidden = true;
+  const s = await api("status").catch(() => null);
+  if (number === editionRequest) showEdition(s, rechecked);
+}
+document.addEventListener("visibilitychange", () => {
+  clearTimeout(editionTimer);
+  if (!document.hidden) syncEdition();
+});
 async function status(details = false) {
   const number = ++statusNumber;
+  const edition = ++editionRequest;
   const button = $("#status");
   try {
     const s = await api("status");
     if (number !== statusNumber) return;
+    if (edition === editionRequest) showEdition(s);
     runtime = s;
     const hint=$("#midi-trigger-hint");
     if(hint) hint.textContent=inputHint(current());
@@ -1211,6 +1263,7 @@ async function status(details = false) {
     return s;
   } catch (e) {
     if (number !== statusNumber) return;
+    if (edition === editionRequest) showEdition(null);
     runtime = null;
     obsStatus();
     button.textContent = "状態取得失敗";

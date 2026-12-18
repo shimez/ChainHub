@@ -59,7 +59,11 @@ impl Popup {
 fn build(status: &MenuStatus) -> Option<Popup> {
     let menu = Popup::new()?;
     menu.append(MF_GRAYED, 0, "ChainHub")?;
-    menu.append(MF_GRAYED, 0, concat!("Version ", env!("CARGO_PKG_VERSION")))?;
+    menu.append(
+        MF_GRAYED,
+        0,
+        &format!("Version {} · {}", env!("CARGO_PKG_VERSION"), crate::EDITION),
+    )?;
     menu.append(MF_GRAYED, 0, &format!("Status: {}", status.summary))?;
     let details = Popup::new()?;
     for line in &status.details {

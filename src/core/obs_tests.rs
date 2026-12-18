@@ -15,6 +15,7 @@ use tokio_tungstenite::{
 use uuid::Uuid;
 
 type Peer = WebSocketStream<TcpStream>;
+mod edition;
 
 #[tokio::test]
 async fn consumed_terminal_cannot_complete_a_new_registration_at_the_same_position() {

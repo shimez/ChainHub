@@ -4,6 +4,49 @@ mod boundaries;
 mod removal;
 static API_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+#[test]
+#[ignore = "Run Trial, Full, Trial in order with a shared isolated folder UUID"]
+fn v03_cross_edition_evidence() {
+    let id = Uuid::parse_str(&std::env::var("CHAINHUB_TEST_PROFILE_ID").unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("ChainHub-test-{id}"));
+    #[cfg(feature = "trial")]
+    if !dir.exists() {
+        fs::create_dir(&dir).unwrap();
+        startup::load(&dir).unwrap();
+        let fake = Fake::default();
+        let mut tx = Transaction {
+            journal: Journal::load(&dir).unwrap(),
+            backend: &fake,
+            stop: &AtomicBool::new(false),
+        };
+        tx.create(
+            &Disk::load(&dir).unwrap(),
+            &fake.inspect(None).unwrap(),
+            true,
+            (200, 10),
+        )
+        .unwrap();
+        tx.journal.preserve().unwrap();
+    }
+    let j = Journal::load(&dir).unwrap();
+    assert!(j.r.phase == Phase::Active && j.r.pair.is_some() && j.r.pair == j.r.response);
+    compatible(&j.r, &Disk::load(&dir).unwrap()).unwrap();
+    let bytes = fs::read(dir.join(journal::NAME)).unwrap();
+    let proof = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .find(|e| e.path().extension().is_some_and(|x| x == "evidence"))
+        .unwrap();
+    assert_eq!(bytes, fs::read(proof.path()).unwrap());
+    println!(
+        "V03 {} Active {} generation={} seal+evidence={}",
+        crate::EDITION,
+        j.r.pair.unwrap(),
+        j.r.generation,
+        startup::revision(&bytes).unwrap()
+    );
+}
+
 #[tokio::test]
 #[ignore = "Isolated config; read-only MIDI Services and WinRT discovery"]
 async fn real_settings_read_only() {

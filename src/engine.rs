@@ -380,6 +380,11 @@ impl<'a> Engine<'a> {
         if self.exiting {
             return;
         }
+        // Only external roots pass here. Admission precedes even Restart cancellation.
+        #[cfg(feature = "trial")]
+        if crate::trial::sample().remaining_ms == 0 {
+            return;
+        }
         let chain = self.config.chain(id).expect("validated trigger reference");
         if let Some(old) = self.runs.get(&id) {
             if chain.retrigger == Retrigger::Ignore {

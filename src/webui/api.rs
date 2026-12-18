@@ -195,6 +195,18 @@ fn invalid(e: ConfigError) -> Response {
 
 async fn status(State(api): State<Api>) -> Response {
     let mut result = json!(api.status.snapshot());
+    result["version"] = json!(env!("CARGO_PKG_VERSION"));
+    result["edition"] = json!(crate::EDITION);
+    #[cfg(feature = "trial")]
+    let (remaining, fault) = {
+        let state = crate::trial::sample();
+        (Some(state.remaining_ms), state.clock_fault)
+    };
+    #[cfg(not(feature = "trial"))]
+    let (remaining, fault) = (None::<u32>, false);
+    result["remaining_ms"] = json!(remaining);
+    result["expired"] = json!(remaining == Some(0));
+    result["clock_fault"] = json!(fault);
     result["midi"] = api.status.midi.snapshot();
     respond(StatusCode::OK, result)
 }
