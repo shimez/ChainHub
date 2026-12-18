@@ -12,6 +12,16 @@ const AUTH: &str = "Bearer api-test";
 #[tokio::test]
 #[ignore = "requires a local browser driver; actual enumeration, MIDI disabled"]
 async fn product_browser() {
+    browser(false).await
+}
+
+#[tokio::test]
+#[ignore = "Isolated browser; simulated Loopback backend, MIDI disabled"]
+async fn loopback_browser() {
+    browser(true).await
+}
+
+async fn browser(simulate: bool) {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -36,6 +46,9 @@ async fn product_browser() {
     let token = uuid::Uuid::new_v4();
     let (tx, rx) = mpsc::channel(1);
     let status = Status::new(|| {});
+    if simulate {
+        status.midi.simulate_loopback()
+    }
     let app = router(
         Arc::new(Session {
             host,
@@ -77,6 +90,19 @@ async fn product_browser() {
     let (res, code) = tokio::join!(core, client);
     res.unwrap();
     assert!(code.success());
+    if simulate {
+        assert_eq!(status.configuration().0, 1);
+        assert_eq!(
+            fs::read_to_string(dir.join("config.json")).unwrap(),
+            original
+        );
+        let journal: Value =
+            serde_json::from_slice(&fs::read(dir.join("loopback-management.json")).unwrap())
+                .unwrap();
+        assert_eq!(journal["record"]["phase"], "Unmanaged");
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
     assert_eq!(status.configuration().0, 2);
     let backup = dir.join(format!(
         "config.pre-4.1.{}.bak",
@@ -214,8 +240,11 @@ async fn api_rejects_unauthenticated_reads_and_writes() {
         "/api/obs/candidates",
         "/api/midi/devices",
         "/api/midi/connect",
+        "/api/loopback",
+        "/api/loopback/create",
+        "/api/loopback/remove",
     ] {
-        let req = if matches!(path, "/api/config" | "/api/status") {
+        let req = if matches!(path, "/api/config" | "/api/status" | "/api/loopback") {
             Request::get(path)
         } else {
             Request::post(path).header(header::ORIGIN, ORIGIN)
@@ -229,6 +258,40 @@ async fn api_rejects_unauthenticated_reads_and_writes() {
             .unwrap();
         assert_eq!(response.status(), 401, "{path}");
     }
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn loopback_operation_authentication_and_invalid_tickets() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let status = Status::new(|| {});
+    status.midi.simulate_loopback();
+    let app = routes(api::Api::new(status, tx, std::env::temp_dir()));
+    let req = Request::post("/api/loopback/remove")
+        .header(header::HOST, HOST)
+        .header(header::AUTHORIZATION, AUTH)
+        .header(header::ORIGIN, "https://example.org")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        TowerToHyperService::new(app.clone())
+            .call(req)
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    let stale = json!({"managementGeneration":uuid::Uuid::new_v4(),"revision":"r","generation":1,
+        "requestId":uuid::Uuid::new_v4(),"dirty":false,"mode":"releaseAbsent","step":"confirm","confirmationToken":uuid::Uuid::new_v4()});
+    call(&app, "/api/loopback/remove", Some(stale.to_string()), 409).await;
+    call(
+        &app,
+        "/api/loopback/create",
+        Some(r#"{"path":"x"}"#.into()),
+        400,
+    )
+    .await;
+    call(&app, "/api/loopback?refresh=2", None, 400).await;
     assert!(rx.try_recv().is_err());
 }
 

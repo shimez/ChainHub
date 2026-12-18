@@ -420,6 +420,7 @@ function midiEditor(m) {
   };
   return `<div id="midi-panel">
     <div class="rule midi-head"><h3>MIDI Devices</h3>${field(m,"enabled","MIDIを有効にする")}</div>
+    <div id="loopback" class="rule" aria-live="polite"></div>
     <div class="midi-tools">${button("ports","利用可能なポートを検索","search","mini")}
       ${button("connections","接続状態を更新","refresh","mini")}</div>
     <p class="hint">${migration ? "初回保存時に元の設定を退避します。未選択の登録は休止したまま保存できます。" : "初めて使うときは、ポートを検索 → 入力または出力を追加 → 画面下の「保存・適用」。"}</p>
@@ -648,6 +649,89 @@ async function editMidi(action,key,index) {
     updateBar();
   }
 }
+let pairView, pairTask = "", pairSerial = 0, pairNote = "";
+function showPair() {
+  const panel = $("#loopback");
+  if (!panel) return;
+  const v = pairView;
+  const current = v && v.generation === base.generation && v.revision === base.revision;
+  const action = current && !pairTask ? v.nextAction : "";
+  const label = pairTask || (v?.tools==="missing" ? "Tools 未導入" : v?.tools==="unavailable" ? "Tools 利用不能" : v?.message ? "管理処理保留" :
+    ({available:"作成済み・利用可能（終了後も維持）",external:"外部ペアは利用のみ",absent:"管理対象なし",held:"管理処理保留"})[v?.availability] || "未確認");
+  const offer = v?.registration;
+  const m = draft.settings.midi;
+  const supplement = current && !pairTask && offer && (offer.existing ? !m.default_output_id :
+    !m.outputs.some(d=>d.id===offer.newId || selections.get(d.id)?.standard));
+  panel.innerHTML = `<div class="midi-line"><strong>標準ペア</strong> A: ChainHubInternal / B: ChainHubExternal
+    ${button("pair:refresh","再確認","refresh","mini",!!pairTask)}</div>
+    <div class="midi-line">${esc(label)}
+    ${action==="create" ? button("pair:create","一時作成","plus","mini") : ""}
+    ${supplement ? button("pair:register","Internal 出力を補完","plus","mini") : ""}
+    ${action==="remove" ? button("pair:remove","削除…","trash","mini danger") : ""}
+    ${action==="releaseAbsent" ? button("pair:releaseAbsent","管理のみ解除…","close","mini") : ""}
+    ${v?.tools!=="ready" ? '<a href="https://github.com/microsoft/MIDI/releases" rel="noopener noreferrer" target="_blank">Windows MIDI Services 公式配布先</a>' : ""}</div>
+    <small>${esc(pairNote || v?.reason || "作成後は通常起動時に条件を満たせば再作成します。外部ツールとの同時操作はできません。")}</small>`;
+}
+function supplementPair(m,offer) {
+  if (!offer) return "出力を補完できません。登録上限と接続を確認し、再確認してください。";
+  let d = m.outputs.find(x=>x.id===offer.existing || x.id===offer.newId || selections.get(x.id)?.standard);
+  if (!d) {
+    if (offer.existing || m.outputs.length>=16 || m.outputs.some(x=>x.binding.token))
+      return "出力の編集内容を確認し、保存・適用後に再確認してください。";
+    d={id:offer.newId,name:offer.name,binding:{kind:"auto",token:offer.token}};
+    m.outputs.push(d);
+    selections.set(d.id,{standard:true,name:offer.name,newId:d.id,tokens:{[d.id]:offer.token}});
+    portNames.set(d.id,d.name);
+  }
+  if (!m.default_output_id) m.default_output_id=d.id;
+  return "Internal 出力を補完しました。未保存の変更は「保存・適用」で確定します。";
+}
+async function managePair(action) {
+  if (pairTask || busy || !draft) return;
+  const original=draft, start=JSON.stringify(draft), version=++pairSerial, anchor=base;
+  const unchanged=()=>tab==="settings" && original===draft && anchor===base && start===JSON.stringify(draft) && version===pairSerial;
+  const edited=()=>pending || JSON.stringify(saved)!==JSON.stringify(draft) || OBS.secret.action!=="keep";
+  const run=async (path,body)=>{
+    let result=await api("loopback"+path,body && JSON.stringify(body));
+    if (result.stage==="startup") {pairTask="起動時の照合・再作成中…";showPair();}
+    const end=performance.now()+45000;
+    while (result.result==="running" && performance.now()<end) {
+      await new Promise(resolve=>setTimeout(resolve,300));
+      result=await api("loopback?operationId="+result.operationId);
+    }
+    if (result.result==="running") throw new Error("管理処理の完了を再確認してください。");
+    return result;
+  };
+  const req=v=>({...anchor,managementGeneration:v.managementGeneration,requestId:v.requestId});
+  pairNote="";
+  pairTask=action==="create"?"作成中…":action==="refresh"?"確認中…":"削除・管理解除の確認中…";
+  showPair();
+  try {
+    if (action==="refresh") pairView=await run("?refresh=1");
+    else if (action==="create" || action==="register") {
+      if (action==="create") pairView=await run("/create",{...req(pairView),editVersion:version});
+      if (unchanged() && pairView.owned && pairView.revision===anchor.revision && pairView.generation===anchor.generation) {
+        pairNote=supplementPair(draft.settings.midi,pairView.registration);
+        render();
+      } else pairNote="画面または設定が変更されました。再確認してください。";
+    } else {
+      if (edited()) {pairNote="変更を保存・適用または破棄してください。";return;}
+      const body={mode:action,dirty:false};
+      const ticket=await run("/remove",{...req(pairView),...body,step:"prepare"});
+      if (unchanged() && !edited() && ticket.confirmationToken &&
+          confirm(`${ticket.endpoints.join(" / ")}\n${ticket.association || "管理記録のみ"}\n${ticket.impact}\n別画面の編集・他アプリでの使用を終了しましたか？`)) {
+        pairTask="削除・管理解除中…";showPair();
+        await run("/remove",{...req(ticket),...body,step:"confirm",confirmationToken:ticket.confirmationToken});
+      }
+      pairView=await run("?refresh=1");
+    }
+  } catch(e) {
+    pairView={message:e.message,reason:e.message,tools:e.tools};
+  } finally {
+    pairTask="";
+    showPair();
+  }
+}
 function settingsEditor(s) {
   return `<section class="settings"><h2>Settings</h2>
     <h3 class="rule">OSC Receive</h3>
@@ -677,6 +761,7 @@ function render(note) {
     main.innerHTML = `${sidebar()}<section>${editor}</section>`;
   }
   obsStatus();
+  showPair();
   updateBar(note);
 }
 function navigate(page,id,path = "") {
@@ -684,6 +769,7 @@ function navigate(page,id,path = "") {
   if (id) selected[tab] = id;
   expanded = path;
   render();
+  if (page==="settings" && !pairView) managePair("refresh");
   if (expanded) cardAt(expanded).querySelector(".card-head").scrollIntoView({block:"center"});
   else window.scrollTo(0,0);
 }
@@ -845,6 +931,7 @@ main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
   const [action,id,position] = target.dataset.action.split(":");
+  if (action==="pair") return managePair(id);
   const i = Number(id), item = tab === "settings" ? null : current();
   if (["ports","connections","register","choose","manualPort","removePort","retryPort"].includes(action)) return editMidi(action,id,position);
   switch (action) {
@@ -1147,6 +1234,7 @@ async function load() {
     unsupported = false;
     saved = disk;
     base = {generation:view.generation, revision:view.revision};
+    pairView=null;pairNote="";
     appliedSettings = applied?.settings;
     appliedTriggers = applied?.triggers ?? [];
     credential = view.credential;
@@ -1328,6 +1416,7 @@ async function submit(retry) {
       OBS.resetSecret();
     }
     pending = result.applied_generation === null;
+    pairView=null;pairNote="";
     midiNote = "";
     picked.clear();
     if (pending) {

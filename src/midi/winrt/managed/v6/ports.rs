@@ -27,15 +27,15 @@ struct Ref {
 #[derive(Clone)]
 pub(super) struct Pick {
     pub(super) key: Key,
-    epoch: u64,
-    ble_epoch: u64,
+    pub(super) epoch: u64,
+    pub(super) ble_epoch: u64,
     pub(super) expires: Instant,
 }
 pub(super) type Selections = HashMap<Uuid, Pick>;
 #[derive(Default)]
 pub(super) struct Search {
     pub(super) tokens: HashMap<Uuid, (Uuid, Pick)>,
-    revision: String,
+    pub(super) revision: String,
 }
 fn candidate(s: &State, row: &Row) -> Option<Key> {
     let mut key = row.key.clone();

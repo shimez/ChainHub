@@ -24,6 +24,7 @@ use std::{
 };
 use uuid::Uuid;
 mod discovery;
+mod loopback;
 mod model;
 mod ports;
 mod runtime;

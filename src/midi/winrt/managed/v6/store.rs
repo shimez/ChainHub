@@ -45,7 +45,7 @@ pub(super) fn security(file: &File) -> io::Result<Vec<u32>> {
     descriptor.truncate((size as usize).div_ceil(4));
     Ok(descriptor)
 }
-fn open(path: &Path, create: bool) -> io::Result<File> {
+pub(super) fn open(path: &Path, create: bool) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .write(create)

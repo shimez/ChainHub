@@ -319,6 +319,7 @@ unsafe fn run() -> io::Result<()> {
             core::Status::new(move || producer.post(|h| PostMessageW(h, STATUS_EVENT, 0, 0) != 0));
         let (halt, halt_rx) = tokio::sync::mpsc::channel(1);
         let (reload, reload_rx) = tokio::sync::mpsc::channel(1);
+        status.midi.loopback_channel(reload.downgrade());
         let (exit, worker) = match core::start(status.clone(), halt_rx, reload_rx) {
             Ok(pair) => pair,
             Err(err) => {

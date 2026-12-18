@@ -26,11 +26,13 @@ const DEVICES: &str = "/api/midi/devices";
 const CONNECT: &str = "/api/midi/connect";
 const FORMAT: &str = "midi_v6";
 const PREVIEW: &str = "/api/preview";
+const CREATE: &str = "/api/loopback/create";
+const REMOVE: &str = "/api/loopback/remove";
 
 pub(super) fn takes_body(path: &str) -> bool {
     matches!(
         path,
-        VALIDATE | APPLY | REAPPLY | PROBE | LIST | DEVICES | CONNECT | PREVIEW
+        VALIDATE | APPLY | REAPPLY | PROBE | LIST | DEVICES | CONNECT | PREVIEW | CREATE | REMOVE
     )
 }
 
@@ -73,6 +75,9 @@ impl Api {
             .route(LIST, post(obs::candidates))
             .route(DEVICES, post(devices))
             .route(CONNECT, post(connect))
+            .route("/api/loopback", get(management))
+            .route(CREATE, post(management).layer(DefaultBodyLimit::max(4096)))
+            .route(REMOVE, post(management).layer(DefaultBodyLimit::max(4096)))
             .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
             .with_state(self)
     }
@@ -215,6 +220,10 @@ async fn inspect_v6(api: Api, path: &'static str, body: Bytes) -> Response {
         respond(StatusCode::from_u16(code).unwrap(), value)
     })
     .await
+}
+async fn management(State(api): State<Api>, uri: axum::http::Uri, body: Bytes) -> Response {
+    let (code, data) = api.status.midi.loopback(uri.path(), uri.query(), &body);
+    respond(StatusCode::from_u16(code).unwrap(), data)
 }
 async fn devices(State(api): State<Api>, body: Bytes) -> Response {
     tokio::time::timeout(

@@ -22,16 +22,18 @@ pub(crate) use simulation::Gates;
 pub(crate) use simulation::simulated_io;
 
 struct Prepared {
+    check_loopback: bool,
     model: Model,
     picks: Selections,
     regs: Vec<Registration>,
     _demand: discovery::Scope,
 }
 pub(crate) struct Midi {
-    h: Arc<Shared>,
+    pub(super) h: Arc<Shared>,
+    pub(super) management: loopback::Control,
     pub wake: Arc<Notify>,
     pub completed: Arc<Notify>,
-    editor: Mutex<Editor>,
+    pub(super) editor: Mutex<Editor>,
     next: Mutex<Option<Prepared>>,
     saved: Mutex<Option<(String, Value)>>,
 }
@@ -116,6 +118,7 @@ impl Midi {
         };
         Arc::new(Self {
             h,
+            management: Default::default(),
             wake,
             completed,
             editor: Mutex::new(editor),
@@ -182,6 +185,7 @@ impl Midi {
         })
     }
     pub async fn shutdown(&self, deadline: Instant) -> bool {
+        self.management.cancel();
         self.discard();
         self.h.edit(|s, t| s.shutdown(t));
         let h = self.h.clone();
@@ -201,10 +205,19 @@ impl Midi {
                     .iter()
                     .all(|l| !l.running && l.recovery != super::super::watch::Recovery::Unconfirmed)
         });
-        matches!(
+        let released = matches!(
             tokio::time::timeout_at(deadline.into(), done).await,
             Ok(Ok(true))
-        )
+        );
+        while self.management.running() && Instant::now() < deadline {
+            tokio::time::sleep_until(
+                (Instant::now() + Duration::from_millis(10))
+                    .min(deadline)
+                    .into(),
+            )
+            .await;
+        }
+        released && !self.management.running()
     }
     pub fn snapshot(&self) -> Value {
         self.editor.try_lock().map(|e|e.midi_status()).unwrap_or_else(|_|self.h.edit(|s,_|json!({"devices":[],"busy":true,"generation":s.config,"owners":s.leases.len(),"watchers":s.inventory.lanes.iter().filter(|l|l.running).count()})))
@@ -236,6 +249,9 @@ impl Midi {
                 }
                 return Ok((200, view));
             }
+            if self.management.changing() && path == "midi/connect" {
+                return Err(Error::Busy);
+            }
             e.request_at(path, body, start)
         };
         work().unwrap_or_else(Error::reply)
@@ -248,6 +264,13 @@ impl Midi {
         Ok(d.model.raw)
     }
     pub fn save_without_apply(&self, path: &Path, text: &str) -> io::Result<()> {
+        let _editor = self
+            .editor
+            .try_lock()
+            .map_err(|_| io::Error::other("busy"))?;
+        if self.management.changing() {
+            return Err(io::Error::other("busy"));
+        }
         let old = Disk::load(path).map_err(|_| io::Error::other("invalid disk"))?;
         if !old.model.bindings.is_empty()
             || ValidatedConfig::from_json(text)
@@ -261,7 +284,7 @@ impl Midi {
             return Err(io::Error::other("MIDI edits require midi_v6"));
         }
         store::save(path, &old, text.as_bytes(), Inject::None, || Ok(()))
-            .map(|_| ())
+            .map(|revision| loopback::saved(path, &old, &revision))
             .map_err(|_| io::Error::other("save failed"))
     }
     pub fn prepare(
@@ -271,6 +294,9 @@ impl Midi {
         edit: Option<Edit>,
     ) -> Result<(ValidatedConfig, String), ApplyError> {
         let mut e = self.editor.try_lock().map_err(|_| ApplyError::Busy)?;
+        if self.management.changing() {
+            return Err(ApplyError::Busy);
+        }
         e.folder = path.into();
         let scope = discovery::Scope::new(self.h.clone());
         let disk = Disk::load(path).map_err(convert)?;
@@ -279,7 +305,9 @@ impl Midi {
         }
         let (model, picks, revision) = if let Some(edit) = edit {
             let config = serde_json::from_str(&edit.config).map_err(|_| ApplyError::Request)?;
-            e.save(&disk, config, edit.secret).map_err(convert)?
+            let result = e.save(&disk, config, edit.secret).map_err(convert)?;
+            loopback::saved(path, &disk, &result.2);
+            result
         } else {
             (disk.model, Selections::new(), disk.revision)
         };
@@ -303,6 +331,7 @@ impl Midi {
             .registrations(&e.manual(&model, &picks))
             .map_err(|_| late())?;
         *self.next.lock().unwrap() = Some(Prepared {
+            check_loopback: e.generation == 0 && expected.is_none() && loopback::recorded(path),
             model,
             picks,
             regs,
@@ -321,7 +350,7 @@ impl Midi {
             .filter(|(r, _)| r == revision)
             .map(|(_, v)| v)
     }
-    pub fn activate(&self, router: Option<Router>) -> bool {
+    pub fn activate(self: &Arc<Self>, router: Option<Router>) -> bool {
         let Ok(mut e) = self.editor.try_lock() else {
             return false;
         };
@@ -329,6 +358,7 @@ impl Midi {
             return false;
         };
         let Prepared {
+            check_loopback,
             model,
             picks,
             regs,
@@ -360,6 +390,10 @@ impl Midi {
             e.generation += 1;
             e.active = model;
             e.pending = None;
+            if check_loopback {
+                drop(e);
+                self.loopback_start();
+            }
         }
         applied
     }
