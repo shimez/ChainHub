@@ -9,7 +9,9 @@ ChainHubは、OSCまたはMIDIの受信をきっかけにAction Chainを実行�
 
 2026年12月16日、OBS WebSocket v5（RPC 1）に対応し、Phase 3全体（3-A～3-F）が正式に受け入れられました。OSC受信をきっかけに、シーン切り替えやミュート、音量調整などのOBS Action（保存形式は19種類の `operation`、画面では31の操作選択肢）をWait・Loop・Call Chainなどと組み合わせて実行できます。
 
-2026年12月18日、Phase 4全体（4-A～4-I）が正式に受け入れられました。MIDI 1.0（WinMM）のChannel Voice全7種をTriggerとActionの両方で扱えます。OSC・OBS・MIDIを同じChainで組み合わせ、入力値の変換とMIDIの転送をWebUIで設定できます。
+2026年12月18日、Phase 4全体（4-A～4-I）が正式に受け入れられました。MIDI 1.0のChannel Voice全7種をTriggerとActionの両方で扱えます。OSC・OBS・MIDIを同じChainで組み合わせ、入力値の変換とMIDIの転送をWebUIで設定できます。
+
+同日、Phase 4.1全体（4.1-A～4.1-I）が正式に受け入れられました。MIDI通信をWinMMからWinRT MIDIに移行し、USB・BLE・標準Loopbackを共通の仕組みで扱います。開発環境のないPCでの単体exe配布は確認待ちです。
 
 WindowsのRust開発環境（stable MSVC、Visual C++ビルドツールとWindows SDK）で、
 プロジェクト直下から `cargo build --release --locked` を実行します。
@@ -21,7 +23,9 @@ WindowsのRust開発環境（stable MSVC、Visual C++ビルドツールとWindow
 
 ### MIDIデバイスとPass Through
 
-Windowsにある入出力ポートを登録し、WebUIで接続状態やエラーを確認できます。設定適用時は安全に再利用できる接続を維持します。代表機器で物理切断と復帰を確認しました。USBは一意に識別できた場合に自動復帰し、BLEは手動で再選択します。標準Loopbackを使う場合は、あらかじめWindows側でペアを用意してください。
+Windowsにある入出力ポートを登録し、WebUIで接続状態やエラーを確認できます。設定適用時は安全に再利用できる接続を維持します。USB・BLEは登録した機器を一意に識別できる場合に自動復帰します。BLEはWindows側の接続復帰後、ペアリング済みでPublic Addressなどの識別情報が一致する場合に限ります。Random Address（RPAを含む）は自動接続の対象外です。標準Loopbackを使う場合は、あらかじめWindows側でペアを用意してください。
+
+**Phase 4からの移行**：旧MIDI登録は `Settings` → `MIDI Devices` でポートを再選択してください。登録ごとに段階的に移行できます。初回の移行保存時に、設定と同じフォルダに原本を `config.pre-4.1.<revision>.bak` として退避します。Schema Versionは1のままですが、新しいBindingを含む設定は旧版で使用できません。旧版に戻す場合は移行前の設定も必要です。
 
 Settings → MIDI Devices で入力と出力を登録し、入力ごとに Pass Through を選んで「保存・適用」します。どのモードでも有効な MIDI Trigger による Chain 起動判定は続きます。
 
