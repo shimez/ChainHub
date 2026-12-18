@@ -1,0 +1,138 @@
+#requires -Version 7.2
+# Run from a clean checkout. Only a completed pair has a builds.json ledger.
+# Distribution requires the Microsoft Visual C++ v14 Redistributable (x64).
+[CmdletBinding()]
+param()
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function GitText([string[]]$Arguments) {
+    $lines = & git --no-optional-locks @Arguments
+    if ($LASTEXITCODE) { throw "Git provenance unavailable: $Arguments" }
+    return ($lines -join "`n")
+}
+
+function CleanHead {
+    if ((GitText @('rev-parse','--show-prefix')) -ne '') { throw 'Not the repository root' }
+    $id = GitText @('rev-parse','--verify','HEAD')
+    if ($id -cnotmatch '^[a-f0-9]{40}([a-f0-9]{24})?$') { throw 'Unknown HEAD' }
+    if (GitText @('status','--porcelain=v1','--untracked-files=all')) { throw 'Dirty checkout' }
+    return $id
+}
+
+function CheckImage($File, $Edition, $Version, $Head, $Dumpbin, $Log) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($File)
+    $description = "ChainHub $Edition Edition $($Head.Substring(0,12))"
+    if ($info.ProductName -cne 'ChainHub' -or $info.FileDescription -cne $description -or
+        $info.Comments -cne $Head -or $info.FileVersion -cne $Version -or $info.ProductVersion -cne $Version) {
+        throw "Unexpected image identity: $File"
+    }
+    $imports = & $Dumpbin /nologo /headers /imports $File
+    if ($LASTEXITCODE) { throw 'PE inspection failed' }
+    $imports | Set-Content $Log
+    $pe = $imports -join "`n"
+    if ($pe -notmatch '(?im)^\s*8664\s' -or $pe -notmatch '(?im)^\s*kernel32\.dll\s*$' -or
+        ($pe -match '\bQueryInterruptTime\b') -ne ($Edition -eq 'Trial') -or
+        $pe -notmatch '(?im)^\s*VCRUNTIME140\.dll\s*$' -or
+        $pe -match '(?im)^\s*(?!VCRUNTIME140\.dll\s*$)(vcruntime|msvcp|concrt|vcomp|msvcr\d|ucrtbased)[\w.-]*\.dll\s*$') {
+        throw "Unexpected machine, Edition or CRT imports: $File"
+    }
+}
+
+function Tool($File) {
+    $f = Get-Item -LiteralPath $File
+    return @{ path=$f.FullName; version=$f.VersionInfo.FileVersion; sha256=(Get-FileHash $f.FullName).Hash }
+}
+
+Push-Location (Split-Path $PSScriptRoot -Parent)
+try {
+    $head = CleanHead
+    $target = 'x86_64-pc-windows-msvc'
+    $crt = 'dynamic'
+    $flag = '-crt-static'
+    $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
+    if ($LASTEXITCODE -or $meta.packages.Count -ne 1) { throw 'Cannot identify product version' }
+    $version = $meta.packages[0].version
+    $lock = (Get-FileHash Cargo.lock).Hash
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json | ConvertFrom-Json
+    if ($LASTEXITCODE -or !$vs) { throw 'MSVC x64 tools required' }
+    $vc = $vs[0].installationPath + '\VC'
+    $tools = (Get-Content "$vc\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt" -Raw).Trim()
+    $msvc = "$vc\Tools\MSVC\$tools"
+    $bin = "$msvc\bin\Hostx64\x64"
+    $kits = "${env:ProgramFiles(x86)}\Windows Kits\10"
+    $sdk = Get-ChildItem "$kits\Lib" -Directory | Where-Object {
+        (Test-Path "$kits\bin\$($_.Name)\x64\rc.exe") -and
+        (Test-Path "$_\ucrt\x64\libucrt.lib") -and (Test-Path "$_\um\x64\kernel32.lib")
+    } | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 -ExpandProperty Name
+    if (!$sdk) { throw 'Windows SDK x64 required' }
+    $rc = "$kits\bin\$sdk\x64\rc.exe"
+    $rust = rustc -Vv
+    if ($LASTEXITCODE) { throw 'rustc unavailable' }
+    $cargo = cargo -V
+    if ($LASTEXITCODE) { throw 'cargo unavailable' }
+    $root = Join-Path $PWD "target/editions/distribution-$crt-$([guid]::NewGuid())"
+    $null = New-Item -ItemType Directory $root
+    Write-Host "Build root: $root"
+    $records = foreach ($edition in 'Full','Trial') {
+        if ((CleanHead) -cne $head) { throw 'HEAD changed' }
+        $dir = Join-Path $root $edition
+        $null = New-Item -ItemType Directory $dir
+        $opts = @('rustc','--bin','chainhub','--locked','--release','--target',$target,'--target-dir',$dir,'-vv')
+        $features = @()
+        if ($edition -eq 'Trial') {
+            $features = @('trial')
+            $opts += @('--features','trial')
+        }
+        $opts += @('--','-C',"link-arg=/LINKREPROFULLPATHRSP:$dir\link.rsp",'-C',"link-arg=/MAP:$dir\link.map")
+        # Explicit --target keeps target flags off host build scripts and proc macros.
+        $start = [Diagnostics.ProcessStartInfo]::new('cargo')
+        $start.WorkingDirectory = $PWD.Path
+        $start.UseShellExecute = $false
+        $start.RedirectStandardError = $true
+        foreach ($arg in $opts) { $start.ArgumentList.Add($arg) }
+        foreach ($key in 'RUSTFLAGS','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','LINK','_LINK_') {
+            $null = $start.Environment.Remove($key)
+        }
+        $start.Environment['CARGO_ENCODED_RUSTFLAGS'] = "-Ctarget-feature=$flag"
+        $start.Environment['CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER'] = "$bin\link.exe"
+        $start.Environment['CHAINHUB_RC'] = $rc
+        $start.Environment['LIB'] = "$msvc\lib\x64;$kits\Lib\$sdk\ucrt\x64;$kits\Lib\$sdk\um\x64"
+        $start.Environment['PATH'] = "$bin;$kits\bin\$sdk\x64;$env:PATH"
+        $utc = [datetime]::UtcNow
+        $process = [Diagnostics.Process]::Start($start)
+        $log = "$dir\cargo.log"
+        $process.StandardError.ReadToEnd() | Set-Content $log
+        $process.WaitForExit()
+        if ($process.ExitCode) { throw "Build failed: $log" }
+        if ((CleanHead) -cne $head -or (Get-FileHash Cargo.lock).Hash -ne $lock) { throw 'Source changed' }
+        $exe = Get-Item "$dir\$target\release\chainhub.exe"
+        CheckImage $exe.FullName $edition $version $head "$bin\dumpbin.exe" "$dir\pe.txt"
+        $fingerprints = @(Get-ChildItem "$dir\$target\release\.fingerprint\chainhub-*\bin-chainhub.json")
+        if ($fingerprints.Count -ne 1) { throw 'Ambiguous feature provenance' }
+        $actual = (Get-Content $fingerprints[0] -Raw | ConvertFrom-Json).features
+        if ($actual -cne (ConvertTo-Json -InputObject $features -Compress)) { throw 'Feature mismatch' }
+        [ordered]@{
+            head=$head; short=$head.Substring(0,12); version=$version; edition=$edition
+            target=$target; features=$features; crt=$crt; targetFeature=$flag; arguments=$opts
+            purpose='distribution-candidate'; runtime='Microsoft Visual C++ v14 Redistributable (x64)'
+            runtimeBundled=$false; runtimeImport='VCRUNTIME140.dll'
+            rustc=$rust; cargo=$cargo; visualStudio=$vs[0].installationVersion; product=$vs[0].productId
+            tools=$tools; sdk=$sdk; linker=Tool "$bin\link.exe"; compiler=Tool "$bin\cl.exe"; rc=Tool $rc
+            lockSHA256=$lock; scriptSHA256=(Get-FileHash $PSCommandPath).Hash
+            resourceScriptSHA256=(Get-FileHash build.rs).Hash
+            startedUtc=$utc; finishedUtc=[datetime]::UtcNow; bytes=$exe.Length
+            sha256=(Get-FileHash $exe.FullName).Hash; linkInputsSHA256=(Get-FileHash "$dir\link.rsp").Hash
+            mapSHA256=(Get-FileHash "$dir\link.map").Hash; peSHA256=(Get-FileHash "$dir\pe.txt").Hash
+        }
+    }
+    foreach ($record in $records) {
+        $image = "$root\$($record.edition)\$target\release\chainhub.exe"
+        if ((Get-FileHash $image).Hash -ne $record.sha256) { throw 'Image changed during build' }
+    }
+    if ((CleanHead) -cne $head) { throw 'HEAD changed' }
+    $records | ConvertTo-Json -Depth 5 | Set-Content "$root\builds.json"
+} finally {
+    Pop-Location
+}

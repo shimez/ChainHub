@@ -13,7 +13,7 @@ header,footer { background:#141c27; border-bottom:1px solid var(--line) }
   display:flex; align-items:center; gap:10px;
 }
 .top { height:74px }
-#edition { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums }
+#edition { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
 #trial-note { color:#ffce98; padding-bottom:4px }
 @media(max-width:960px) {
   header .top { flex-wrap:wrap; height:auto; padding-block:8px }

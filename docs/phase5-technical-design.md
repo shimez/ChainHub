@@ -1,6 +1,8 @@
 # ChainHub Phase 5 技術設計・調査結果
 
-v0.2.0 Approved｜正式承認日：2026年12月18日｜5-A｜レビュー基準HEAD `233b70c8de7dd33d724453e796feb89c0a5b7ab9`（正式承認文書コミットとは別）
+v0.2.1 Approved｜正式承認日：2026年12月19日｜5-D Revision 1 配布条件改訂｜基準：5-A v0.2.0 Approved（2026年12月18日）
+
+**5-A承認時の記録**（レビュー基準HEAD `233b70c8de7dd33d724453e796feb89c0a5b7ab9`）：
 
 人間がv0.1.2 DraftのAdvisor独立レビュー（条件付きPASS、重大指摘0件）を受け入れ、軽微な補完指摘M-03の文書対応完了をもって正式承認。C++案を正式採用し、L1a～L4の技術調査を終了。追加PoC・追加技術調査・追加Windows再起動試験は不要。製品の検証は後続工程で行い、5-B着手には別途人間の承認を要する。
 
@@ -144,6 +146,7 @@ Unmanaged（管理なし）→Creating（要求準備・実行）→Verifying（
 
 ## D03／P5-03 版・共通ビルド・起動（J5）
 
+- `scripts/build-editions.ps1` はFull・Trialの動的CRT配布候補だけを生成。新規 `target/editions/distribution-dynamic-<GUID>` 以下に版別出力。前後のclean HEAD、版、実feature、PEとハッシュを照合したペアだけに `builds.json` を作成。用途・動的指定・必須DLL・非同梱を記録し、旧対照・静的出力は配布対象外とする。
 - 現行 `Cargo.toml` は0.1.0、Rust edition 2024。`src/menu.rs:62` は `CARGO_PKG_VERSION`。後続でCargoを唯一の版入力とし、`build.rs` で共通定数とWindowsリソースを生成。例 `1.0.0-dev.1`、`1.0.0-beta.1`、`1.0.0-rc.1`、`1.0.0`。[SemVer](https://semver.org/) に従い、表示は `ChainHub 1.0.0 · Trial Edition · abcdef123456`。完全HEADは記録用。Gitのない自己ビルドは `unknown`、変更ありは `dirty` とし、配布用は両方拒否。HEAD更新、参照先、packed-refs、版・素材変更時の生成漏れを防ぎ、配布では毎回空の出力先を使う。
 - [Cargo features](https://doc.rust-lang.org/cargo/reference/features.html) の `trial` 単一フラグ、既定なし。`--features trial` のみTrial、無指定はFull相当。`--all-features` はTrialになるので配布用には使わない。5-Cで最小限の切替を先行し5-Dで配布手順化。`--locked --release --target x86_64-pc-windows-msvc`、同じclean HEADから別targetへ。設定保存先は `src/startup.rs` の `%LOCALAPPDATA%\ChainHub` 共通。
 - `src/main.rs:375` の `Local\ChainHub.Instance` を両版で維持。[Localの範囲](https://learn.microsoft.com/en-us/windows/win32/termserv/kernel-object-namespaces)は同一セッションのみ。[Phase 1](phase1-specification.md)の複数セッション非対応と区別し、同じ設定への二重書込防止に、フォルダ確定後・初回読込／ログ開始前に専用ファイルを共有モード0で開き終了まで保持する案。存在自体はロックとしない。設定原本をロックせず原子的置換を維持。権限エラーと使用中を区別、取得できなければ書込前に終了。新旧版間の別セッション利用は保証しない。
@@ -152,7 +155,13 @@ Unmanaged（管理なし）→Creating（要求準備・実行）→Verifying（
 
 Windows 11 x64基本機能と、OSに公開された[MIDI 1.0端点](https://learn.microsoft.com/en-us/uwp/api/windows.devices.midi)、BLEのペアリング・Public一致、D02の任意CLIによる管理を別の能力として扱う。基本機能の最低版は個別APIの導入版から断定しない。開発PCは4.1-I記録で11 Home 26H2 26300.10253。外部ブラウザはローカルWebUI用。インターネットは利用者が公開リンクを開く場合等に限る。
 
-**41I-D01**：既存 `target/41i/logs/dependencies.txt`・`crt-imports.txt` はVCRUNTIME140.dllの通常importあり。`api-ms-win-crt-*` はWindows提供UCRTのAPIセットでありVC再頒布DLLとは区別。Rust 1.97.1 MSVC x64。[Rust Reference](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes) に基づき配布子プロセスの対象target専用に `-C target-feature=+crt-static` を候補とする。グローバル環境・通常ビルドを変更しない。ホストproc macro等と対象exeを分け、外部ネイティブ層があればリリース静的CRTとの整合も確認。指定だけでは成立しない。V04・V09で証明。依存残存時はリンク入力を特定し、動的版への例外・追加ランタイム必須化は別判断。静的CRTはOS更新だけでは差し替わらないため、公開後はMSRC・Rust・採用依存の更新を保守時に確認し、影響時は修正版で再ビルド・影響回帰・新しい版とハッシュで再配布。アプリから自動通信しない。
+**41I-D01**：4.1のVCRUNTIME140.dll通常importに対し、5-Aの静的CRT第一候補は5-Dで技術成立。固有の再配布許諾は未確定のまま、人間が確認・保守負担を考慮して動的CRTを採用。旧証跡は保持する。
+
+[Rust Reference](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes) に従い配布子プロセスの対象targetだけに `-C target-feature=-crt-static` を指定。ホストproc macro・通常Cargo・グローバル環境に波及させない。VCRUNTIME140.dllを要求し、Windows提供UCRTの `api-ms-win-crt-*` と区別。その他の未承認必須依存は拒否。V04・V09で実リンク・実ロードを確認する。
+
+必須のMicrosoft Visual C++ Redistributable（x64）は採用MSVCビルドツールと同等以上のサポート中のv14。[公式案内](https://learn.microsoft.com/ja-jp/cpp/windows/latest-supported-vc-redist)の最新x64を推奨。ZIPにDLL・導入プログラムを含めず、起動前のQuick Startで導入不足と任意のMIDI管理Tools不足を区別する。導入時の昇格の可能性と本体の通常権限を明示する。
+
+保守時はMSRC・Rust・採用依存を確認。共有DLLの修正は利用者に公式パッケージの更新を案内し、必要版と回帰を確認。exe組込部分に影響すれば修正版で両版再生成・影響回帰し、新しい版とハッシュで再配布。アプリから自動通信・自動導入しない。
 
 **自動起動**：[HKCU Run](https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys) の `Software\Microsoft\Windows\CurrentVersion\Run` に専用値 `ChainHub`、引用符付き絶対exeパスのみ、REG_SZ案。コマンド長260文字制約を検査、シェル経由なし。既存値不在でOff。設定表示時に読取り、独立した登録／解除の直前に再照合して結果を読戻す。別パス・別Edition・未知の値は自動上書き／削除せず、移動時は旧パスを示して再登録を確認。競合・アクセス拒否・実行無効化は登録済みと起動保証を区別。Windowsが遅延する場合がある。StartupApprovedの直接編集なし。代案はスタートアップショートカット（COM・移動時解決の検証増）。未署名はSmartScreen等の警告可能性と配布元・ハッシュ確認を説明し、保護無効化を求めない。
 
@@ -227,7 +236,7 @@ About：承認アイコン / ChainHub / 版・Edition・短縮HEAD / [プロジ�
 - `src/webui/osc-catalog.js`・`osc-picker.js` はChainPad 8227229 MITと[VRChat Wiki版71908](https://wiki.vrchat.com/index.php?title=OSC&oldid=71908)由来の翻案表示あり。[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/legalcode)対象部分は帰属・原典・翻案・同一条件・ライセンスリンクを画面と配布物で維持し追加制約を課さない。対象データと自作コードの境界、他のUI素材、アイコン・図版・スクリーンショットの権利を5-Fで確認。MITのみの包括表示にしない。
 - 開発PCにVS Community 2022 17.14.37710.0と2026 18.9.12112.369、VS18下MSVC 14.44.35207／14.51.36231あり。インストール済みというだけで実使用版を決めない。[Community 2026](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) のIndividual Licenseは個人が自分の販売用アプリを開発・テストする場合を含む。組織・請負等は別確認。[Build Tools 2026](https://visualstudio.microsoft.com/license-terms/vs2026-ga-diagnostic-buildtools/) はVS製品ライセンスの補完条件等を確認。別版採用時は当該版で再調査する。
 - VS18 `Licenses/1041/Redist.txt` が示す[再配布リスト](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution)とCommunityのDistributable Code条項を照合。対象リスト、主要機能追加、配布先・利用者への保護条件、補償・制限、未リリースコンポーネントの扱いを確認する。VCランタイムDLL等のリストを静的lib全般の許諾と読み替えない。
-- ローカル `Windows Kits/10/Licenses/{10.0.22621.0,10.0.26100.0,10.0.28000.0}/sdk_license.rtf` のDistribution Requirementsには、対象 `.lib` はプログラムとのリンク結果のみ、主要機能追加、保護条件等がある。実際のSDK/UCRT、libcmt・vcruntime等のリンク入力ごとに適用文書・再配布範囲・有償配布時の条件を保存し、未確定なら権利者照会等を人間判断。**現時点で静的CRTを含む商用配布適合は未確定**。MITソース公開とMicrosoft対象物の配布条件を分離。両立しなければ該当物を配布しない。
+- ローカル `Windows Kits/10/Licenses/{10.0.22621.0,10.0.26100.0,10.0.28000.0}/sdk_license.rtf` のDistribution Requirementsには、対象 `.lib` はプログラムとのリンク結果のみ、主要機能追加、保護条件等がある。動的版のSDK/UCRT、msvcrt.libの起動コード、vcruntime.lib等を実入力・MAPで区別し、公式資料から適用文書・有償配布条件・不明点を記録。別途導入のVCランタイム自体は再配布しない。非採用の静的CRT固有条件を除き、適用許諾が未確定なら配布保留。MITソース公開とMicrosoft対象物の配布条件を分離する。
 
 ### 成果物と公開境界
 

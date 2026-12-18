@@ -196,6 +196,8 @@ fn invalid(e: ConfigError) -> Response {
 async fn status(State(api): State<Api>) -> Response {
     let mut result = json!(api.status.snapshot());
     result["version"] = json!(env!("CARGO_PKG_VERSION"));
+    result["revision"] = json!(crate::REVISION);
+    result["head"] = json!(env!("CHAINHUB_HEAD"));
     result["edition"] = json!(crate::EDITION);
     #[cfg(feature = "trial")]
     let (remaining, fault) = {

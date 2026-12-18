@@ -1185,7 +1185,7 @@ function showEdition(s, rechecked = false) {
     label.textContent = lastEdition ? `状態取得失敗（前回：${lastEdition}）` : "Edition 未取得";
     return;
   }
-  lastEdition = s.edition;
+  lastEdition = `${s.version} · ${s.edition} · ${s.revision}`;
   label.textContent = lastEdition;
   if (s.edition === "Full Edition") return;
   if (s.expired === true && s.remaining_ms === 0) {

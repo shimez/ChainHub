@@ -62,7 +62,12 @@ fn build(status: &MenuStatus) -> Option<Popup> {
     menu.append(
         MF_GRAYED,
         0,
-        &format!("Version {} · {}", env!("CARGO_PKG_VERSION"), crate::EDITION),
+        &format!(
+            "Version {} · {} · {}",
+            env!("CARGO_PKG_VERSION"),
+            crate::EDITION,
+            crate::REVISION
+        ),
     )?;
     menu.append(MF_GRAYED, 0, &format!("Status: {}", status.summary))?;
     let details = Popup::new()?;

@@ -31,11 +31,8 @@ use windows_sys::{
 const TRAY_EVENT: u32 = WM_APP + 1;
 const STATUS_EVENT: u32 = WM_APP + 2;
 const WEB_ERROR: u32 = WM_APP + 3;
-const EDITION: &str = if cfg!(feature = "trial") {
-    "Trial Edition"
-} else {
-    "Full Edition"
-};
+const EDITION: &str = env!("CHAINHUB_EDITION");
+const REVISION: &str = env!("CHAINHUB_REVISION");
 struct Notifications {
     window: Mutex<Option<usize>>,
     fallback: OwnedHandle,
