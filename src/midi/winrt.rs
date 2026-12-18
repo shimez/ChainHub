@@ -23,14 +23,16 @@ use windows::{
 };
 use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 
+mod managed;
 mod tests;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Direction {
     Input,
     Output,
 }
 
+#[derive(Clone)]
 struct Endpoint {
     direction: Direction,
     id: String,
@@ -172,6 +174,7 @@ fn completed<T>(
 struct Pending<T: RuntimeType + 'static> {
     operation: IAsyncOperation<T>,
     ready: Receiver<()>,
+    registration: Option<Fault>,
     stage: Stage,
     _owner: Rc<Apartment>,
 }
@@ -189,10 +192,17 @@ impl<T: RuntimeType + 'static> Pending<T> {
                 })
             });
             operation.SetCompleted(&callback)
-        })?;
+        });
+        // The operation already exists. Losing its completion delegate does
+        // not release an acquired port. The managed owner recovers by Status.
+        let (ready, registration) = match ready {
+            Ok(rx) => (rx, None),
+            Err(f) => (mpsc::sync_channel(1).1, Some(f)),
+        };
         Ok(Self {
             operation,
             ready,
+            registration,
             stage,
             _owner: owner.clone(),
         })
@@ -200,6 +210,9 @@ impl<T: RuntimeType + 'static> Pending<T> {
 
     // Only called by the isolated owner, never a Tokio or tray thread.
     fn finish(self) -> Result<T> {
+        if let Some(f) = self.registration {
+            return Err(f);
+        }
         completed(self.stage, self.ready, || self.operation.GetResults())
     }
 }
@@ -306,7 +319,7 @@ fn receive(args: windows::core::Result<&MidiMessageReceivedEventArgs>) -> Result
 
 // The reader owns the permit until it publishes the outcome. Dequeuing (or
 // abandoning) an unfinished slot cannot make room while the reader is active.
-struct Slot(Receiver<(OwnedSemaphorePermit, Result<Short>)>);
+struct Slot(Receiver<(OwnedSemaphorePermit, Result<Short>)>, u64);
 
 impl Slot {
     fn finish(self, timeout: std::time::Duration) -> Result<Short> {
@@ -321,6 +334,7 @@ impl Slot {
 // Reserve in callback entry order, before reading RawData. A later callback
 // can finish first without overtaking an earlier slot. No wait on the ABI side.
 struct Sink {
+    gate: Option<Arc<managed::Gate>>,
     queue: SyncSender<Slot>,
     capacity: Arc<Semaphore>,
     rejected: [AtomicUsize; Reason::Other as usize + 1],
@@ -331,6 +345,7 @@ impl Sink {
         let (queue, rx) = mpsc::sync_channel(super::CAP);
         (
             Self {
+                gate: None,
                 queue,
                 capacity: Arc::new(Semaphore::new(super::CAP)),
                 rejected: Default::default(),
@@ -340,12 +355,20 @@ impl Sink {
         )
     }
     fn capture(&self, read: impl FnOnce() -> Result<Short>) {
+        let entry = self.gate.as_ref().map(|g| g.enter());
+        let generation = match &entry {
+            Some(e) => match e.generation {
+                Some(g) => g,
+                None => return,
+            },
+            None => 0,
+        };
         let Ok(permit) = self.capacity.clone().try_acquire_owned() else {
             self.lost.fetch_add(1, Ordering::Relaxed);
             return;
         };
         let (complete, slot) = mpsc::sync_channel(1);
-        if self.queue.try_send(Slot(slot)).is_err() {
+        if self.queue.try_send(Slot(slot, generation)).is_err() {
             self.lost.fetch_add(1, Ordering::Relaxed);
             return;
         }

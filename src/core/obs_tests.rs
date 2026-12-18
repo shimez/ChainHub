@@ -828,7 +828,7 @@ fn expect(request: &Json, kind: &str, data: &Json) {
 }
 
 #[tokio::test]
-async fn all_choices_over_osc_with_independent_success_markers() {
+pub(crate) async fn all_choices_over_osc_with_independent_success_markers() {
     let mut f = Fixture::new().await;
     let mut cases = Vec::new();
     let mut add = |mut action: Json, kind: &'static str, data: Json| {

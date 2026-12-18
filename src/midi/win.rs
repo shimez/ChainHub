@@ -95,7 +95,7 @@ pub(super) fn loopback(binding: &Binding) -> Option<Endpoint> {
     resolve_loopback(path, property)
 }
 
-fn property(path: &str, pid: u32, kind: u32) -> Result<Vec<u16>, CONFIGRET> {
+pub(super) fn property(path: &str, pid: u32, kind: u32) -> Result<Vec<u16>, CONFIGRET> {
     let path: Vec<_> = path.encode_utf16().chain([0]).collect();
     let key = DEVPROPKEY {
         fmtid: windows_sys::core::GUID::from_u128(0x3f114a6a_11fa_4bd0_9d2c_6b7780cd80ad),

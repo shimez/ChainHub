@@ -37,9 +37,11 @@ windows-sys = { version = "0.61", features = [
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 windows = { version = "0.101.0", default-features = false, features = [
+    "Devices_Bluetooth",
     "Devices_Enumeration",
     "Devices_Midi",
     "Foundation",
     "Storage_Streams",
 ] }
 windows-future = { version = "0.101.0", default-features = false }
+windows-collections = { version = "0.101.0", default-features = false, features = ["std"] }

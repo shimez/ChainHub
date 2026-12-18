@@ -112,6 +112,7 @@ dependencies = [
  "tokio-tungstenite",
  "uuid",
  "windows",
+ "windows-collections",
  "windows-future",
  "windows-sys",
 ]

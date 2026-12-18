@@ -1059,7 +1059,7 @@ async fn listen(
 }
 
 #[cfg(test)]
-mod obs_tests;
+pub(crate) mod obs_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

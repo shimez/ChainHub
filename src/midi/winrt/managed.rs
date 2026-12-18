@@ -1,0 +1,355 @@
+//! D2/D3/D5: one serialization point for admission, deadlines and publication.
+//! No WinRT object, thread join or driver call lives inside State.
+use super::*;
+use crate::midi::CAP;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Condvar, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+mod identity;
+mod owner;
+mod queue;
+mod supervisor;
+mod tests;
+mod watch;
+use Direction::*;
+use identity::*;
+use queue::*;
+use watch::*;
+const SECOND: Duration = Duration::from_secs(1);
+const LIMIT: Duration = Duration::from_secs(2);
+type Serial = u64;
+
+#[derive(Default)]
+pub(super) struct Gate {
+    state: Mutex<(Option<u64>, usize)>,
+    drained: Condvar,
+}
+pub(super) struct Entry<'a> {
+    gate: &'a Gate,
+    pub(super) generation: Option<u64>,
+}
+impl Gate {
+    pub(super) fn enter(&self) -> Entry<'_> {
+        let mut state = self.state.lock().unwrap();
+        state.1 += 1;
+        Entry {
+            gate: self,
+            generation: state.0,
+        }
+    }
+    fn publish(&self, g: Option<u64>) {
+        self.state.lock().unwrap().0 = g;
+        self.drained.notify_all();
+    }
+    fn drain(&self) {
+        drop(
+            self.drained
+                .wait_while(self.state.lock().unwrap(), |s| s.1 != 0)
+                .unwrap(),
+        );
+    }
+}
+impl Drop for Entry<'_> {
+    fn drop(&mut self) {
+        let mut s = self.gate.state.lock().unwrap();
+        s.1 -= 1;
+        self.gate.drained.notify_all()
+    }
+}
+
+#[derive(Clone)]
+struct Registration {
+    id: Uuid,
+    key: Key,
+    // A session selection can only be spent once, in its original snapshot.
+    selection: Option<u64>,
+}
+#[derive(Default)]
+struct Retry {
+    count: u32,
+    until: Option<Duration>,
+    blocked: bool,
+    fault: Option<Fault>,
+}
+impl Retry {
+    fn failed(&mut self, now: Duration, f: Fault) {
+        self.fault = Some(f);
+        if !self.blocked && matches!(f.reason, Reason::Busy | Reason::Disconnected) {
+            self.until = Some(now + SECOND * (1u32 << self.count).min(30));
+            self.count = (self.count + 1).min(5);
+        } else {
+            self.blocked = true
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Opening,
+    Ready,
+    Stop,
+    Close,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stamp {
+    serial: Serial,
+    connection: u64,
+    config: u64,
+}
+struct Lease {
+    reg: Registration,
+    stamp: Stamp,
+    phase: Phase,
+    since: Duration,
+    invalid: bool,
+    quarantine: Option<Stage>,
+    gate: Arc<Gate>,
+    fifo: VecDeque<Job>,
+    sequence: u64,
+    preparing: Option<Preparation>,
+    running: Option<Running>,
+    lost: Arc<AtomicUsize>,
+}
+impl Lease {
+    fn invalidate(&mut self) {
+        self.invalid = true;
+        self.gate.publish(None);
+        self.flush();
+    }
+    fn transition(&mut self, phase: Phase, now: Duration) {
+        self.phase = phase;
+        self.since = now;
+    }
+    fn isolate(&mut self, stage: Stage) {
+        self.quarantine.get_or_insert(stage);
+        self.invalidate();
+    }
+}
+#[derive(Default)]
+struct State {
+    config: u64,
+    next: Serial,
+    connection: u64,
+    regs: Vec<Registration>,
+    retry: HashMap<Uuid, Retry>,
+    leases: HashMap<Serial, Lease>,
+    inventory: Inventory,
+    starts: VecDeque<(Stamp, Vec<Uuid>)>,
+    drops: Drops,
+    exit: Option<Duration>,
+}
+
+impl State {
+    fn apply(&mut self, regs: Vec<Registration>) -> bool {
+        if self.exit.is_some()
+            || [Input, Output]
+                .iter()
+                .any(|d| regs.iter().filter(|r| r.key.direction == *d).count() > 16)
+            || regs.iter().enumerate().any(|(i, r)| {
+                r.id.is_nil()
+                    || regs[..i]
+                        .iter()
+                        .any(|p| p.id == r.id || p.key.overlaps(&r.key))
+            })
+        {
+            return false;
+        }
+        self.config += 1;
+        self.starts.clear();
+        self.retry.retain(|id, _| {
+            regs.iter().any(|r| {
+                r.id == *id
+                    && self.regs.iter().any(|old| {
+                        old.id == *id && old.key == r.key && old.selection == r.selection
+                    })
+            })
+        });
+        for l in self.leases.values_mut() {
+            if !l.invalid
+                && l.phase == Phase::Ready
+                && regs.iter().any(|r| r.id == l.reg.id && r.key == l.reg.key)
+            {
+                l.flush();
+                l.stamp.config = self.config;
+                l.gate.publish(Some(self.config));
+            } else {
+                l.invalidate()
+            }
+        }
+        self.regs = regs;
+        self.inventory.refresh();
+        true
+    }
+    fn reserve(&mut self, id: Uuid, now: Duration) -> Option<Serial> {
+        let reg = self.regs.iter().find(|r| r.id == id)?;
+        let key = &reg.key;
+        let retry = self.retry.entry(id).or_default();
+        if self.exit.is_some()
+            || retry.blocked
+            || retry.until.is_some_and(|t| now < t)
+            || self.inventory.check(key) != Some(Match::Available)
+            || self
+                .leases
+                .values()
+                .any(|l| l.reg.id == id || l.reg.key.overlaps(key))
+            || self
+                .leases
+                .values()
+                .filter(|l| l.reg.key.direction == key.direction)
+                .count()
+                >= 16
+        {
+            return None;
+        }
+        if key.proof == Proof::Manual {
+            if reg.selection != Some(self.inventory.lane(key.direction).selection) {
+                return None;
+            }
+            retry.blocked = true;
+        }
+        retry.until = None;
+        self.next += 1;
+        let serial = self.next;
+        self.leases.insert(
+            serial,
+            Lease {
+                reg: reg.clone(),
+                stamp: Stamp {
+                    serial,
+                    connection: 0,
+                    config: self.config,
+                },
+                phase: Phase::Opening,
+                since: now,
+                invalid: false,
+                quarantine: None,
+                gate: Arc::default(),
+                fifo: VecDeque::new(),
+                sequence: 0,
+                preparing: None,
+                running: None,
+                lost: Arc::default(),
+            },
+        );
+        Some(serial)
+    }
+    fn valid_open(&self, s: Serial) -> bool {
+        self.leases.get(&s).is_some_and(|l| {
+            !l.invalid
+                && l.phase == Phase::Opening
+                && (l.reg.key.proof != Proof::Manual
+                    || l.reg.selection == Some(self.inventory.lane(l.reg.key.direction).selection))
+                && l.stamp.config == self.config
+                && self.inventory.check(&l.reg.key) == Some(Match::Available)
+        })
+    }
+    fn ready(&mut self, s: Serial, now: Duration) -> bool {
+        self.tick(now);
+        if !self.valid_open(s) {
+            return false;
+        }
+        let l = self.leases.get_mut(&s).unwrap();
+        self.connection += 1;
+        l.stamp.connection = self.connection;
+        l.transition(Phase::Ready, now);
+        l.gate.publish(Some(self.config));
+        if l.reg.key.proof != Proof::Manual {
+            self.retry.remove(&l.reg.id);
+        }
+        true
+    }
+    fn current(&self, stamp: Stamp) -> bool {
+        self.leases
+            .get(&stamp.serial)
+            .is_some_and(|l| !l.invalid && l.stamp == stamp && l.phase == Phase::Ready)
+    }
+    fn invalidate(&mut self, s: Serial) {
+        if let Some(l) = self.leases.get_mut(&s) {
+            l.invalidate()
+        }
+        self.starts.retain(|(stamp, _)| stamp.serial != s);
+        for l in self.leases.values_mut() {
+            l.fifo.retain(|j| j.source() != Some(s))
+        }
+    }
+    fn tick(&mut self, now: Duration) {
+        let mut expired = Vec::new();
+        for l in self.leases.values_mut() {
+            l.expire(now, &mut self.drops);
+            let stage = match l.phase {
+                Phase::Opening => Stage::Open,
+                Phase::Stop => Stage::Revoke,
+                Phase::Close => Stage::Close,
+                Phase::Ready => continue,
+            };
+            if now >= l.since + LIMIT && l.quarantine.is_none() {
+                l.isolate(stage);
+                expired.push(l.stamp.serial)
+            }
+        }
+        for s in expired {
+            self.invalidate(s)
+        }
+    }
+    // Called only after the thread has exited (or spawn failed).
+    fn retired(&mut self, s: Serial, outcome: Exit, now: Duration) {
+        self.tick(now);
+        self.invalidate(s);
+        let Some(l) = self.leases.get_mut(&s) else {
+            return;
+        };
+        if let Exit::Unconfirmed(stage) = outcome {
+            l.isolate(stage);
+            return;
+        }
+        let l = self.leases.remove(&s).unwrap();
+        self.drops.input += l.lost.load(Ordering::Relaxed);
+        if l.stamp.config == self.config && self.exit.is_none() {
+            if let Exit::Failed(f) = outcome {
+                self.retry.entry(l.reg.id).or_default().failed(now, f)
+            }
+            if l.quarantine.is_some() {
+                self.retry.entry(l.reg.id).or_default().blocked = true
+            }
+        }
+    }
+    fn shutdown(&mut self, now: Duration) -> Duration {
+        self.starts.clear();
+        for l in self.leases.values_mut() {
+            l.invalidate()
+        }
+        *self.exit.get_or_insert(now + LIMIT)
+    }
+}
+#[derive(Debug, PartialEq, Eq)]
+enum Exit {
+    Released,
+    Failed(Fault),
+    Unconfirmed(Stage),
+}
+
+struct Shared {
+    start: Instant,
+    state: Mutex<State>,
+    wake: Condvar,
+}
+impl Shared {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            start: Instant::now(),
+            state: Mutex::default(),
+            wake: Condvar::new(),
+        })
+    }
+    fn edit<T>(&self, f: impl FnOnce(&mut State, Duration) -> T) -> T {
+        let mut state = self.state.lock().unwrap();
+        let now = self.start.elapsed();
+        state.tick(now);
+        let value = f(&mut state, now);
+        self.wake.notify_all();
+        value
+    }
+}
