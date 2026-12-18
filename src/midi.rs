@@ -8,6 +8,8 @@ pub use action::{Outcome, Receipt, Request};
 #[cfg(test)]
 pub(crate) mod tests;
 mod win;
+#[cfg(test)]
+mod winrt;
 mod worker;
 use chainhub::config::midi::{Binding, Device, LIMIT, Route, Settings};
 pub use router::{Router, Step};

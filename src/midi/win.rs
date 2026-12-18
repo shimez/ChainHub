@@ -86,7 +86,7 @@ fn pnp(port_key: String) -> Option<Binding> {
 
 // Microsoft MIDI MidiDefs.h: AssociatedUMP, TransportLayer and
 // VirtualMidiEndpointAssociator. Missing metadata is not evidence of a link.
-fn loopback(binding: &Binding) -> Option<Endpoint> {
+pub(super) fn loopback(binding: &Binding) -> Option<Endpoint> {
     let path = match binding {
         Binding::Interface { path } => path,
         Binding::Pnp { port_key, .. } => port_key,
