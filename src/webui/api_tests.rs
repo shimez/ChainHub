@@ -9,6 +9,87 @@ const HOST: &str = "127.0.0.1:51020";
 const ORIGIN: &str = "http://127.0.0.1:51020";
 const AUTH: &str = "Bearer api-test";
 
+#[tokio::test]
+#[ignore = "requires a local browser driver; actual enumeration, MIDI disabled"]
+async fn product_browser() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let mut doc = json!(chainhub::config::RawConfig::default());
+    doc["osc"]["receive"]["port"] = json!(
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    );
+    doc["midi"]["inputs"] = json!([{"id":uuid::Uuid::new_v4(),"name":"Pad","binding":{"kind":"manual"},"route":{"mode":"off"}}]);
+    doc["midi"]["outputs"] = json!([{"id":uuid::Uuid::new_v4(),"name":"Synth","binding":{"kind":"interface","path":"old"}}]);
+    let original = doc.to_string();
+    fs::write(dir.join("config.json"), &original).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let origin = format!("http://{host}");
+    let token = uuid::Uuid::new_v4();
+    let (tx, rx) = mpsc::channel(1);
+    let status = Status::new(|| {});
+    let app = router(
+        Arc::new(Session {
+            host,
+            origin: origin.clone(),
+            bearer: format!("Bearer {token}"),
+        }),
+        api::Api::new(status.clone(), tx, dir.clone()),
+    );
+    let (exit, mut stop) = watch::channel(false);
+    let (_halt, mut halt) = mpsc::channel(1);
+    let core = crate::core::run_in(dir.clone(), &status, &mut stop, &mut halt, rx);
+    let client = async {
+        while status.configuration().0 == 0 {
+            tokio::task::yield_now().await
+        }
+        let driver = tokio::task::spawn_blocking(move || {
+            let mut child = Command::new("node")
+                .arg(std::env::var_os("CHAINHUB_V4_BROWSER").unwrap())
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            writeln!(child.stdin.take().unwrap(), "{origin}/#{token}").unwrap();
+            child.wait().unwrap()
+        });
+        let serve = async {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let service = TowerToHyperService::new(app.clone());
+                tokio::spawn(async move {
+                    let _ = http1::Builder::new()
+                        .keep_alive(false)
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        };
+        tokio::select! {_=serve=>unreachable!(),r=driver=>{exit.send_replace(true);r.unwrap()}}
+    };
+    let (res, code) = tokio::join!(core, client);
+    res.unwrap();
+    assert!(code.success());
+    assert_eq!(status.configuration().0, 2);
+    let backup = dir.join(format!(
+        "config.pre-4.1.{}.bak",
+        startup::revision(original.as_bytes()).unwrap()
+    ));
+    assert_eq!(fs::read_to_string(backup).unwrap(), original);
+    let disk: Value = serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();
+    assert_eq!(disk["midi"]["enabled"], false);
+    assert_eq!(disk["midi"]["inputs"][0]["binding"]["kind"], "winrt");
+    assert_eq!(disk["midi"]["outputs"][0]["binding"]["kind"], "reselect");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 fn routes(api: api::Api) -> Router {
     router(
         Arc::new(Session {
@@ -51,6 +132,74 @@ async fn call(app: &Router, path: &str, body: Option<String>, expected: u16) -> 
 }
 
 #[tokio::test]
+async fn input_peak_status_and_busy_recovery() {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let (midi, input, output, _gates) = crate::midi::simulated_io();
+    let mut status = Status::new(|| {});
+    Arc::get_mut(&mut status).unwrap().midi = midi.clone();
+    let mut raw = json!(chainhub::config::RawConfig::default());
+    raw["osc"]["receive"]["port"] = json!(
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    );
+    raw["midi"]["enabled"] = json!(true);
+    raw["midi"]["inputs"] = json!([input]);
+    raw["midi"]["outputs"] = json!([output]);
+    fs::write(dir.join("config.json"), raw.to_string()).unwrap();
+    let (tx, rx) = mpsc::channel(1);
+    let app = routes(api::Api::new(status.clone(), tx, dir.clone()));
+    let (exit, mut stop) = watch::channel(false);
+    let (_halt, mut halt) = mpsc::channel(1);
+    let core = crate::core::run_in(dir.clone(), &status, &mut stop, &mut halt, rx);
+    let check = async {
+        let get = || call(&app, "/api/status", None, 200);
+        let initial = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                let v = get().await;
+                if v["generation"] == 1
+                    && v["midi"]["devices"][0]["connection"]
+                        .as_u64()
+                        .is_some_and(|n| n > 0)
+                {
+                    break v;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(initial["midi"]["devices"][0]["peak"], 0);
+        midi.fill_test_input();
+        let normal = get().await;
+        let devices = &normal["midi"]["devices"];
+        assert_eq!(devices[0]["peak"], 256);
+        assert_eq!(devices[0]["thru"]["peak"], 256);
+        assert_eq!(devices[0]["lost"], 1);
+        assert_eq!(devices[1]["peak"], 0);
+        let guard = midi.hold_test_editor();
+        let busy = get().await;
+        drop(guard);
+        assert_eq!(busy["midi"]["busy"], true);
+        assert!(busy["midi"].get("trigger_peak").is_none());
+        let recovered = get().await;
+        assert_eq!(normal["midi"], recovered["midi"]);
+        println!(
+            "MIDI_STATUS {}",
+            json!({"initial":initial,"normal":normal,"busy":busy,"recovered":recovered})
+        );
+        println!("MIDI_VIEW {}", call(&app, "/api/config", None, 200).await);
+        exit.send_replace(true);
+    };
+    let (res, ()) = tokio::join!(core, check);
+    res.unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 async fn api_rejects_unauthenticated_reads_and_writes() {
     let (tx, mut rx) = mpsc::channel(1);
     let app = routes(api::Api::new(Status::new(|| {}), tx, std::env::temp_dir()));
@@ -84,7 +233,7 @@ async fn api_rejects_unauthenticated_reads_and_writes() {
 }
 
 #[tokio::test]
-async fn legacy_editor_rejects_v6_without_dispatch() {
+async fn editor_rejects_v5_without_dispatch() {
     let (tx, mut rx) = mpsc::channel(1);
     let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     fs::create_dir(&folder).unwrap();
@@ -100,11 +249,11 @@ async fn legacy_editor_rejects_v6_without_dispatch() {
         "/api/midi/connect",
     ] {
         let body = match path {
-            "/api/config/reapply" => json!({"format":"midi_v6","base":base}),
+            "/api/config/reapply" => json!({"format":"midi_v5","base":base}),
             "/api/midi/connect" => {
-                json!({"format":"midi_v6","generation":0,"id":uuid::Uuid::new_v4()})
+                json!({"format":"midi_v5","generation":0,"id":uuid::Uuid::new_v4()})
             }
-            _ => json!({"format":"midi_v6","base":base,"secret":{"action":"keep"},"config":{}}),
+            _ => json!({"format":"midi_v5","base":base,"secret":{"action":"keep"},"config":{}}),
         };
         call(&app, path, Some(body.to_string()), 400).await;
     }
@@ -120,6 +269,11 @@ async fn editor_round_trip_conflicts_and_recovery() {
     let old = probe.local_addr().unwrap();
     let mut initial = chainhub::config::RawConfig::default();
     initial.osc.receive.port = old.port().try_into().unwrap();
+    let output = uuid::Uuid::new_v4();
+    let mut initial = json!(initial);
+    initial["midi"] = json!({"enabled":false,"default_output_id":null,
+        "inputs":[{"id":uuid::Uuid::new_v4(),"binding":{"kind":"manual"},"name":"input","route":{"mode":"filtered","output_id":output}}],
+        "outputs":[{"id":output,"binding":{"kind":"manual"},"name":"offline"}]});
     fs::create_dir(&folder).unwrap();
     fs::write(&file, serde_json::to_vec(&initial).unwrap()).unwrap();
     drop(probe);
@@ -138,7 +292,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert_eq!(view["generation"], 1);
         let base = json!({"generation":1,"revision":view["revision"]});
         let mut config = view["config"].clone();
-        assert_eq!(view["format"], "midi_v5");
+        assert_eq!(view["format"], "midi_v6");
         let original = fs::read(&file).unwrap();
         let mut trial = json!({"target":"wait","convert":{"kind":"cast","from":"float32","to":"int32"},"sample":{"type":"float32","value":1.5}});
         assert_eq!(
@@ -158,10 +312,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         );
         assert_eq!(call(&app, "/api/config", None, 200).await, view);
         assert_eq!(fs::read(&file).unwrap(), original);
-        let output = uuid::Uuid::new_v4();
-        config["midi"]["inputs"] = json!([{"id":uuid::Uuid::new_v4(),"binding":{"kind":"manual"},"name":"input","route":{"mode":"filtered","output_id":output}}]);
-        config["midi"]["outputs"] =
-            json!([{"id":output,"binding":{"kind":"manual"},"name":"offline"}]);
+        assert_eq!(config["midi"]["inputs"][0]["binding"]["kind"], "reselect");
         config["chains"] = json!([{"id":uuid::Uuid::new_v4(),"name":"send","retrigger":"ignore","actions":[{
             "kind":"midi","output":{"mode":"device","output_id":output},"message":"program_change",
             "channel":{"source":"fixed","value":{"type":"int32","value":1}},"program":{"source":"input_argument","index":3,"convert":{"kind":"cast","from":"float32","to":"int32"}}
@@ -172,7 +323,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
                 .as_object_mut()
                 .unwrap()
                 .remove("route");
-            for (format, status) in [("midi_v4", 400), ("midi_v5", 422)] {
+            for (format, status) in [("midi_v4", 400), ("midi_v6", 422)] {
                 call(&app,path,Some(json!({"format":format,"secret":{"action":"keep"},"base":base,"config":old}).to_string()),status).await;
             }
             call(&app,path,Some(json!({"format":"obs_v1","secret":{"action":"keep"},"base":base,"config":config}).to_string()),400).await;
@@ -194,21 +345,21 @@ async fn editor_round_trip_conflicts_and_recovery() {
             &app,
             "/api/config/apply",
             Some(
-                json!({"format":"midi_v5","secret":{"action":"keep"},"base":base,"config":missing})
+                json!({"format":"midi_v6","secret":{"action":"keep"},"base":base,"config":missing})
                     .to_string(),
             ),
-            422,
+            400,
         )
         .await;
         assert_eq!(
-            call(&app, "/api/config/validate", Some(json!({"format":"midi_v5","secret":{"action":"keep"},"base":base,"config":config}).to_string()), 200).await["valid"],
+            call(&app, "/api/config/validate", Some(json!({"format":"midi_v6","secret":{"action":"keep"},"base":base,"config":config}).to_string()), 200).await["valid"],
             true
         );
         let duplicate = config
             .to_string()
             .replacen('{', "{\"schema_version\":1,", 1);
         let invalid = format!(
-            r#"{{"format":"midi_v5","secret":{{"action":"keep"}},"base":{base},"config":{duplicate}}}"#
+            r#"{{"format":"midi_v6","secret":{{"action":"keep"}},"base":{base},"config":{duplicate}}}"#
         );
         let error = call(&app, "/api/config/validate", Some(invalid.clone()), 422).await;
         assert_eq!(
@@ -218,7 +369,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert!(error["message"].as_str().unwrap().contains("duplicate"));
         config["log_mode"] = json!("debug");
         let payload =
-            json!({"format":"midi_v5","secret":{"action":"keep"},"base":base,"config":config})
+            json!({"format":"midi_v6","secret":{"action":"keep"},"base":base,"config":config})
                 .to_string();
         let original = fs::read(&file).unwrap();
         let lock = fs::OpenOptions::new()
@@ -235,15 +386,17 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert_eq!(result["saved"], true);
         assert_eq!(result["applied_generation"], 2);
         let updated = call(&app, "/api/config", None, 200).await;
+        assert_eq!(result["config"], updated["config"]);
+        config["midi"] = result["config"]["midi"].clone();
         assert_eq!(updated["applied"], config);
         assert_eq!(updated["config"], config);
         assert_ne!(updated["revision"], base["revision"]);
         let base = json!({"generation":2,"revision":updated["revision"]});
         // A whitespace-only external edit conflicts without advancing generation.
-        let external = format!("{config}\n");
+        let external = format!("{}\n", fs::read_to_string(&file).unwrap());
         fs::write(&file, &external).unwrap();
         let stale =
-            json!({"format":"midi_v5","secret":{"action":"keep"},"base":base,"config":initial});
+            json!({"format":"midi_v6","secret":{"action":"keep"},"base":base,"config":initial});
         assert_eq!(
             call(&app, "/api/config/apply", Some(stale.to_string()), 409).await["error"],
             "conflict"
@@ -253,7 +406,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
             call(
                 &app,
                 "/api/config/reapply",
-                Some(json!({"format":"midi_v5","base":base}).to_string()),
+                Some(json!({"format":"midi_v6","base":base}).to_string()),
                 409
             )
             .await["error"],
@@ -262,9 +415,10 @@ async fn editor_round_trip_conflicts_and_recovery() {
 
         let blocked = UdpSocket::bind("127.0.0.1:0").unwrap();
         let new = blocked.local_addr().unwrap();
+        config["midi"] = call(&app, "/api/config", None, 200).await["config"]["midi"].clone();
         config["osc"]["receive"]["port"] = json!(new.port());
         let view = call(&app, "/api/config", None, 200).await;
-        let change = json!({"format":"midi_v5","secret":{"action":"keep"},"base":{"generation":2,"revision":view["revision"]},"config":config});
+        let change = json!({"format":"midi_v6","secret":{"action":"keep"},"base":{"generation":2,"revision":view["revision"]},"config":config});
         let failed = call(&app, "/api/config/apply", Some(change.to_string()), 409).await;
         assert_eq!(
             failed["revision"],
@@ -275,8 +429,9 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert!(failed["applied_generation"].is_null());
         let view = call(&app, "/api/config", None, 200).await;
         assert_eq!(view["generation"], 2);
+        config["midi"] = failed["config"]["midi"].clone();
         assert_eq!(view["config"], config);
-        assert_eq!(view["applied"], updated["applied"]);
+        assert_eq!(view["applied"]["osc"], updated["applied"]["osc"]);
         assert_eq!(
             call(&app, "/api/status", None, 200).await["receiving"],
             true
@@ -287,7 +442,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         let retry = call(
             &app,
             "/api/config/reapply",
-            Some(json!({"format":"midi_v5","base":base}).to_string()),
+            Some(json!({"format":"midi_v6","base":base}).to_string()),
             200,
         )
         .await;
@@ -297,7 +452,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         assert!(UdpSocket::bind(old).is_ok());
         // Second editor: unchanged file but stale applied generation.
         let stale =
-            json!({"format":"midi_v5","secret":{"action":"keep"},"base":base,"config":initial});
+            json!({"format":"midi_v6","secret":{"action":"keep"},"base":base,"config":initial});
         assert_eq!(
             call(&app, "/api/config/apply", Some(stale.to_string()), 409).await["error"],
             "conflict"
@@ -307,7 +462,8 @@ async fn editor_round_trip_conflicts_and_recovery() {
             call(&app, "/api/config", None, 200).await["applied"],
             config
         );
-        let mut retired = config.clone();
+        let mut retired: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        retired["midi"] = initial["midi"].clone();
         retired["chains"][0]["actions"].as_array_mut().unwrap().push(json!({
             "kind":"obs","operation":"toggle_input_mute","input_name":{"source":"input_argument","index":1}
         }));
@@ -337,7 +493,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
         );
         let base = json!({"generation":3,"revision":blocked["revision"]});
         for path in ["validate", "apply", "reapply"] {
-            let mut body = json!({"format":"midi_v5","base":base});
+            let mut body = json!({"format":"midi_v6","base":base});
             if path != "reapply" {
                 body["config"] = config.clone();
                 body["secret"] = json!({"action":"keep"});
@@ -355,6 +511,7 @@ async fn editor_round_trip_conflicts_and_recovery() {
             assert!(UdpSocket::bind(new).is_err());
         }
         assert_eq!(blocked["generation"], 3);
+        config["midi"] = blocked["applied"]["midi"].clone();
         assert_eq!(blocked["applied"], config);
         exit.send_replace(true);
     };
@@ -389,7 +546,7 @@ async fn credential_edits_are_private_transactional_and_bound_to_disk() {
     let core = crate::core::run_in(folder.clone(), &status, &mut stop, &mut halt, rx);
     let update = |view: &Value, secret: Value| {
         json!({
-            "format":"midi_v5","base":{"generation":view["generation"],"revision":view["revision"]},
+            "format":"midi_v6","base":{"generation":view["generation"],"revision":view["revision"]},
             "config":view["config"],"secret":secret
         })
     };

@@ -11,8 +11,11 @@ pub(super) enum Outcome {
 }
 #[derive(Clone)]
 pub(super) struct Ticket {
+    // Set before completion: None inside the cell means expired before send.
+    pub detail: Arc<OnceLock<Option<u32>>>,
+    wake: Arc<tokio::sync::Notify>,
     pub origin: u64,
-    output: Stamp,
+    pub output: Stamp,
     pub deadline: Duration,
     pub result: Arc<OnceLock<Outcome>>,
 }
@@ -25,12 +28,14 @@ impl Ticket {
             && self.result.get() == Some(&Outcome::Sent)
     }
     fn settle(&self, out: Outcome) {
-        let _ = self.result.set(out);
+        if self.result.set(out).is_ok() {
+            self.wake.notify_one();
+        }
     }
 }
 pub(super) enum Cause {
     Action(Ticket),
-    Forward(Stamp),
+    Forward(Stamp, Uuid),
 }
 pub(super) struct Job {
     request: u64,
@@ -47,7 +52,7 @@ pub(super) struct Preparation {
 impl Job {
     pub fn source(&self) -> Option<Serial> {
         match self.cause {
-            Cause::Forward(s) => Some(s.serial),
+            Cause::Forward(s, _) => Some(s.serial),
             _ => None,
         }
     }
@@ -82,9 +87,27 @@ impl Lease {
             run.job.settle(Outcome::Unknown)
         }
     }
-    pub fn expire(&mut self, now: Duration, drops: &mut Drops) {
+    pub fn transfer_loss(&self, drops: &mut Drops, stats: &mut HashMap<Uuid, Stats>) {
+        for j in &self.fifo {
+            if let Cause::Forward(_, id) = j.cause {
+                drops.forward += 1;
+                stats.entry(id).or_default().stale += 1;
+            }
+        }
+        if let Some(r) = &self.running
+            && r.output == self.stamp
+            && let Cause::Forward(_, id) = r.job.cause
+        {
+            drops.forward_unknown += 1;
+            stats.entry(id).or_default().unknown += 1;
+        }
+    }
+    pub fn expire(&mut self, now: Duration, drops: &mut Drops, stats: &mut HashMap<Uuid, Stats>) {
         self.fifo.retain(|j| {
-            if matches!(&j.cause,Cause::Action(t) if now>=t.deadline) {
+            if let Cause::Action(t) = &j.cause
+                && now >= t.deadline
+            {
+                let _ = t.detail.set(None);
                 j.settle(Outcome::Unsent);
                 false
             } else {
@@ -105,13 +128,8 @@ impl Lease {
         {
             // Preparation still belongs to the FIFO. Intentional suppression
             // and generation cancellations never reach this loss counter.
-            drops.forward += self.fifo.iter().filter(|j| j.source().is_some()).count();
-            if self
-                .running
-                .as_ref()
-                .is_some_and(|r| r.job.source().is_some())
-            {
-                drops.forward_unknown += 1;
+            if !self.invalid {
+                self.transfer_loss(drops, stats);
             }
             self.isolate(Stage::Send)
         }
@@ -134,6 +152,8 @@ impl State {
     pub fn action(&mut self, out: Stamp, origin: u64, msg: Short, now: Duration) -> Option<Ticket> {
         self.tick(now);
         let t = Ticket {
+            detail: Arc::default(),
+            wake: self.completed.clone(),
             origin,
             output: out,
             deadline: now + SECOND,
@@ -164,6 +184,8 @@ impl State {
         l.sequence += 1;
         j.request = l.sequence;
         l.fifo.push_back(j);
+        let stat = self.stats.entry(l.reg.id).or_default();
+        stat.peak = stat.peak.max(l.fifo.len());
         true
     }
     // The caller supplies the complete deduplicated Trigger match set and
@@ -178,12 +200,15 @@ impl State {
                 Job {
                     request: 0,
                     msg,
-                    cause: Cause::Forward(input),
+                    cause: Cause::Forward(input, self.leases[&input.serial].reg.id),
                 },
             )
         {
             self.drops.forward += 1
         }
+        #[cfg(not(test))]
+        debug_assert!(matches.is_empty());
+        #[cfg(test)]
         if !matches.is_empty() {
             if self.starts.len() == CAP {
                 self.drops.starts += 1
@@ -255,7 +280,7 @@ impl State {
         if l.running.is_some()
             || l.preparing.is_some()
             || msg.packed() != j.msg.packed()
-            || matches!(j.cause,Cause::Forward(src) if !self.current(src))
+            || matches!(j.cause,Cause::Forward(src,_) if !self.current(src))
         {
             return false;
         }
@@ -279,6 +304,26 @@ impl State {
         if let Some(r) = l.running.take()
             && current
         {
+            let stat = self.stats.entry(l.reg.id).or_default();
+            if result.is_ok() {
+                stat.ok += 1
+            } else {
+                stat.failed += 1
+            }
+            if let Cause::Forward(_, id) = r.job.cause {
+                let flow = self.stats.entry(id).or_default();
+                if result.is_ok() {
+                    flow.sent += 1
+                } else {
+                    flow.failed += 1;
+                    self.drops.forward += 1
+                }
+            }
+            if let Cause::Action(t) = &r.job.cause
+                && let Err(f) = result
+            {
+                let _ = t.detail.set(Some(f.code.unwrap_or_default()));
+            }
             r.job.settle(if result.is_ok() {
                 Outcome::Sent
             } else {

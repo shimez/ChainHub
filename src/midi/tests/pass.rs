@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn original_bytes_and_notification_boundaries() {
-    use windows_sys::Win32::Media::*;
     let (m, mut d, o, g) = simulated_io();
     let output_id = o.id;
     d.route = Some(Route::Full { output_id });
@@ -29,12 +28,11 @@ async fn original_bytes_and_notification_boundaries() {
     m.publish(1, &cfg, prepare(&routes(&cfg, filters())));
     until(|| connected(&m, 2)).await;
     let key = g.key.load(SeqCst);
-    let notify = |msg, w| win::notification(msg, key, w, 0);
     let mut expected = vec![];
     for status in 0x80..=0xef {
         let short = matches!(status, 0xc0..=0xdf);
         let w = status | 0x3c00 | if short { 0 } else { 0x400000 };
-        notify(MM_MIM_DATA, w | if short { 0xffff0000 } else { 0xff000000 });
+        g.input(w | if short { 0xffff0000 } else { 0xff000000 });
         expected.push((0, w));
     }
     for w in [
@@ -51,10 +49,10 @@ async fn original_bytes_and_notification_boundaries() {
     for w in [0xf4, 0xf5, 0xf9, 0xfd, 0x40, 0x80c0, 0x801090, 0xf0] {
         g.input(w)
     }
-    notify(MM_MIM_LONGDATA, 0);
-    notify(MM_MIM_MOREDATA, 0xfffffff8);
-    notify(MM_MIM_LONGERROR, 0);
-    notify(MM_MIM_ERROR, 0x7f3090);
+    excluded(key, false);
+    g.input(0xfffffff8);
+    excluded(key, true);
+    excluded(key, true);
     for w in [0xf7, 0x7f3090] {
         g.input(w)
     }

@@ -76,7 +76,14 @@ impl Disk {
         let bytes = read(&mut open(&dir.join("config.json"), false)?)?;
         let revision = startup::revision(&bytes)?;
         // Do not reflect a parser's free-form disk error into an HTTP response.
-        let model = Model::disk(&bytes).map_err(|_| Error::Save)?;
+        let model = Model::disk(&bytes).map_err(|err| match err {
+            Error::Config(e) if e.reason.contains("廃止") => Error::Config(ConfigError {
+                path: e.path,
+                reason: "廃止された設定です".into(),
+                related_triggers: vec![],
+            }),
+            _ => Error::Invalid,
+        })?;
         Ok(Self {
             bytes,
             revision,
@@ -88,19 +95,26 @@ impl Disk {
 pub(super) enum Inject {
     #[default]
     None,
+    #[cfg(test)]
     Short,
+    #[cfg(test)]
     Corrupt,
+    #[cfg(test)]
     Protection,
+    #[cfg(test)]
     Conflict,
+    #[cfg(test)]
     Replace,
+    #[cfg(test)]
     Switch,
+    #[cfg(test)]
     Expired,
 }
 pub(super) fn save(
     dir: &Path,
     old: &Disk,
     next: &[u8],
-    inject: Inject,
+    _inject: Inject,
     verify: impl FnOnce() -> Check<()>,
 ) -> Check<String> {
     let path = dir.join("config.json");
@@ -117,18 +131,23 @@ pub(super) fn save(
         let mut f = match open(&bak, true) {
             Ok(mut f) => {
                 same(&f, &descriptor)?;
-                if inject == Inject::Protection {
+                #[cfg(test)]
+                if _inject == Inject::Protection {
                     return Err(Error::Save);
                 }
+                #[cfg(not(test))]
+                let payload = &old.bytes;
+                #[cfg(test)]
                 let mut payload = old.bytes.clone();
-                match inject {
+                #[cfg(test)]
+                match _inject {
                     Inject::Short => {
                         payload.pop();
                     }
                     Inject::Corrupt => payload[0] ^= 1,
                     _ => (),
                 }
-                f.write_all(&payload)?;
+                f.write_all(payload.as_slice())?;
                 f.sync_all()?;
                 f
             }
@@ -154,7 +173,8 @@ pub(super) fn save(
         if let Some(bak) = backup.as_ref() {
             same(bak, &descriptor)?
         }
-        if inject == Inject::Conflict {
+        #[cfg(test)]
+        if _inject == Inject::Conflict {
             fs::OpenOptions::new()
                 .append(true)
                 .open(&path)?
@@ -166,7 +186,8 @@ pub(super) fn save(
         drop(guard);
         // Windows rename uses MoveFileExW(REPLACE_EXISTING), as in startup.
         // The final external-writer window between close and replace remains.
-        if inject == Inject::Replace {
+        #[cfg(test)]
+        if _inject == Inject::Replace {
             return Err(Error::Save);
         }
         fs::rename(&tmp, &path)?;

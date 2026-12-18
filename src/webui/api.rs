@@ -8,12 +8,12 @@ use axum::{
     routing::{get, post},
 };
 use chainhub::{
-    config::{ConfigError, RawConfig, ValidatedConfig},
+    config::{ConfigError, RawConfig},
     startup::{self, ApplyError, Request},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, value::RawValue};
-use std::{fs, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 const VALIDATE: &str = "/api/config/validate";
@@ -24,7 +24,7 @@ const PROBE: &str = "/api/obs/probe";
 const LIST: &str = "/api/obs/candidates";
 const DEVICES: &str = "/api/midi/devices";
 const CONNECT: &str = "/api/midi/connect";
-const FORMAT: &str = "midi_v5";
+const FORMAT: &str = "midi_v6";
 const PREVIEW: &str = "/api/preview";
 
 pub(super) fn takes_body(path: &str) -> bool {
@@ -40,6 +40,7 @@ pub(super) struct Api {
     commands: mpsc::Sender<Request>,
     folder: PathBuf,
     readers: Arc<Semaphore>,
+    updates: Arc<Semaphore>,
 }
 
 impl Api {
@@ -53,6 +54,7 @@ impl Api {
             commands,
             folder,
             readers: Arc::new(Semaphore::new(2)),
+            updates: Arc::new(Semaphore::new(1)),
         }
     }
 
@@ -96,6 +98,11 @@ impl Api {
     }
 
     async fn update(self, base: Base, json: Option<startup::Edit>) -> Response {
+        // Keep the revision-bound public response paired with its request
+        // until consumed, including a published but unapplied save.
+        let Ok(_permit) = self.updates.try_acquire() else {
+            return failure(StatusCode::CONFLICT, "busy", "Configuration busy");
+        };
         let saving = json.is_some();
         let (reply, result) = oneshot::channel();
         let request = Request::Apply {
@@ -115,8 +122,16 @@ impl Api {
             Ok(Ok((generation, revision))) => respond(
                 StatusCode::OK,
                 json!({
-                    "saved":saving,"applied_generation":generation,"error":null,"revision":revision
+                    "config":self.status.midi.saved(&revision),"saved":saving,"applied_generation":generation,"error":null,"revision":revision
                 }),
+            ),
+            Ok(Err(ApplyError::Request)) => {
+                failure(StatusCode::BAD_REQUEST, "request", "Invalid request")
+            }
+            Ok(Err(ApplyError::Selection)) => failure(
+                StatusCode::CONFLICT,
+                "selection",
+                "選択が失効しました。再検索してください。",
             ),
             Ok(Err(ApplyError::Busy)) => {
                 failure(StatusCode::CONFLICT, "busy", "Configuration busy")
@@ -135,7 +150,7 @@ impl Api {
             Ok(Err(ApplyError::Switch(e, revision))) => respond(
                 StatusCode::CONFLICT,
                 json!({
-                    "saved":saving,"applied_generation":null,"error":"apply","message":e,"revision":revision
+                    "config":self.status.midi.saved(&revision),"saved":saving,"applied_generation":null,"error":"apply","message":e,"revision":revision
                 }),
             ),
             // The worker may already have published the file. Never claim it didn't.
@@ -179,29 +194,51 @@ async fn status(State(api): State<Api>) -> Response {
     respond(StatusCode::OK, result)
 }
 
-async fn devices(State(api): State<Api>) -> Response {
-    match api.status.midi.devices().await {
-        Ok(list) => respond(StatusCode::OK, list),
-        Err(e) => failure(StatusCode::SERVICE_UNAVAILABLE, "devices", e),
-    }
+async fn inspect_v6(api: Api, path: &'static str, body: Bytes) -> Response {
+    let start = std::time::Instant::now();
+    api.inspect(move |api| {
+        if path != "config"
+            && serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .is_none_or(|v| v["format"] != FORMAT)
+        {
+            return failure(StatusCode::BAD_REQUEST, "request", "midi_v6 required");
+        }
+        let (code, mut value) = api.status.midi.inspect(path, &body, start);
+        if path == "config" && code == 200 && api.status.editor_snapshot().2.credential_unavailable
+        {
+            value["applied_credential"] = json!("unavailable");
+            if value["config"]["obs"] == value["applied"]["obs"] && value["pending"] == false {
+                value["credential"] = json!("unavailable");
+            }
+        }
+        respond(StatusCode::from_u16(code).unwrap(), value)
+    })
+    .await
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Connect {
-    generation: u64,
-    id: uuid::Uuid,
-    token: Option<uuid::Uuid>,
+async fn devices(State(api): State<Api>, body: Bytes) -> Response {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        inspect_v6(api, "midi/devices", body),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        failure(
+            StatusCode::GATEWAY_TIMEOUT,
+            "timeout",
+            "ポート検索が時間切れになりました。",
+        )
+    })
 }
 async fn connect(State(api): State<Api>, body: Bytes) -> Response {
-    let Ok(c) = serde_json::from_slice::<Connect>(&body) else {
-        return failure(StatusCode::BAD_REQUEST, "request", "Invalid MIDI selection");
-    };
-    match api.status.midi.connect(c.generation, c.id, c.token) {
-        Ok(()) => respond(StatusCode::OK, json!({"accepted":true})),
-        Err(e) => failure(StatusCode::CONFLICT, "selection", e),
-    }
+    inspect_v6(api, "midi/connect", body).await
 }
-
+async fn configuration(State(api): State<Api>) -> Response {
+    inspect_v6(api, "config", Bytes::new()).await
+}
+async fn validate(State(api): State<Api>, body: Bytes) -> Response {
+    inspect_v6(api, "config/validate", body).await
+}
 // Explicit allowlist: disk objects (including protected credentials) are
 // never serialized into either public configuration.
 #[derive(Serialize)]
@@ -235,70 +272,8 @@ fn public_config(raw: &RawConfig) -> PublicConfig<'_> {
         chains: &raw.chains,
     }
 }
-#[cfg(test)]
 pub(crate) fn editor_fields(raw: &RawConfig) -> serde_json::Value {
     json!(public_config(raw))
-}
-
-fn credential(raw: &RawConfig, unavailable: bool) -> &'static str {
-    match &raw.obs.password_dpapi {
-        None => "unset",
-        Some(p) if unavailable || p.malformed() => "unavailable",
-        Some(_) => "set",
-    }
-}
-
-async fn configuration(State(api): State<Api>) -> Response {
-    api.inspect(|api| {
-        let (generation, applied, obs) = api.status.editor_snapshot();
-        let mut revision = None;
-        let disk = fs::read(api.folder.join("config.json")).and_then(|bytes| {
-            revision = Some(startup::revision(&bytes)?);
-            let text = std::str::from_utf8(&bytes).map_err(std::io::Error::other)?;
-            ValidatedConfig::from_json(text).map_err(std::io::Error::other)
-        });
-        // A failed reload can leave an invalid file or a valid but unapplied
-        // configuration. Neither should be replaced by the running one.
-        let saved = disk.as_ref().ok().map(ValidatedConfig::config);
-        let active = applied.as_deref().map(ValidatedConfig::config);
-        let unavailable = obs.credential_unavailable;
-        #[derive(Serialize)]
-        struct View<'a> {
-            format: &'static str,
-            generation: u64,
-            revision: Option<String>,
-            config: Option<PublicConfig<'a>>,
-            applied: Option<PublicConfig<'a>>,
-            disk_error: Option<String>,
-            pending: bool,
-            credential: Option<&'static str>,
-            applied_credential: Option<&'static str>,
-        }
-        respond(
-            StatusCode::OK,
-            View {
-                format: FORMAT,
-                generation,
-                revision,
-                config: saved.map(public_config),
-                applied: active.map(public_config),
-                disk_error: disk.as_ref().err().map(ToString::to_string),
-                pending: saved != active,
-                credential: saved
-                    .map(|c| credential(c, unavailable && active.is_some_and(|a| a.obs == c.obs))),
-                applied_credential: active.map(|c| credential(c, unavailable)),
-            },
-        )
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
-enum Intent {
-    Keep {},
-    Delete {},
-    Replace { provided: bool },
 }
 
 async fn preview(body: String) -> Response {
@@ -306,65 +281,6 @@ async fn preview(body: String) -> Response {
         Ok(result) => respond(StatusCode::OK, result),
         Err(e) => invalid(e),
     }
-}
-
-async fn validate(State(api): State<Api>, body: Bytes) -> Response {
-    api.inspect(move |api| {
-        let Ok(change) = serde_json::from_slice::<Change<Intent>>(&body) else {
-            return failure(
-                StatusCode::BAD_REQUEST,
-                "request",
-                "Expected update intent without password",
-            );
-        };
-        if change.format != FORMAT {
-            return failure(
-                StatusCode::BAD_REQUEST,
-                "request",
-                "Expected midi_v5; reload WebUI",
-            );
-        }
-        if matches!(change.secret, Intent::Replace { provided: false }) {
-            return failure(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "validation",
-                "Password required",
-            );
-        }
-        let raw = match RawConfig::from_editor(change.config.get()).and_then(RawConfig::validate) {
-            Ok(valid) => valid,
-            Err(e) => return invalid(e),
-        };
-        let Ok(bytes) = fs::read(api.folder.join("config.json")) else {
-            return failure(StatusCode::CONFLICT, "conflict", "Disk unavailable");
-        };
-        if api.status.editor_snapshot().0 != change.base.generation
-            || startup::revision(&bytes).ok().as_ref() != Some(&change.base.revision)
-        {
-            return failure(
-                StatusCode::CONFLICT,
-                "conflict",
-                "Generation or disk content changed",
-            );
-        }
-        let Ok(text) = std::str::from_utf8(&bytes) else {
-            return failure(StatusCode::BAD_REQUEST, "encoding", "Expected UTF-8");
-        };
-        if let Err(e) = api.status.midi.check_routes(&raw.config().midi) {
-            return invalid(e);
-        }
-        match ValidatedConfig::from_json(text).and_then(|old| {
-            startup::check_target(
-                old.config(),
-                raw.config(),
-                matches!(change.secret, Intent::Keep {}),
-            )
-        }) {
-            Ok(()) => respond(StatusCode::OK, json!({"valid":true})),
-            Err(e) => invalid(e),
-        }
-    })
-    .await
 }
 
 #[derive(Deserialize)]
@@ -400,7 +316,7 @@ async fn apply(State(api): State<Api>, body: Bytes) -> Response {
         _ => failure(
             StatusCode::BAD_REQUEST,
             "request",
-            "Expected midi_v5 update with explicit secret action; reload WebUI",
+            "Expected midi_v6 update with explicit secret action; reload WebUI",
         ),
     }
 }
@@ -417,7 +333,7 @@ async fn reapply(State(api): State<Api>, body: Bytes) -> Response {
         _ => failure(
             StatusCode::BAD_REQUEST,
             "request",
-            "Expected midi_v5; reload WebUI",
+            "Expected midi_v6; reload WebUI",
         ),
     }
 }

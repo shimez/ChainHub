@@ -6,7 +6,6 @@ import {editValue,reference,variableIcon} from "./values.js";
 import {routeFields,routeInfo} from "./routes.js";
 
 // The server pins the editor contract at build time, never from a response.
-const scopedPorts = format === "midi_v6";
 let migration = false, searchNumber = 0;
 let saved, draft, base, appliedSettings;
 let credential, activeCredential, runtime;
@@ -374,35 +373,12 @@ const portNames = new Map();
 const picked = new Map();
 let midiNote = "";
 
-// Match Binding::identifies without folding non-ASCII device identifiers.
-function sameBinding(a,b) {
-  const fold = s=>s.replace(/[A-Z]/g,c=>c.toLowerCase());
-  if (a.kind!==b.kind) return false;
-  if (a.kind==="interface") return fold(a.path)===fold(b.path);
-  return a.kind==="pnp" && a.container_id===b.container_id &&
-    fold(a.instance_id)===fold(b.instance_id) && fold(a.port_key)===fold(b.port_key);
-}
 function portConflict(key,p,self) {
-  if (scopedPorts) {
     if (p.registered && p.registered!==self) return "登録済み";
     if (p.usedBy) return "使用中";
     for (const [id,choice] of selections) if (id!==self && choice===p) return "追加予定";
-    if (!p.tokens[self===key ? p.newId : self]) return "再検索が必要";
+    if (!p.tokens[!self || self===key ? p.newId : self]) return "再検索が必要";
     return "";
-  }
-  for (const d of draft.settings.midi[key]) {
-    if (d.id===self || d.binding.kind!==p.binding.kind) continue;
-    if (p.binding.kind==="manual") {
-      // Object identity is valid only within this enumeration, never across searches.
-      const selected = selections.get(d.id);
-      if (selected===p) return "追加予定";
-      if (!selected && p.usedBy===d.id && p.generation===base.generation) return "登録済み";
-    } else if (sameBinding(d.binding,p.binding)) {
-      const old = saved.settings.midi[key].find(x=>x.id===d.id);
-      return old && sameBinding(old.binding,p.binding) ? "登録済み" : "追加予定";
-    }
-  }
-  return "";
 }
 function portPicker(key,id,label,manualOnly=false) {
   const options = ports?.filter(p => p.input === (key==="inputs") && (!manualOnly || p.binding.kind==="manual")) ?? [];
@@ -474,14 +450,14 @@ function connectionView(key,i,d,p,savedDevice,unsaved) {
   badge.className = `midi-state ${tone}`;
   badge.textContent = label;
   const bindingChanged = !savedDevice || JSON.stringify(savedDevice.binding)!==JSON.stringify(d.binding);
-  const instant = manual && !unsaved && !pending && !bindingChanged && (!scopedPorts || OBS.secret.action==="keep");
+  const instant = manual && !unsaved && !pending && !bindingChanged && (OBS.secret.action==="keep");
   const paused = d.binding.kind==="reselect";
   el.querySelector(".midi-head small").textContent = (bindingChanged ? "適用後：" : "") + (paused ? "休止中" : manual ? "手動接続" : "自動接続");
   const matches = manual ? [] : ports?.filter(x=>x.input===(key==="inputs") &&
-    sameBinding(x.binding,d.binding)) ?? [];
-  const current = !bindingChanged && !pending && active ? p.port : null;
+    x.registered===d.id) ?? [];
+  const current = !bindingChanged && !pending ? p?.port : null;
   const name = paused ? "未選択" : manual ? next?.name ?? current ?? "接続時に選択" :
-    (matches.length===1 ? matches[0].name : portNames.get(d.id) ?? current ?? "自動接続（ポート名未取得）");
+    (matches.length===1 ? matches[0].name : current ?? portNames.get(d.id) ?? "自動接続（ポート名未取得）");
   const edit = el.querySelector(".midi-binding");
   edit.innerHTML = `<div>使用するMIDIポート：${esc(name)}</div>`;
   if (!isolated) {
@@ -521,11 +497,12 @@ function connectionView(key,i,d,p,savedDevice,unsaved) {
       "WindowsのBluetoothと接続状態を確認してください。" :
       `この${key==="inputs" ? "入力" : "出力"}ではMIDIを利用できません。再試行してください。`;
     if (state.includes("再試行待ち")) help += " 自動で再試行します。";
-    if (!scopedPorts || (p.retry && !unsaved && !pending && OBS.secret.action==="keep"))
+    if (state.includes("アクセス権")) help = "Windows のアクセス権を確認して再接続してください。";
+    if (p.retry && !unsaved && !pending && OBS.secret.action==="keep")
       actions = `<div class="midi-line">${button(`retryPort:${key}:${i}`,"再接続を試す","refresh","mini")}<small>すぐに実行・保存不要</small></div>`;
   }
   const body = el.querySelector(".midi-live");
-  body.innerHTML = `${active ? `<div class="midi-port">接続中のポート：${esc(p.port)}</div>` : ""}
+  body.innerHTML = `${active ? `<div class="midi-port">接続中のポート：${esc(p.port ?? "名称未取得")}</div>` : ""}
     ${bindingChanged || next ? `<div class="midi-port">${next?.stale ? "前の選択" : active ? "適用後のポート" : "使用するポート"}：${esc(name)}</div>` : ""}
     ${changed ? `<small class="midi-pending">登録内容に未保存の変更があります</small>` : ""}
     ${help ? `<p>${esc(help)}</p>` : ""}${actions}`;
@@ -555,11 +532,13 @@ let appliedTriggers=[];
 function midiStatus() {
   if (!$("#midi-panel")) return;
   const m = draft.settings.midi;
-  const live = runtime?.generation === base?.generation ? runtime?.midi : null;
+  const snapshot = runtime?.generation === base?.generation ? runtime?.midi : null;
+  const live = snapshot?.busy ? null : snapshot;
   const unsaved = JSON.stringify(saved)!==JSON.stringify(draft);
   $("#midi-note").textContent = midiNote;
   const info = [];
-  if (!live) info.push(runtime ? "適用中の設定が変わりました。"+refreshHint : "接続状態を取得できません。もう一度更新してください。");
+  if (snapshot?.busy) info.push("設定処理中のため接続状態は未取得です。処理後に接続状態を更新してください。");
+  else if (!live) info.push(runtime ? "適用中の設定が変わりました。"+refreshHint : "接続状態を取得できません。もう一度更新してください。");
   if (pending) info.push("保存済み・未適用。接続状態は現在の動作を示します。");
   if (unsaved) info.push("未保存の変更があります。追加・編集・削除・既定出力の変更は「保存・適用」で反映します。");
   if (live?.isolated) info.push("応答のない機器があります。詳細診断情報を確認してください。");
@@ -577,29 +556,18 @@ function midiStatus() {
       }
     }
   });
-  if (scopedPorts) {
-    $("#midi-diagnostics div").innerHTML = live ? `設定世代 ${live.generation} · 所有枠 ${live.owners} · 隔離数 ${live.isolated}<br>起動欠落 ${live.trigger_lost} · Action 受付失敗 ${live.action_rejected} · 転送欠落 ${live.forward} · 結果不明 ${live.unknown}`+
-      live.devices.map(p=>`<p>${esc([...appliedSettings.midi.inputs,...appliedSettings.midi.outputs].find(d=>d.id===p.id)?.name ?? "")} · ${esc(p.state)}${p.connection ? ` · 接続世代 ${p.connection}` : ""}${p.error ? ` · ${esc(p.error)}` : ""}</p>`).join("") : "状態未取得";
-    return;
-  }
   $("#midi-diagnostics div").innerHTML = live ? `設定世代 ${live.generation} · 所有枠 ${live.owners} · 隔離数 ${live.isolated}<br>起動候補の最大待機 ${live.trigger_peak} · 欠落 ${live.trigger_lost} イベント / ${live.roots_lost} 起点`+
-    ` · MIDI Action 受付失敗 ${live.action_rejected}`+live.devices.map(p=>{
+    ` · MIDI Action 受付失敗 ${live.action_rejected} · 転送欠落 ${live.forward} · 結果不明 ${live.unknown}`+live.devices.map(p=>{
       const d = appliedSettings && [...appliedSettings.midi.inputs,...appliedSettings.midi.outputs].find(x=>x.id===p.id);
-      return `<p>${esc(d?.name ?? p.id)}（${esc(d?.binding.kind ?? "不明")}） · ${esc(p.state)}${p.error ? ` · WinMM ${esc(p.error)}` : ""}
+      return `<p>${esc(d?.name ?? p.id)}（${esc(d?.binding.kind ?? "不明")}） · ${esc(p.state)}${p.error ? ` · WinRT ${esc(p.error)}` : ""}
         ${p.connection ? `<br>接続世代 ${p.connection} · ${p.thru?"受信":"送信API成功"} ${p.ok} · 失敗 ${p.failed} · 欠落 ${p.lost} · 対象外 ${p.unsupported} · キュー最大 ${p.peak}` : ""}
         ${p.stale_input!=null?`<br>SysEx・EOX ${p.sysex} · 未定義 ${p.undefined} · 不正 ${p.invalid} · 通知エラー ${p.driver_errors} · 旧入力失効 ${p.stale_input}`:""}
         ${p.thru?`<br>入力ID累計：一致 ${p.thru.matched} · 転送成功 ${p.thru.sent} · 意図的抑止 ${p.thru.suppressed}
         <br>転送欠落：出力利用不可 ${p.thru.offline} · 満杯 ${p.thru.full} · 送信失敗 ${p.thru.failed} · 失効 ${p.thru.stale} · 循環 ${p.thru.cycle} · 結果不明 ${p.thru.unknown}`:""}</p>`;
-    }).join("") : "状態未取得";
+    }).join("") : snapshot?.busy ? "設定処理中のため診断情報は未取得です。" : "状態未取得";
 }
 async function connectPort(id,token) {
-  await api("midi/connect",JSON.stringify(scopedPorts ? {format,...base,id,token} : {generation:base.generation,id,token}));
-  const used = ports?.find(p=>p.token===token);
-  if (used) {
-    for (const old of ports) if (old.usedBy===id) delete old.generation;
-    used.usedBy = id;
-    used.generation = base.generation;
-  }
+  await api("midi/connect",JSON.stringify({format,...base,id,token}));
 }
 async function editMidi(action,key,index) {
   const m = draft.settings.midi;
@@ -612,18 +580,18 @@ async function editMidi(action,key,index) {
       $("#midi-note").textContent = "利用可能なポートを検索中…";
       const number = ++searchNumber;
       const ids = list=>list.map(d=>d.id);
-      if (scopedPorts) {
+      {
         ports=null;
         picked.clear();
         for (const p of selections.values()) p.stale=true;
       }
-      const found = await api("midi/devices",scopedPorts ? JSON.stringify({format,base,inputs:ids(m.inputs),outputs:ids(m.outputs)}) : "{}");
+      const found = await api("midi/devices",JSON.stringify({format,base,inputs:ids(m.inputs),outputs:ids(m.outputs)}));
       if (number!==searchNumber || m!==draft.settings.midi) return;
       ports=found;
       picked.clear();
       for (const p of selections.values()) p.stale = true;
       midiNote = `検索結果：入力 ${ports.filter(p=>p.input).length} 件 · 出力 ${ports.filter(p=>!p.input).length} 件`;
-      if (scopedPorts && ports[0]?.warning) midiNote += `（一部のみ）${ports[0].warning}`;
+      if (ports[0]?.warning) midiNote += `（一部のみ）${ports[0].warning}`;
     } else if (action==="retryPort") {
       await connectPort(d.id);
       midiNote = "再接続を要求しました。接続状態を更新して確認してください。";
@@ -644,28 +612,22 @@ async function editMidi(action,key,index) {
         picked.delete(d.id);
         picked.delete(`live-${d.id}`);
       }
-      const instant = d?.binding.kind==="manual" && m.enabled && !pending && JSON.stringify(saved)===JSON.stringify(draft) && (!scopedPorts || OBS.secret.action==="keep");
+      const instant = d?.binding.kind==="manual" && m.enabled && !pending && JSON.stringify(saved)===JSON.stringify(draft) && (OBS.secret.action==="keep");
       const device = d ?? {id:p.newId ?? crypto.randomUUID(),name:p.name};
       if(!d && p.input) device.route={mode:"off"};
-      if (scopedPorts && instant && p.binding.kind==="manual") {
+      if (instant && p.binding.kind==="manual") {
         await connectPort(device.id,p.tokens[device.id]);
         p.usedBy=device.id;
         midiNote="接続を要求しました。接続状態を更新して確認してください。";
         await status();
         return;
       }
-      device.binding = scopedPorts ? {kind:p.binding.kind,token:p.tokens[device.id]} : p.binding;
+      device.binding = {kind:p.binding.kind,token:p.tokens[device.id]};
       if (p.binding.kind==="manual") portNames.delete(device.id);
       else portNames.set(device.id,p.name);
       if (!d) m[key].push(device);
       selections.delete(device.id);
-      if (scopedPorts) selections.set(device.id,p);
-      else if (p.binding.kind==="manual") {
-        if (instant) {
-          await connectPort(device.id,p.token);
-          midiNote = "接続を要求しました。接続状態を更新して確認してください。";
-        } else if (JSON.stringify(saved)!==JSON.stringify(draft)) selections.set(device.id,p);
-      }
+      selections.set(device.id,p);
       if (!midiNote) midiNote = JSON.stringify(saved)===JSON.stringify(draft) ? "登録内容に変更はありません。" :
         `「${p.name}」を指定しました。画面下の「保存・適用」で反映します。`;
     }
@@ -1179,7 +1141,7 @@ async function load() {
     unsupported = true;
     if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
     if (view.format !== format) throw new Error("未対応の設定形式です。");
-    if (scopedPorts) {++searchNumber;ports=null;migration=view.migration;}
+    {++searchNumber;ports=null;migration=view.migration;}
     const disk = decode(view.config);
     const applied = view.applied && decode(view.applied);
     unsupported = false;
@@ -1356,7 +1318,7 @@ async function submit(retry) {
       result = e;
     }
     if (result.saved) {
-      if (scopedPorts) {
+      {
         draft.settings.midi=decode(result.config).settings.midi;
         ++searchNumber; ports=null; migration=false;
       }
@@ -1377,17 +1339,6 @@ async function submit(retry) {
       appliedTriggers = saved.triggers;
       activeCredential = credential;
       notice();
-      if (!scopedPorts && !retry && saved.settings.midi.enabled) {
-        const errors = [];
-        for (const [id,p] of selections) {
-          if (p.stale) {errors.push(`${p.name}：ポートを選び直してください。`);continue;}
-          try {await connectPort(id,p.token);} catch(e) {errors.push(`${p.name}：${e.message}`);}
-        }
-        if (errors.length) {
-          midiNote = "設定は適用済みです。手動接続を確認してください。\n"+errors.join("\n");
-          notice(midiNote);
-        }
-      }
       selections.clear();
       note = retry ? "保存済み設定を再適用しました" : "全タブの設定を保存し、適用しました";
     }

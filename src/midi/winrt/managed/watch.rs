@@ -2,7 +2,7 @@ use super::*;
 use windows::{
     Devices::{
         Bluetooth::{BluetoothAddressType, BluetoothConnectionStatus, BluetoothLEDevice as Le},
-        Enumeration::{DeviceInformationKind, DeviceInformationUpdate, DeviceWatcher},
+        Enumeration::{DeviceInformationUpdate, DeviceWatcher},
     },
     Foundation::IPropertyValue,
     core::{IInspectable, Interface},
@@ -25,6 +25,7 @@ pub(super) enum Recovery {
 }
 #[derive(Default)]
 pub(super) struct Lane {
+    pub names: HashMap<String, String>,
     // A request borrows the same native owner as continuous monitoring.
     pub requested: bool,
     pub suspended: Option<Fault>,
@@ -110,6 +111,45 @@ pub(super) enum Snapshot {
     BluetoothDevices(Vec<Aep>),
 }
 impl State {
+    // A later snapshot can supply metadata unavailable at selection time.
+    // Quiesce only the affected routes; never promote a manual registration.
+    pub fn refresh_cycles(&mut self) {
+        use crate::midi::thru::{Endpoint, cycles_for};
+        let mut endpoints = HashMap::new();
+        for r in &self.regs {
+            let mut rows = self
+                .inventory
+                .lane(r.key.direction)
+                .rows
+                .iter()
+                .filter(|row| row.key.id == r.key.id && row.key.direction == r.key.direction);
+            let Some(row) = rows.next() else { continue };
+            if rows.next().is_none()
+                && let Proof::Loop { pair, a } = row.key.proof
+            {
+                endpoints.insert(
+                    r.id,
+                    Endpoint {
+                        pair: pair.to_string(),
+                        side_a: a,
+                    },
+                );
+            }
+        }
+        self.cycles = cycles_for(&self.settings, |_, d| endpoints.get(&d.id));
+        if !self.cycles.is_empty() {
+            let paused = self
+                .leases
+                .values()
+                .filter(|l| self.cycles.contains_key(&l.reg.id))
+                .map(|l| l.stamp.serial)
+                .collect::<Vec<_>>();
+            for l in self.leases.values_mut() {
+                l.fifo
+                    .retain(|j| !j.source().is_some_and(|n| paused.contains(&n)));
+            }
+        }
+    }
     // Keep a subscription across ordinary refreshes. Retirement and
     // invalidation share the same lock; there is never a live MIDI generation
     // that relies on a token we have already stopped listening to.
@@ -284,6 +324,7 @@ impl State {
                 if changed {
                     lane.discovery += 1;
                     lane.selection += 1;
+                    self.refresh_cycles();
                     if Bluetooth.needed(self) {
                         self.inventory.lanes[Bluetooth.index()].request()
                     }
@@ -507,20 +548,11 @@ impl Watch {
         result
     }
     fn create(shared: Arc<Shared>, src: Source, epoch: u64) -> windows::core::Result<Self> {
-        let selector = match src {
-            Midi(Input) => MidiInPort::GetDeviceSelector()?,
-            Midi(Output) => MidiOutPort::GetDeviceSelector()?,
-            Bluetooth => Le::GetDeviceSelectorFromPairingState(true)?,
-        };
-        let watcher = if src == Bluetooth {
-            DeviceInformation::CreateWatcherWithKindAqsFilterAndAdditionalProperties(
-                &selector,
-                &properties(src),
-                DeviceInformationKind::AssociationEndpoint,
-            )?
-        } else {
-            DeviceInformation::CreateWatcherAqsFilter(&selector)?
-        };
+        let selector = factories::selector(match src {
+            Midi(d) => Some(d),
+            Bluetooth => None,
+        })?;
+        let watcher = factories::watcher(&selector, (src == Bluetooth).then(|| properties(src)))?;
         Ok(Self {
             src,
             epoch,
@@ -568,26 +600,19 @@ impl Watch {
     }
     fn scan(&mut self, owner: &Rc<Apartment>, revision: u64) -> Result<Snapshot> {
         let api = Stage::Enumerate;
-        let op = if self.src == Bluetooth {
-            DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(
-                &self.selector,
-                &properties(self.src),
-                DeviceInformationKind::AssociationEndpoint,
-            )
-        } else {
-            DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(
-                &self.selector,
-                &properties(self.src),
-            )
-        };
+        let op = factories::find(&self.selector, properties(self.src), self.src == Bluetooth);
         let list = Pending::start(owner, api, op)?.finish()?;
         let mut rows = vec![];
+        let mut names = HashMap::new();
         let mut devices = vec![];
         for i in 0..api.api(list.Size())? {
             let d = api.api(list.GetAt(i))?;
             let id = text(&api.api(d.Id())?).ok_or(api.fault(Reason::Data))?;
             match self.src {
                 Midi(dir) if api.api(d.IsEnabled())? => {
+                    if let Some(name) = d.Name().ok().and_then(|v| text(&v)) {
+                        names.insert(id.clone(), name);
+                    }
                     let instance = value(&d, INSTANCE).and_then(|v| text(&v.GetString().ok()?));
                     rows.push(describe(dir, id, instance, guid(&d, CONTAINER)));
                 }
@@ -596,6 +621,12 @@ impl Watch {
             }
         }
         if self.src != Bluetooth {
+            self.shared.edit(|s, _| {
+                let lane = &mut s.inventory.lanes[self.src.index()];
+                if lane.epoch == self.epoch && !lane.stopped && lane.revision == revision {
+                    lane.names = names;
+                }
+            });
             return Ok(Snapshot::Ports(rows));
         }
         let plan = self
@@ -615,7 +646,7 @@ impl Watch {
             Monitor::close,
             |id, monitor_generation| {
                 let le =
-                    Pending::start(owner, api, Le::FromIdAsync(&HSTRING::from(id)))?.finish()?;
+                    Pending::start(owner, api, factories::monitor(&HSTRING::from(id)))?.finish()?;
                 let mut monitor = Monitor(le, None, false);
                 let le = &monitor.0;
                 let weak = Arc::downgrade(&self.shared);

@@ -1,4 +1,5 @@
 use super::*;
+#[path = "tests/pass.rs"]
 mod pass;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 
@@ -263,106 +264,6 @@ fn normalized_midi_validation() {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires explicit permission and a dedicated CH4B-A / CH4B-B loopback pair"]
-async fn isolated_loopback() {
-    use windows_sys::Win32::Media::{Audio::*, MM_MIM_DATA};
-    static RECEIVED: AtomicUsize = AtomicUsize::new(0);
-    unsafe extern "system" fn peer(_: HMIDIIN, msg: u32, _: usize, data: usize, _: usize) {
-        if msg == MM_MIM_DATA {
-            RECEIVED.store(data & 0xffffff, SeqCst)
-        }
-    }
-    let ports = win::Win.list();
-    let find = |input, name: &str| {
-        let mut it = ports
-            .iter()
-            .filter(|p| p.input == input && p.name == name && !p.manual());
-        let p = it.next().expect("dedicated endpoint missing").clone();
-        assert!(it.next().is_none());
-        p
-    };
-    let m = Midi::new();
-    let config = Settings {
-        enabled: true,
-        inputs: vec![device(&find(true, "CH4B-A"))],
-        outputs: vec![device(&find(false, "CH4B-A"))],
-        default_output_id: None,
-    };
-    m.apply(1, &config);
-    until(|| connected(&m, 2)).await;
-    let mut peer_in = std::ptr::null_mut();
-    let mut peer_out = std::ptr::null_mut();
-    let pi = find(true, "CH4B-B");
-    let po = find(false, "CH4B-B");
-    assert_eq!(win::Win.list(), ports);
-    unsafe {
-        assert_eq!(
-            midiInOpen(
-                &mut peer_in,
-                pi.index,
-                peer as *const () as usize,
-                0,
-                CALLBACK_FUNCTION
-            ),
-            0
-        );
-        assert_eq!(midiInStart(peer_in), 0);
-        assert_eq!(midiOutOpen(&mut peer_out, po.index, 0, 0, 0), 0);
-    }
-    let last = || {
-        m.state
-            .lock()
-            .unwrap()
-            .jobs
-            .iter()
-            .find(|j| j.port.input)
-            .and_then(|j| j.shared.lock().unwrap().last.map(|x| x.0))
-    };
-    assert_eq!(win::Win.list(), ports);
-    assert_eq!(unsafe { midiOutShortMsg(peer_out, 0x4010bf) }, 0);
-    until(|| last() == Some(0x4010bf)).await;
-    {
-        let s = m.state.lock().unwrap();
-        let j = s.jobs.iter().find(|j| !j.port.input).unwrap();
-        assert!(!j.enqueue(0, j.serial, 0x4110bf));
-        assert!(!j.enqueue(1, j.serial + 1, 0x4110bf));
-        assert!(j.enqueue(1, j.serial, 0x4110bf));
-    }
-    until(|| RECEIVED.load(SeqCst) == 0x4110bf).await;
-    // Only the independent test sender uses a long buffer.
-    let data = Box::into_raw(Box::new([0xf0u8, 0x7d, 1, 2, 0xf7]));
-    let ptr = Box::into_raw(Box::new(MIDIHDR {
-        lpData: data.cast(),
-        dwBufferLength: 5,
-        ..Default::default()
-    }));
-    let bytes = size_of::<MIDIHDR>() as u32;
-    unsafe {
-        assert_eq!(midiOutPrepareHeader(peer_out, ptr, bytes), 0);
-        assert_eq!(midiOutLongMsg(peer_out, ptr, bytes), 0);
-    }
-    until(|| unsafe { midiOutUnprepareHeader(peer_out, ptr, bytes) == 0 }).await;
-    unsafe {
-        drop(Box::from_raw(ptr));
-        drop(Box::from_raw(data));
-        assert_eq!(midiOutShortMsg(peer_out, 0x4210bf), 0);
-    }
-    until(|| last() == Some(0x4210bf)).await;
-    println!("before/after SysEx, independent receive: {}", m.snapshot());
-    m.apply(2, &Settings::default());
-    until(|| m.snapshot()["owners"] == 0).await;
-    m.apply(3, &config);
-    until(|| connected(&m, 2)).await;
-    assert_eq!(unsafe { midiOutShortMsg(peer_out, 0x4310bf) }, 0);
-    until(|| last() == Some(0x4310bf)).await;
-    unsafe {
-        assert_eq!(midiInStop(peer_in), 0);
-        assert_eq!(midiInClose(peer_in), 0);
-        assert_eq!(midiOutClose(peer_out), 0);
-    }
-    assert!(m.shutdown(Instant::now() + SECOND * 2).await);
-}
 fn port(index: u32, input: bool) -> Port {
     Port {
         endpoint: None,

@@ -206,7 +206,7 @@ pub(super) fn describe(
     container: Option<Uuid>,
 ) -> Row {
     let classify = || {
-        let (ump, pair) = metadata(&id, crate::midi::win::property).ok()?;
+        let (ump, pair) = metadata(&id, crate::midi::property::property).ok()?;
         if pair.is_some() {
             return pair;
         }

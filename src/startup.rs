@@ -85,6 +85,8 @@ pub type ApplyReply = tokio::sync::oneshot::Sender<Result<(u64, String), ApplyEr
 
 #[derive(Debug)]
 pub enum ApplyError {
+    Selection,
+    Request,
     Busy,
     Conflict,
     Invalid(ConfigError),
@@ -131,6 +133,18 @@ pub fn probe_connection(
     endpoint: crate::config::ObsConfig,
     secret: SecretEdit,
 ) -> Result<crate::obs::Connection, ApplyError> {
+    probe_with(endpoint, secret, || {
+        Ok(prepare_apply(folder, revision, None, |_| Ok(()))?
+            .0
+            .config()
+            .clone())
+    })
+}
+pub fn probe_with(
+    endpoint: crate::config::ObsConfig,
+    secret: SecretEdit,
+    load: impl FnOnce() -> Result<RawConfig, ApplyError>,
+) -> Result<crate::obs::Connection, ApplyError> {
     let candidate = RawConfig {
         obs: endpoint,
         ..Default::default()
@@ -150,9 +164,9 @@ pub fn probe_connection(
                 .map_err(|e| ApplyError::Prepare(io::Error::other(e.description())))?,
         ),
         SecretEdit::Keep {} => {
-            let (disk, _) = prepare_apply(folder, revision, None, |_| Ok(()))?;
-            check_target(disk.config(), raw, true).map_err(ApplyError::Invalid)?;
-            disk.config().obs.password_dpapi.clone()
+            let disk = load()?;
+            check_target(&disk, raw, true).map_err(ApplyError::Invalid)?;
+            disk.obs.password_dpapi
         }
     };
     Ok(connection)

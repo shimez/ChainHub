@@ -171,9 +171,9 @@ impl Editor {
                     matches!(b,Binding::Auto(k) if k.overlaps(key)).then_some(*id)
                 });
             let name = self
-                .names
-                .get(&(dir, key.id.clone()))
-                .map_or("名称未取得", String::as_str);
+                .manager
+                .edit(|s, _| self.port_name(s, key).cloned())
+                .unwrap_or_else(|| "名称未取得".into());
             let new_id = Uuid::new_v4();
             let tokens = ids
                 .iter()
@@ -377,6 +377,7 @@ impl Editor {
             }
             s.regs.retain(|r| r.id != id);
             s.regs.push(reg);
+            s.refresh_cycles();
             Self::transfer(s, &picks);
             s.retry.remove(&id);
             Ok(())
@@ -386,7 +387,13 @@ impl Editor {
         }
         Ok(json!({"requested":true}))
     }
+    #[cfg(test)]
     pub(super) fn status(&self) -> Value {
+        json!({"generation":self.generation,"phase":"隔離設定・制御端点","midi":self.midi_status(),
+                "obs":{"state":if self.active.raw.obs.enabled{"disconnected"}else{"disabled"}},
+                "receiving":false,"busy":false,"disk_result":"validated","received":0,"invalid":0,"log_drops":0,"active":0})
+    }
+    pub(super) fn midi_status(&self) -> Value {
         self.manager.edit(|s,_|{
             let devices=self.active.raw.midi.devices().map(|(input,d)|{
                 let lease=s.leases.values().find(|l|l.reg.id==d.id);
@@ -401,28 +408,58 @@ impl Editor {
                     else if let Some(l)=lease{
                         if l.invalid{"停止中"}else if self.active_stamp(s,d.id,direction(input)).is_some(){"接続済み"}else{"接続中"}
                     }else if lane.fault.is_some()||ble&&bt.fault.is_some(){"接続失敗（監視）"}
-                    else if s.retry.get(&d.id).is_some_and(|r|r.fault.is_some()){"接続失敗"}
+                    else if let Some(r)=s.retry.get(&d.id).filter(|r|r.fault.is_some()){
+                        match r.fault.map(|f|f.reason){
+                            Some(super::super::Reason::Access)=>"接続失敗（アクセス権を確認）",
+                            Some(super::super::Reason::Busy)=>"占有中",
+                            _ if r.until.is_some()=>"接続失敗（再試行待ち）",
+                            _=>"接続失敗"
+                        }
+                    }
                     else if let Binding::Auto(k)=binding{match s.inventory.check(k){
                         Some(Match::Offline)=>"Windows の接続復帰待ち",
                         Some(Match::Ambiguous)=>"候補が複数",
                         Some(Match::Review)=>"識別情報不足",
                         _=>"未接続"
                     }}else{"手動選択が必要"};
-                let name=lease.and_then(|l|self.names.get(&(l.reg.key.direction,l.reg.key.id.clone())));
+                let name=lease.and_then(|l|self.port_name(s,&l.reg.key)).or_else(||match binding{
+                    Binding::Auto(k) if s.inventory.check(k)==Some(Match::Available)=>self.port_name(s,k),
+                    _=>None
+                });
+                let stats=s.stats.get(&d.id);
+                // Like input loss, reservation peaks belong to the live connection.
+                let thru=input.then(||{
+                    let mut flow=stats.cloned().unwrap_or_default();
+                    flow.peak=lease.and_then(|l|l.input_slots.as_ref()).map_or(0,|slots|slots.peak());
+                    flow
+                });
                 json!({"id":d.id,"state":state,"port":name,"connection":lease.map(|l|l.stamp.connection),
                     "retry":matches!(binding,Binding::Auto(_))&&lease.is_none()&&!isolated,
                     "bluetooth":ble,
+                    "cycle":s.cycles.get(&d.id),
+                    "sysex":stats.map_or(0,|x|x.sysex),"undefined":stats.map_or(0,|x|x.undefined),
+                    "invalid":stats.map_or(0,|x|x.invalid),"driver_errors":stats.map_or(0,|x|x.driver_errors),
+                    "stale_input":input.then(||stats.map_or(0,|x|x.stale_input)),
+                    "ok":stats.map_or(0,|x|x.ok),"failed":stats.map_or(0,|x|x.failed),
+                    "lost":lease.map_or(0,|l|l.lost.load(std::sync::atomic::Ordering::Relaxed)),
+                    "peak":thru.as_ref().or(stats).map_or(0,|x|x.peak),"unsupported":stats.map_or(0,|x|x.unsupported),
+                    "thru":thru,
                     "error":s.retry.get(&d.id).and_then(|r|r.fault).or(lane.fault).or(if ble{bt.fault}else{None}).map(|f|{
                         let code=f.code.map_or(String::new(),|c|format!(" 0x{c:08X}"));
                         format!("{:?} / {:?}{code}",f.stage,f.reason)
                     })})
             }).collect::<Vec<_>>();
-            let midi=json!({"devices":devices,"generation":self.generation,"owners":s.leases.len(),
+            json!({"devices":devices,"action_error":s.last_error,"generation":self.generation,"owners":s.leases.len(),
+                "trigger_peak":s.router.as_ref().map_or(0,|r|r.peak),"roots_lost":s.router.as_ref().map_or(0,|r|r.roots_lost),
                 "isolated":s.leases.values().filter(|l|l.quarantine.is_some()).count(),
-                "trigger_lost":s.drops.starts,"action_rejected":s.drops.action,"forward":s.drops.forward,"unknown":s.drops.forward_unknown});
-            json!({"generation":self.generation,"phase":"隔離設定・制御端点","midi":midi,
-                "obs":{"state":if self.active.raw.obs.enabled{"disconnected"}else{"disabled"}},
-                "receiving":false,"busy":false,"disk_result":"validated","received":0,"invalid":0,"log_drops":0,"active":0})
+                "trigger_lost":s.drops.starts,"action_rejected":s.drops.action,"forward":s.drops.forward,"unknown":s.drops.forward_unknown})
         })
+    }
+    fn port_name<'a>(&'a self, s: &'a State, key: &Key) -> Option<&'a String> {
+        #[cfg(test)]
+        if let Some(name) = self.names.get(&(key.direction, key.id.clone())) {
+            return Some(name);
+        }
+        s.inventory.lane(key.direction).names.get(&key.id)
     }
 }

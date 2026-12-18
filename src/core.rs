@@ -428,11 +428,12 @@ pub(super) async fn run_in(
                             Err(e)=>Err(e),
                         };
                         match prepared{
-                            Ok(pair) if !*stop.borrow()=>{
+                            Ok(pair) if !*stop.borrow() && status.midi.activate(lifecycle.router.take())=>{
                                 sockets=Some(pair);
                                 applied=Some(lifecycle.applied(status,&mut log,next));
                             }
-                            Ok(_)=>break,
+                            Ok(_) if *stop.borrow()=>break,
+                            Ok(_)=>lifecycle.failure(false,io::Error::other("MIDI selection expired"),status,&mut log),
                             Err(error)=>lifecycle.failure(false,error,status,&mut log),
                         }
                     }
@@ -600,24 +601,19 @@ impl Lifecycle {
             .spawn(move || {
                 let candidate = match work {
                     Work::Apply(revision, json) => {
-                        startup::prepare_apply(&path, &revision, json, |c| {
-                            midi.check_routes(&c.midi)
+                        midi.prepare(&path, Some(&revision), json).map(Some)
+                    }
+                    Work::Reload => (|| {
+                        if initial && !path.join("config.json").try_exists()? {
+                            startup::load(&path)?;
+                        }
+                        midi.prepare(&path, None, None).map(Some).map_err(|_| {
+                            io::Error::other("設定を読み込めません。設定ファイルを確認してください")
                         })
-                        .map(Some)
-                    }
-                    Work::Reload => if initial {
-                        startup::load(&path)
-                    } else {
-                        startup::read(&path)
-                    }
-                    .map_err(ApplyError::Prepare)
-                    .and_then(|config| {
-                        midi.check_routes(&config.config().midi)
-                            .map_err(ApplyError::Invalid)?;
-                        Ok(Some((config, String::new())))
-                    }),
+                    })()
+                    .map_err(ApplyError::Prepare),
                     Work::Save(json, reply) => {
-                        let result = startup::save(&path, &json);
+                        let result = midi.save_without_apply(&path, &json);
                         let outcome = result
                             .as_ref()
                             .map(|_| None)
@@ -644,6 +640,7 @@ impl Lifecycle {
         }
     }
     fn failure(&mut self, running: bool, error: io::Error, status: &Status, log: &mut Log) {
+        status.midi.discard();
         self.router = None;
         status
             .config_busy
@@ -687,6 +684,7 @@ impl Lifecycle {
     ) -> Option<ValidatedConfig> {
         self.worker.take();
         if (id, base) != (self.request, self.generation) {
+            status.midi.discard();
             status.config_busy.store(false, Ordering::Release);
             if let Some(reply) = self.reply.take() {
                 // The write may have completed before a receiver failure
@@ -778,9 +776,6 @@ impl Lifecycle {
         {
             let mut state = status.state.lock().unwrap();
             state.generation = self.generation;
-            status
-                .midi
-                .publish(self.generation, &config.config().midi, self.router.take());
             self.obs
                 .apply(self.generation, config.config().obs.connection());
             state.obs = self.obs.monitor();
@@ -888,7 +883,20 @@ async fn listen(
                 && let Some(next) = lifecycle.candidate(result, true, status, log)
             {
                 match receiver.rebind(next.config().osc.receive.clone()) {
-                    Ok(()) if !*stop.borrow() => break 'service Ok(Some(next)),
+                    Ok(()) if !*stop.borrow() => {
+                        if status.midi.activate(lifecycle.router.take()) {
+                            break 'service Ok(Some(next));
+                        }
+                        if let Err(e) = receiver.rebind(config.config().osc.receive.clone()) {
+                            break 'service Err(e);
+                        }
+                        lifecycle.failure(
+                            true,
+                            io::Error::other("MIDI selection expired"),
+                            status,
+                            log,
+                        );
+                    }
                     Ok(()) => break 'service Ok(None),
                     Err(error) if receiver.connected() => {
                         let recovery =
@@ -1039,7 +1047,9 @@ async fn listen(
         }
         tokio::task::yield_now().await;
     };
-    status.midi.pause();
+    if !matches!(&result, Ok(Some(_))) {
+        status.midi.pause();
+    }
     engine.terminate(
         if result.is_err() {
             "receiver failure"
@@ -1174,11 +1184,16 @@ mod tests {
         let cfg = raw.validate().unwrap();
         let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         let mut log = Log::open(folder.clone(), |_| {}).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("config.json"), cfg.to_json().unwrap()).unwrap();
         for exit_first in [true, false] {
             let status = Status::new(|| {});
             let (_halt, mut halt) = mpsc::channel(1);
             let (_reload, reload) = mpsc::channel(1);
             let mut life = Lifecycle::new(folder.clone(), reload);
+            status.midi.prepare(&folder, None, None).unwrap();
+            assert!(status.midi.activate(None));
+            status.midi.prepare(&folder, None, None).unwrap();
             life.applied(
                 &status,
                 &mut log,

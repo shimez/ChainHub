@@ -191,7 +191,7 @@ impl Router {
             wake.notify_one();
         }
     }
-    fn step(&mut self, jobs: &[Job]) -> Step {
+    pub(super) fn step(&mut self, live: impl FnOnce(usize) -> bool) -> Step {
         let e = &mut self.current;
         if e.count == 0 {
             if self.waiting == 0 {
@@ -201,7 +201,7 @@ impl Router {
             self.head = (self.head + 1) % CAP;
             self.waiting -= 1;
         }
-        if !jobs.iter().any(|j| j.serial == e.serial && j.ready()) {
+        if !live(e.serial) {
             e.bits.fill(0);
             e.count = 0;
             return Step::Continue;
@@ -230,15 +230,5 @@ impl Router {
         {
             self.report = Some((now, self.lost))
         }
-    }
-}
-impl Midi {
-    pub fn step(&self, generation: u64) -> Step {
-        let mut s = self.state.lock().unwrap();
-        if generation != s.generation {
-            return Step::Idle;
-        }
-        let Ledger { router, jobs, .. } = &mut *s;
-        router.as_mut().map_or(Step::Idle, |r| r.step(jobs))
     }
 }

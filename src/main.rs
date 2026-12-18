@@ -221,14 +221,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 Shell_NotifyIconW(NIM_MODIFY, &data);
                 0
             }
-            WM_DEVICECHANGE if wp == DBT_DEVNODES_CHANGED as usize => {
-                APP.with_borrow(|a| {
-                    if let Some(app) = a {
-                        app.status.midi.changed();
-                    }
-                });
-                1
-            }
             WM_CLOSE => {
                 EndMenu();
                 APP.with_borrow_mut(|app| {

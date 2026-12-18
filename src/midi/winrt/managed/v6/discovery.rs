@@ -106,7 +106,26 @@ impl Editor {
     pub(super) fn acquire(&self, wanted: [bool; 3], end: Instant) -> [Option<Issue>; 3] {
         let h = &self.manager;
         let mut s = h.state.lock().unwrap();
+        // An apply can release temporary lanes asynchronously. Wait only on
+        // this request's budget, before deciding whether a new supervisor is
+        // needed. Never repurpose a lane while the prior owner is retiring.
+        while s.exit.is_none()
+            && Instant::now() < end
+            && SOURCES.iter().any(|src| {
+                let lane = s.inventory.get(*src);
+                wanted[src.index()] && lane.running && (lane.draining || lane.stopped)
+            })
+        {
+            s = h
+                .wake
+                .wait_timeout(s, end.saturating_duration_since(Instant::now()))
+                .unwrap()
+                .0;
+        }
         let mut issues = [None; 3];
+        if !h.ensure(&mut s) {
+            return [Some(Issue::Failed); 3];
+        }
         for src in SOURCES {
             let i = src.index();
             if !wanted[i] {

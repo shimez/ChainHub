@@ -472,7 +472,7 @@ async fn interrupted_root_runs_and_stale_results() {
 #[tokio::test]
 async fn midi_and_osc_share_roots_calls_and_obs_completion() {
     let mut f = Fixture::new().await;
-    let (midi, device, output, gates) = crate::midi::tests::simulated_io();
+    let (midi, device, output, gates) = crate::midi::simulated_io();
     let send_midi = |word| gates.input(word);
     f.config["midi"]["outputs"] = json!([output]);
     f.config["midi"]["default_output_id"] = json!(output.id);
@@ -646,7 +646,7 @@ async fn osc_to_midi_waits_for_api_and_revokes_previous_runs() {
     use std::sync::atomic::Ordering::SeqCst;
     let mut f = Fixture::new().await;
     f.config["obs"]["enabled"] = json!(false);
-    let (midi, _, out, g) = crate::midi::tests::simulated_io();
+    let (midi, _, out, g) = crate::midi::simulated_io();
     f.config["midi"]["enabled"] = json!(true);
     f.config["midi"]["outputs"] = json!([out]);
     let send = json!({"kind":"midi","message":"note_on","output":{"mode":"device","output_id":out.id},"channel":arg(1),"note":arg(2),"velocity":arg(3)});

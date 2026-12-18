@@ -86,9 +86,15 @@ pub(super) fn drive(
                 status.unwrap_or(Err(Stage::Enumerate.fault(Reason::Callback))),
             );
         }
-        if let Some(end) = state.exit
-            && (now >= end || ports.is_empty() && watchers.is_empty())
+        let idle = ports.is_empty() && watchers.is_empty();
+        if state.exit.is_some_and(|end| now >= end || idle)
+            || state.live
+                && idle
+                && state.regs.is_empty()
+                && !SOURCES.iter().any(|src| src.needed(&state))
         {
+            state.supervised = false;
+            h.wake.notify_all();
             return Unconfirmed {
                 ports: state.unresolved(),
                 watchers: SOURCES

@@ -89,7 +89,7 @@ pub(super) fn release<P: PortOps>(
     }
 }
 fn prepare(msg: Short) -> Result<IBuffer> {
-    let writer = Stage::Send.api(DataWriter::new())?;
+    let writer = Stage::Send.api(factories::writer())?;
     Stage::Send.api(writer.WriteBytes(&msg.packed().to_le_bytes()[..msg.len()]))?;
     let buffer = Stage::Send.api(writer.DetachBuffer())?;
     if Stage::Send.api(buffer.Length())? != msg.len() as u32 {
@@ -156,7 +156,12 @@ pub(super) fn input(h: &Shared, s: Serial, rx: Receiver<Slot>, route: Route) -> 
         drop(guard);
         let Some((stamp, id)) = h.edit(|st, _| {
             let l = &st.leases[&s];
-            (!l.invalid && l.stamp.config == slot.1).then_some((l.stamp, l.reg.id))
+            if l.invalid || l.stamp.config != slot.1 {
+                st.stats.entry(l.reg.id).or_default().stale_input += 1;
+                None
+            } else {
+                Some((l.stamp, l.reg.id))
+            }
         }) else {
             continue;
         };
@@ -166,12 +171,34 @@ pub(super) fn input(h: &Shared, s: Serial, rx: Receiver<Slot>, route: Route) -> 
             match slot.0.try_recv() {
                 Ok((_permit, Ok(msg))) => {
                     drop(guard);
-                    let (matches, forward) = route(id, msg);
-                    h.edit(|st, _| st.route(stamp, msg, matches, forward));
+                    h.edit(|st, _| {
+                        if st.live {
+                            st.receive(stamp, id, msg)
+                        } else {
+                            let (matches, forward) = route(id, msg);
+                            st.route(stamp, msg, matches, forward);
+                        }
+                    });
                     break;
                 }
                 Err(mpsc::TryRecvError::Empty) => guard = gate.drained.wait(guard).unwrap(),
-                _ => break,
+                other => {
+                    drop(guard);
+                    h.edit(|st, _| {
+                        let counts = st.stats.entry(id).or_default();
+                        counts.unsupported += 1;
+                        match other {
+                            Ok((_, Err(f))) => match f.reason {
+                                Reason::SysEx => counts.sysex += 1,
+                                Reason::Undefined => counts.undefined += 1,
+                                Reason::Length | Reason::Data => counts.invalid += 1,
+                                _ => counts.driver_errors += 1,
+                            },
+                            _ => counts.driver_errors += 1,
+                        }
+                    });
+                    break;
+                }
             }
         }
     }
@@ -202,6 +229,7 @@ fn session(h: &Shared, s: Serial, route: Route) -> Result<Exit> {
     let ep = Endpoint {
         direction: key.direction,
         id: key.id,
+        #[cfg(test)]
         name: String::new(),
     };
     if !recheck(h, s) || !h.edit(|st, _| st.valid_open(s)) {
@@ -239,8 +267,7 @@ fn session(h: &Shared, s: Serial, route: Route) -> Result<Exit> {
         match &port {
             Port::Input(_) => {
                 let (mut sink, rx) = Sink::new();
-                sink.gate = Some(gate.clone());
-                h.edit(|st, _| st.leases.get_mut(&s).unwrap().lost = sink.lost.clone());
+                h.edit(|st, _| st.leases.get_mut(&s).unwrap().attach_input(&mut sink));
                 token = Some(port.subscribe(sink)?);
                 if h.edit(|st, t| st.ready(s, t)) {
                     input(h, s, rx, route)?

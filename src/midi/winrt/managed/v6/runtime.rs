@@ -1,0 +1,454 @@
+//! Product bridge. Disk and discovery waits stay on configuration/HTTP workers.
+//! Only the core commits a prepared generation, after successful OSC rebind.
+use super::super::{
+    Stamp,
+    queue::{Outcome as ResultCode, Ticket},
+    supervisor,
+};
+use super::*;
+use crate::midi::{Outcome, Request, Router, Short, Step, short_len};
+use chainhub::{
+    config::{ValidatedConfig, midi::Route},
+    startup::{ApplyError, Edit},
+};
+use tokio::sync::Notify;
+#[cfg(test)]
+mod product_tests;
+#[cfg(test)]
+mod simulation;
+#[cfg(test)]
+pub(crate) use simulation::Gates;
+#[cfg(test)]
+pub(crate) use simulation::simulated_io;
+
+struct Prepared {
+    model: Model,
+    picks: Selections,
+    regs: Vec<Registration>,
+    _demand: discovery::Scope,
+}
+pub(crate) struct Midi {
+    h: Arc<Shared>,
+    pub wake: Arc<Notify>,
+    pub completed: Arc<Notify>,
+    editor: Mutex<Editor>,
+    next: Mutex<Option<Prepared>>,
+    saved: Mutex<Option<(String, Value)>>,
+}
+pub(crate) struct Receipt {
+    request: Request,
+    ticket: Ticket,
+    h: Arc<Shared>,
+}
+impl Receipt {
+    pub fn deadline(&self) -> Instant {
+        self.h.start + self.ticket.deadline
+    }
+    pub fn connection(&self) -> u64 {
+        self.ticket.output.connection
+    }
+    pub fn key(&self) -> Request {
+        self.request
+    }
+    pub fn result(&self) -> Option<Outcome> {
+        if self.ticket.result.get().is_none() && Instant::now() >= self.deadline() {
+            self.h.edit(|_, _| ());
+        }
+        Some(match *self.ticket.result.get()? {
+            ResultCode::Sent => Outcome::Success,
+            ResultCode::Stopped => Outcome::Cancelled,
+            ResultCode::Failed => Outcome::Failed(
+                self.ticket
+                    .detail
+                    .get()
+                    .copied()
+                    .flatten()
+                    .unwrap_or_default(),
+            ),
+            ResultCode::Unknown => Outcome::Unknown,
+            ResultCode::Unsent if self.ticket.detail.get() == Some(&None) => Outcome::Expired,
+            ResultCode::Unsent => Outcome::Disconnected,
+        })
+    }
+    pub fn cancel(&self) -> Outcome {
+        self.h
+            .edit(|s, t| s.stop_origin(Some(self.ticket.origin), t));
+        self.result().unwrap_or(Outcome::Cancelled)
+    }
+}
+fn convert(e: Error) -> ApplyError {
+    match e {
+        Error::Config(c) => ApplyError::Invalid(c),
+        Error::Conflict => ApplyError::Conflict,
+        Error::Busy => ApplyError::Busy,
+        Error::Selection => ApplyError::Selection,
+        Error::Request => ApplyError::Request,
+        Error::Invalid => ApplyError::Invalid(ConfigError {
+            path: "midi".into(),
+            reason: "MIDI 登録を確認してください".into(),
+            related_triggers: vec![],
+        }),
+        _ => ApplyError::Prepare(io::Error::other("設定の読込・退避・保存に失敗しました")),
+    }
+}
+impl Midi {
+    pub fn new() -> Arc<Self> {
+        let h = Shared::new();
+        let (wake, completed) = h.edit(|s, _| {
+            s.live = true;
+            (s.wake.clone(), s.completed.clone())
+        });
+        let editor = Editor {
+            manager: h.clone(),
+            folder: PathBuf::new(),
+            generation: 0,
+            active: Model {
+                raw: RawConfig::default(),
+                bindings: HashMap::new(),
+                legacy: false,
+            },
+            salt: Uuid::new_v4(),
+            search: Search::default(),
+            pending: None,
+            inject: Inject::None,
+            #[cfg(test)]
+            names: HashMap::new(),
+        };
+        Arc::new(Self {
+            h,
+            wake,
+            completed,
+            editor: Mutex::new(editor),
+            next: Mutex::new(None),
+            saved: Mutex::default(),
+        })
+    }
+    pub fn diagnostics(&self, tx: tokio::sync::mpsc::Sender<String>) {
+        self.h.edit(|s, _| s.diagnostics = Some(tx))
+    }
+    pub fn diagnose(&self, message: String) {
+        self.h.edit(|s, _| s.last_error = Some(message))
+    }
+    pub fn submit(&self, request: Request, word: u32) -> Result<Receipt, &'static str> {
+        let bytes = word.to_le_bytes();
+        let len = short_len(bytes[0]).ok_or("不正なMIDIメッセージ")?;
+        let msg = Short::from_bytes(&bytes[..len as usize]).ok_or("不正なMIDIデータ")?;
+        self.h.edit(|s, t| {
+            if request.generation != s.config || s.exit.is_some() || !s.settings.enabled {
+                s.drops.action += 1;
+                return Err("MIDI無効または設定切替中");
+            }
+            let Some(stamp) = s.output(request.output) else {
+                s.drops.action += 1;
+                return Err("出力が未接続です");
+            };
+            let ticket = s
+                .action(stamp, request.execution, msg, t)
+                .ok_or("送信キュー満杯")?;
+            Ok(Receipt {
+                ticket,
+                request,
+                h: self.h.clone(),
+            })
+        })
+    }
+    pub fn current(&self, r: &Receipt) -> bool {
+        self.h.edit(|s, _| {
+            s.config == r.request.generation && r.ticket.continues(s, Some(r.request.execution))
+        })
+    }
+    pub fn step(&self, generation: u64) -> Step {
+        let mut s = self.h.state.lock().unwrap();
+        if s.config != generation {
+            return Step::Idle;
+        }
+        let State { router, leases, .. } = &mut *s;
+        router.as_mut().map_or(Step::Idle, |r| {
+            r.step(|n| {
+                leases
+                    .get(&(n as u64))
+                    .is_some_and(|l| !l.invalid && l.phase == Phase::Ready)
+            })
+        })
+    }
+    pub fn pause(&self) {
+        self.h.edit(|s, _| {
+            s.router = None;
+            s.settings.enabled = false;
+            for l in s.leases.values_mut() {
+                l.invalidate()
+            }
+            s.regs.clear();
+        })
+    }
+    pub async fn shutdown(&self, deadline: Instant) -> bool {
+        self.discard();
+        self.h.edit(|s, t| s.shutdown(t));
+        let h = self.h.clone();
+        let done = tokio::task::spawn_blocking(move || {
+            let (s, _) = h
+                .wake
+                .wait_timeout_while(
+                    h.state.lock().unwrap(),
+                    deadline.saturating_duration_since(Instant::now()),
+                    |s| s.supervised,
+                )
+                .unwrap();
+            !s.supervised
+                && s.leases.is_empty()
+                && s.inventory
+                    .lanes
+                    .iter()
+                    .all(|l| !l.running && l.recovery != super::super::watch::Recovery::Unconfirmed)
+        });
+        matches!(
+            tokio::time::timeout_at(deadline.into(), done).await,
+            Ok(Ok(true))
+        )
+    }
+    pub fn snapshot(&self) -> Value {
+        self.editor.try_lock().map(|e|e.midi_status()).unwrap_or_else(|_|self.h.edit(|s,_|json!({"devices":[],"busy":true,"generation":s.config,"owners":s.leases.len(),"watchers":s.inventory.lanes.iter().filter(|l|l.running).count()})))
+    }
+    pub fn inspect(&self, path: &str, body: &[u8], start: Instant) -> (u16, Value) {
+        let work = || {
+            let mut e = self.editor.try_lock().map_err(|_| Error::Busy)?;
+            if e.folder.as_os_str().is_empty() || self.next.lock().unwrap().is_some() {
+                return Err(Error::Busy);
+            }
+            if path == "config" {
+                let mut view = match e.view() {
+                    Ok(v) => v,
+                    Err(_) => {
+                        let data = fs::read(e.folder.join("config.json"))?;
+                        let rev = startup::revision(&data)?;
+                        let reason = match Model::disk(&data) {
+                            Err(Error::Config(c)) if c.reason.contains("廃止") => {
+                                format!("{}: 廃止された設定です", c.path)
+                            }
+                            _ => "設定ファイルを読み込めません".into(),
+                        };
+                        json!({"format":FORMAT,"config":null,"applied":e.active.document(Some((&rev,e.salt))),"revision":rev,"generation":e.generation,"pending":true,"disk_error":reason})
+                    }
+                };
+                if e.generation == 0 {
+                    view["applied"] = Value::Null;
+                    view["pending"] = json!(true);
+                }
+                return Ok((200, view));
+            }
+            e.request_at(path, body, start)
+        };
+        work().unwrap_or_else(Error::reply)
+    }
+    pub fn disk(path: &Path, expected: &str) -> Result<RawConfig, ApplyError> {
+        let d = Disk::load(path).map_err(convert)?;
+        if d.revision != expected {
+            return Err(ApplyError::Conflict);
+        }
+        Ok(d.model.raw)
+    }
+    pub fn save_without_apply(&self, path: &Path, text: &str) -> io::Result<()> {
+        let old = Disk::load(path).map_err(|_| io::Error::other("invalid disk"))?;
+        if !old.model.bindings.is_empty()
+            || ValidatedConfig::from_json(text)
+                .map_err(io::Error::other)?
+                .config()
+                .midi
+                .devices()
+                .next()
+                .is_some()
+        {
+            return Err(io::Error::other("MIDI edits require midi_v6"));
+        }
+        store::save(path, &old, text.as_bytes(), Inject::None, || Ok(()))
+            .map(|_| ())
+            .map_err(|_| io::Error::other("save failed"))
+    }
+    pub fn prepare(
+        &self,
+        path: &Path,
+        expected: Option<&str>,
+        edit: Option<Edit>,
+    ) -> Result<(ValidatedConfig, String), ApplyError> {
+        let mut e = self.editor.try_lock().map_err(|_| ApplyError::Busy)?;
+        e.folder = path.into();
+        let scope = discovery::Scope::new(self.h.clone());
+        let disk = Disk::load(path).map_err(convert)?;
+        if expected.is_some_and(|r| r != disk.revision) {
+            return Err(ApplyError::Conflict);
+        }
+        let (model, picks, revision) = if let Some(edit) = edit {
+            let config = serde_json::from_str(&edit.config).map_err(|_| ApplyError::Request)?;
+            e.save(&disk, config, edit.secret).map_err(convert)?
+        } else {
+            (disk.model, Selections::new(), disk.revision)
+        };
+        #[cfg(test)]
+        let model = simulation::project(&self.h, model);
+        if expected.is_some() {
+            *self.saved.lock().unwrap() =
+                Some((revision.clone(), model.document(Some((&revision, e.salt)))));
+        }
+        let valid = model.raw.clone().validate().map_err(ApplyError::Invalid)?;
+        e.pending = Some(revision.clone());
+        e.search = Search::default();
+        let late = || {
+            ApplyError::Switch(
+                "MIDI選択が失効しました。再検索してください。".into(),
+                revision.clone(),
+            )
+        };
+        e.recheck(&picks).map_err(|_| late())?;
+        let regs = model
+            .registrations(&e.manual(&model, &picks))
+            .map_err(|_| late())?;
+        *self.next.lock().unwrap() = Some(Prepared {
+            model,
+            picks,
+            regs,
+            _demand: scope,
+        });
+        Ok((valid, revision))
+    }
+    pub fn discard(&self) {
+        self.next.lock().unwrap().take();
+    }
+    pub fn saved(&self, revision: &str) -> Option<Value> {
+        self.saved
+            .lock()
+            .unwrap()
+            .take()
+            .filter(|(r, _)| r == revision)
+            .map(|(_, v)| v)
+    }
+    pub fn activate(&self, router: Option<Router>) -> bool {
+        let Ok(mut e) = self.editor.try_lock() else {
+            return false;
+        };
+        let Some(plan) = self.next.lock().unwrap().take() else {
+            return false;
+        };
+        let Prepared {
+            model,
+            picks,
+            regs,
+            _demand,
+        } = plan;
+        let settings = model.raw.midi.clone();
+        let enabled = settings.enabled;
+        let applied = self.h.edit(|s, _| {
+            if e.verify(s, &picks).is_err() {
+                return false;
+            }
+            if enabled && !regs.is_empty() && !self.h.ensure(s) {
+                return false;
+            }
+            if !s.apply(if enabled { regs } else { vec![] }) {
+                return false;
+            }
+            if enabled {
+                Editor::transfer(s, &picks)
+            }
+            s.stats.retain(|id, _| model.bindings.contains_key(id));
+            s.settings = settings;
+            s.refresh_cycles();
+            s.router = router;
+            s.last_error = None;
+            true
+        });
+        if applied {
+            e.generation += 1;
+            e.active = model;
+            e.pending = None;
+        }
+        applied
+    }
+}
+impl Shared {
+    pub(in crate::midi::winrt::managed) fn ensure(self: &Arc<Self>, s: &mut State) -> bool {
+        if s.exit.is_some() {
+            return false;
+        }
+        if s.supervised || !s.live {
+            return true;
+        }
+        #[cfg(test)]
+        if let Some(g) = s.fake.clone() {
+            let h = self.clone();
+            s.supervised = true;
+            std::thread::spawn(move || g.run(h));
+            return true;
+        }
+        let h = self.clone();
+        s.supervised = std::thread::Builder::new()
+            .name("MIDI supervisor".into())
+            .spawn(move || {
+                let report = supervisor::supervise(h.clone(), |_, _| unreachable!());
+                if !report.ports.is_empty() || !report.watchers.is_empty() {
+                    h.edit(|s, _| {
+                        s.last_error = Some(format!(
+                            "解放未確認: {:?} {:?}",
+                            report.ports, report.watchers
+                        ))
+                    });
+                }
+            })
+            .is_ok();
+        s.supervised
+    }
+}
+impl State {
+    fn output(&self, id: Uuid) -> Option<Stamp> {
+        self.leases
+            .values()
+            .find(|l| l.reg.id == id && l.reg.key.direction == Output && self.current(l.stamp))
+            .map(|l| l.stamp)
+    }
+    pub(in crate::midi::winrt::managed) fn receive(&mut self, stamp: Stamp, id: Uuid, msg: Short) {
+        if !self.current(stamp) || !self.settings.enabled {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(tx) = &self.observation {
+            let _ = tx.send(msg);
+        }
+        let mut matched = false;
+        if let Some(router) = &mut self.router {
+            router.begin(id, stamp.serial as usize, msg);
+            while router.busy() {
+                if let Some((_, _, _, hit)) = router.advance() {
+                    matched = hit;
+                }
+            }
+        }
+        let flow = self.stats.entry(id).or_default();
+        flow.ok += 1;
+        flow.matched += usize::from(matched);
+        if let Some(d) = self.settings.inputs.iter().find(|d| d.id == id)
+            && let Some(dest) = d.destination()
+        {
+            if matched && matches!(d.route, Some(Route::Filtered { .. })) {
+                flow.suppressed += 1
+            } else if self.cycles.contains_key(&id) {
+                flow.cycle += 1;
+                self.drops.forward += 1
+            } else if let Some(out) = self.output(dest) {
+                let before = self.drops.forward;
+                self.route(stamp, msg, vec![], Some(out));
+                if self.drops.forward != before {
+                    self.stats.entry(id).or_default().full += 1
+                }
+            } else {
+                self.stats.entry(id).or_default().offline += 1;
+                self.drops.forward += 1
+            }
+        }
+        if let Some(r) = &mut self.router {
+            r.dispatch(&self.wake);
+            self.drops.starts = r.lost as usize;
+            if let Some(tx) = &self.diagnostics {
+                r.report(tx, Instant::now())
+            }
+        }
+    }
+}

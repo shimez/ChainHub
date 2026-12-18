@@ -1,5 +1,4 @@
 mod api;
-#[cfg(test)]
 pub(crate) use api::editor_fields;
 #[cfg(test)]
 mod api_tests;
@@ -178,7 +177,7 @@ fn router(session: Arc<Session>, api: api::Api) -> Router {
     editor(
         session,
         api.routes(),
-        concat!("const format = 'midi_v5';\n", include_str!("webui/app.js")),
+        concat!("const format = 'midi_v6';\n", include_str!("webui/app.js")),
     )
 }
 fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {

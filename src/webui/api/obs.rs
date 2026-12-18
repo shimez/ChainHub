@@ -58,8 +58,9 @@ async fn run_probe(api: Api, body: Bytes, slot: tokio::sync::SemaphorePermit<'st
             port: input.obs.port,
             password_dpapi: None,
         };
-        let result =
-            startup::probe_connection(&api.folder, &input.base.revision, endpoint, input.secret);
+        let result = startup::probe_with(endpoint, input.secret, || {
+            crate::midi::Midi::disk(&api.folder, &input.base.revision)
+        });
         (slot, result)
     })
     .await;

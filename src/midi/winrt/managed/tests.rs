@@ -203,6 +203,170 @@ fn cm_direct_only_on_missing_and_strict_association() {
         assert!(resolve(link, wide(&id(10).to_string())).is_err());
     }
     assert!(resolve(Err(CR_NO_SUCH_VALUE), wide("invalid")).is_err());
+    let via = |ump: &str, transport: Vec<u16>, association: Option<Vec<u16>>| {
+        metadata("endpoint", |p, pid, _| match pid {
+            52 => {
+                assert_eq!(p, "endpoint");
+                Ok(wide(ump))
+            }
+            1 => {
+                assert_eq!(p, ump);
+                Ok(transport.clone())
+            }
+            905 => association.clone().ok_or(CR_NO_SUCH_VALUE),
+            _ => unreachable!(),
+        })
+    };
+    let association = Some(wide(&id(10).to_string()));
+    assert!(
+        matches!(via(path,guid.clone(),association.clone()),Ok((Some(link),Some(Proof::Loop{pair,a:false}))) if pair==id(10)&&link==path)
+    );
+    assert!(via("x#y#unknown", guid.clone(), association.clone()).is_err());
+    assert!(via(path, guid.clone(), None).is_err());
+    assert!(via(path, vec![0; 7], association.clone()).is_err());
+    assert!(matches!(
+        via(path, vec![0; 8], association),
+        Ok((Some(_), None))
+    ));
+}
+
+#[test]
+fn product_route_matrix_fifo_and_retained_generation() {
+    use chainhub::config::{RawConfig, ValidatedConfig};
+    use serde_json::json;
+    for mode in ["off", "filtered", "full"] {
+        let mut doc = json!(RawConfig::default());
+        let route = if mode == "off" {
+            json!({"mode":mode})
+        } else {
+            json!({"mode":mode,"output_id":id(2)})
+        };
+        doc["midi"] = json!({"enabled":true,"default_output_id":null,
+            "inputs":[{"id":id(1),"name":"same","binding":{"kind":"manual"},"route":route}],
+            "outputs":[{"id":id(2),"name":"same","binding":{"kind":"manual"}}]});
+        doc["chains"] = json!([{"id":id(3),"name":"root","retrigger":"ignore","actions":[]}]);
+        doc["triggers"] = json!([]);
+        for (n, note) in [(4, 60), (5, 60), (6, 61)] {
+            let channel = if n == 5 {
+                json!({"op":"exact","value":16})
+            } else {
+                json!({"op":"any"})
+            };
+            doc["triggers"].as_array_mut().unwrap().push(json!({"id":id(n),"name":"test","enabled":n!=6,"chain_id":id(3),
+                "match":{"mode":"midi","input_id":id(1),"message":"note_off","channel":channel,"note":{"op":"exact","value":note},"release_velocity":{"op":"any"}}}));
+        }
+        let valid = ValidatedConfig::from_json(&doc.to_string()).unwrap();
+        let mut st = fixture(vec![usb(1, Input), usb(2, Output)]);
+        st.settings = valid.config().midi.clone();
+        st.router = crate::midi::Router::prepare(&valid).unwrap();
+        let input = open(&mut st, 1);
+        let out = open(&mut st, 2);
+        let hit = short(&[0x9f, 60, 0]).unwrap();
+        st.receive(input, id(1), hit);
+        let ticket = st.action(out, 7, msg(4), ZERO).unwrap();
+        for n in [61, 62] {
+            st.receive(input, id(1), short(&[0x8f, n, 1]).unwrap());
+        }
+        let r = st.router.as_mut().unwrap();
+        let mut starts = 0;
+        loop {
+            match r.step(|_| true) {
+                crate::midi::Step::Idle => break,
+                crate::midi::Step::Continue => (),
+                crate::midi::Step::Request(_, args, len) => {
+                    assert_eq!((args, len), ([16, 60, 0], 3));
+                    starts += 1
+                }
+            }
+        }
+        assert_eq!(starts, 1);
+        let words = st.leases[&out.serial]
+            .fifo
+            .iter()
+            .map(|j| j.msg.packed())
+            .collect::<Vec<_>>();
+        let expected = match mode {
+            "off" => vec![0x4c0],
+            "filtered" => vec![0x4c0, 0x13d8f, 0x13e8f],
+            _ => vec![0x3c9f, 0x4c0, 0x13d8f, 0x13e8f],
+        };
+        assert_eq!(words, expected);
+        // Do not consume starts: even failed admission cannot change filtering.
+        for _ in 0..=CAP {
+            st.receive(input, id(1), hit);
+        }
+        assert_eq!(st.drops.starts, 1);
+        if mode == "full" {
+            assert_eq!(st.leases[&out.serial].fifo.len(), CAP);
+            assert_eq!(st.drops.forward, expected.len() + 1);
+        } else {
+            assert_eq!(st.leases[&out.serial].fifo.len(), expected.len());
+            assert_eq!(st.drops.forward, 0);
+        }
+        assert_eq!(
+            st.stats[&id(1)].suppressed,
+            if mode == "filtered" { CAP + 2 } else { 0 }
+        );
+        assert!(st.apply(st.regs.clone()));
+        st.router = crate::midi::Router::prepare(&valid).unwrap();
+        st.receive(input, id(1), hit);
+        assert_eq!(ticket.result.get(), Some(&Outcome::Unsent));
+        assert_eq!(st.leases[&out.serial].stamp.connection, out.connection);
+        assert!(st.leases[&out.serial].fifo.is_empty());
+        assert!(matches!(
+            st.router.as_mut().unwrap().step(|_| true),
+            crate::midi::Step::Idle
+        ));
+    }
+}
+
+#[test]
+fn product_late_multi_route_cycle_and_release() {
+    use chainhub::config::midi::{Binding, Device, Route};
+    let mut s = fixture(vec![
+        usb(1, Input),
+        usb(2, Output),
+        usb(3, Input),
+        usb(4, Output),
+    ]);
+    let device = |n, route| Device {
+        id: id(n),
+        name: "same".into(),
+        binding: Binding::Manual {},
+        route,
+    };
+    s.settings.inputs = vec![
+        device(1, Some(Route::Full { output_id: id(2) })),
+        device(3, Some(Route::Filtered { output_id: id(4) })),
+    ];
+    s.settings.outputs = vec![device(2, None), device(4, None)];
+    s.settings.enabled = true;
+    let input = open(&mut s, 1);
+    let out = open(&mut s, 2);
+    s.receive(input, id(1), msg(1));
+    assert_eq!(s.leases[&out.serial].fifo.len(), 1);
+    for (i, pair, a) in [(0, 10, true), (1, 11, true), (2, 11, false), (3, 12, false)] {
+        let d = s.regs[i].key.direction;
+        s.inventory.lanes[Midi(d).index()].rows[i / 2].key.proof =
+            Proof::Loop { pair: id(pair), a };
+    }
+    s.refresh_cycles();
+    assert!(s.cycles.is_empty());
+    s.inventory.lanes[1].rows[1].key.proof = Proof::Loop {
+        pair: id(10),
+        a: false,
+    };
+    s.refresh_cycles();
+    assert_eq!(s.cycles.len(), 2);
+    s.receive(input, id(1), msg(2));
+    assert!(s.leases[&out.serial].fifo.is_empty());
+    s.inventory.lanes[1].rows[1].key.proof = Proof::Loop {
+        pair: id(12),
+        a: false,
+    };
+    s.refresh_cycles();
+    s.receive(input, id(1), msg(3));
+    assert_eq!(s.leases[&out.serial].fifo[0].msg.packed(), msg(3).packed());
 }
 
 #[test]

@@ -13,8 +13,9 @@ mod identity;
 mod owner;
 mod queue;
 mod supervisor;
+#[cfg(test)]
 mod tests;
-mod v6;
+pub(crate) mod v6;
 mod watch;
 use Direction::*;
 use identity::*;
@@ -23,6 +24,10 @@ use watch::*;
 const SECOND: Duration = Duration::from_secs(1);
 const LIMIT: Duration = Duration::from_secs(2);
 type Serial = u64;
+#[cfg(test)]
+pub(super) fn dedicated_a(path: &str, pair: Uuid) -> bool {
+    matches!(identity::metadata(path,crate::midi::property::property),Ok((_,Some(Proof::Loop{pair:p,a:true}))) if p==pair)
+}
 
 #[derive(Default)]
 pub(super) struct Gate {
@@ -113,8 +118,14 @@ struct Lease {
     preparing: Option<Preparation>,
     running: Option<Running>,
     lost: Arc<AtomicUsize>,
+    input_slots: Option<Arc<InputSlots>>,
 }
 impl Lease {
+    fn attach_input(&mut self, sink: &mut Sink) {
+        sink.gate = Some(self.gate.clone());
+        self.lost = sink.lost.clone();
+        self.input_slots = Some(sink.capacity.clone());
+    }
     fn invalidate(&mut self) {
         self.invalid = true;
         self.gate.publish(None);
@@ -131,6 +142,21 @@ impl Lease {
 }
 #[derive(Default)]
 struct State {
+    #[cfg(test)]
+    observation: Option<std::sync::mpsc::Sender<Short>>,
+    #[cfg(test)]
+    fake: Option<Arc<v6::Gates>>,
+    live: bool,
+    router: Option<crate::midi::Router>,
+    settings: chainhub::config::midi::Settings,
+    stats: HashMap<Uuid, Stats>,
+    last_error: Option<String>,
+    wake: Arc<tokio::sync::Notify>,
+    completed: Arc<tokio::sync::Notify>,
+    diagnostics: Option<tokio::sync::mpsc::Sender<String>>,
+    last_report: Option<(Duration, usize)>,
+    supervised: bool,
+    cycles: HashMap<Uuid, String>,
     config: u64,
     next: Serial,
     connection: u64,
@@ -138,9 +164,30 @@ struct State {
     retry: HashMap<Uuid, Retry>,
     leases: HashMap<Serial, Lease>,
     inventory: Inventory,
+    #[cfg(test)]
     starts: VecDeque<(Stamp, Vec<Uuid>)>,
     drops: Drops,
     exit: Option<Duration>,
+}
+#[derive(Default, Clone, serde::Serialize)]
+struct Stats {
+    sysex: usize,
+    undefined: usize,
+    invalid: usize,
+    driver_errors: usize,
+    stale_input: usize,
+    ok: usize,
+    failed: usize,
+    unsupported: usize,
+    peak: usize,
+    matched: usize,
+    suppressed: usize,
+    sent: usize,
+    offline: usize,
+    full: usize,
+    stale: usize,
+    unknown: usize,
+    cycle: usize,
 }
 
 impl State {
@@ -159,6 +206,7 @@ impl State {
             return false;
         }
         self.config += 1;
+        #[cfg(test)]
         self.starts.clear();
         self.retry.retain(|id, _| {
             regs.iter().any(|r| {
@@ -233,6 +281,7 @@ impl State {
                 preparing: None,
                 running: None,
                 lost: Arc::default(),
+                input_slots: None,
             },
         );
         Some(serial)
@@ -269,17 +318,30 @@ impl State {
     }
     fn invalidate(&mut self, s: Serial) {
         if let Some(l) = self.leases.get_mut(&s) {
+            if !l.invalid {
+                l.transfer_loss(&mut self.drops, &mut self.stats);
+            }
             l.invalidate()
         }
+        #[cfg(test)]
         self.starts.retain(|(stamp, _)| stamp.serial != s);
+        // Revocation of old input is intentional, not a transport loss.
+        let mut revoked = 0;
         for l in self.leases.values_mut() {
-            l.fifo.retain(|j| j.source() != Some(s))
+            let n = l.fifo.len();
+            l.fifo.retain(|j| j.source() != Some(s));
+            revoked += n - l.fifo.len();
+        }
+        if revoked > 0
+            && let Some(input) = self.leases.get(&s)
+        {
+            self.stats.entry(input.reg.id).or_default().stale += revoked;
         }
     }
     fn tick(&mut self, now: Duration) {
         let mut expired = Vec::new();
         for l in self.leases.values_mut() {
-            l.expire(now, &mut self.drops);
+            l.expire(now, &mut self.drops, &mut self.stats);
             let stage = match l.phase {
                 Phase::Opening => Stage::Open,
                 Phase::Stop => Stage::Revoke,
@@ -293,6 +355,29 @@ impl State {
         }
         for s in expired {
             self.invalidate(s)
+        }
+        if let Some(tx) = &self.diagnostics
+            && self.last_report.is_none_or(|(t, _)| now >= t + 60 * SECOND)
+        {
+            let d = &self.drops;
+            let input = d.input
+                + self
+                    .leases
+                    .values()
+                    .map(|l| l.lost.load(Ordering::Relaxed))
+                    .sum::<usize>();
+            let total = input + d.forward + d.forward_unknown + d.action;
+            if total > 0
+                && self.last_report.is_none_or(|(_, old)| old != total)
+                && tx
+                    .try_send(format!(
+                        "input lost={input} forward lost={} unknown={} action rejected={}",
+                        d.forward, d.forward_unknown, d.action
+                    ))
+                    .is_ok()
+            {
+                self.last_report = Some((now, total));
+            }
         }
     }
     // Called only after the thread has exited (or spawn failed).
@@ -310,6 +395,12 @@ impl State {
         self.drops.input += l.lost.load(Ordering::Relaxed);
         if l.stamp.config == self.config && self.exit.is_none() {
             if let Exit::Failed(f) = outcome {
+                if let Some(tx) = &self.diagnostics {
+                    let _ = tx.try_send(format!(
+                        "{:?} {} {:?} {:?} code={:?}",
+                        l.reg.key.direction, l.reg.id, f.stage, f.reason, f.code
+                    ));
+                }
                 self.retry.entry(l.reg.id).or_default().failed(now, f)
             }
             if l.quarantine.is_some() {
@@ -318,6 +409,7 @@ impl State {
         }
     }
     fn shutdown(&mut self, now: Duration) -> Duration {
+        #[cfg(test)]
         self.starts.clear();
         for l in self.leases.values_mut() {
             l.invalidate()

@@ -1,10 +1,10 @@
 use super::*;
-use crate::midi::{Binding, CAP, win};
+use crate::midi::CAP;
 use std::{cell::RefCell, thread, time::Duration};
 use uuid::Uuid;
 
 // Independent wire expectations for the external WinMM peer's "matrix".
-const MATRIX: &[&[u8]] = &[
+pub(super) const MATRIX: &[&[u8]] = &[
     &[0x90, 48, 127],
     &[0x90, 48, 0],
     &[0x8f, 48, 64],
@@ -167,6 +167,37 @@ fn inline_completion_and_projection_errors() {
 }
 
 #[test]
+fn concurrent_input_peak_includes_readers_before_publication() {
+    use std::sync::Barrier;
+    let (sink, rx) = Sink::new();
+    assert_eq!(sink.capacity.peak(), 0);
+    sink.capture(|| short(&[0xf8]));
+    assert_eq!(sink.capacity.peak(), 1);
+    rx.try_recv().unwrap().finish(Duration::ZERO).unwrap();
+    // Readers may only finish once all callbacks have reserved their slots.
+    let entered = Barrier::new(9);
+    let release = Barrier::new(9);
+    thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                sink.capture(|| {
+                    entered.wait();
+                    release.wait();
+                    short(&[0xf8])
+                })
+            });
+        }
+        entered.wait();
+        let observed = sink.capacity.peak();
+        release.wait();
+        assert_eq!(observed, 8);
+    });
+    drop(rx);
+    assert_eq!(sink.capacity.available_permits(), CAP);
+    assert_eq!(sink.capacity.peak(), 8);
+}
+
+#[test]
 fn overlapping_callbacks_and_read_failure_keep_wire_order() {
     let (sink, rx) = Sink::new();
     sink.capture(|| {
@@ -196,11 +227,14 @@ fn dequeued_pending_read_still_counts_against_input_limit() {
     sink.capture(|| {
         held = Some(rx.try_recv().unwrap());
         assert_eq!(sink.capacity.available_permits(), 255);
+        assert_eq!(sink.capacity.peak(), 1);
         for i in 0..255 {
             sink.capture(|| short(&[0xb0, (i >> 7) as u8, (i & 127) as u8]));
         }
         assert_eq!(sink.capacity.available_permits(), 0);
+        assert_eq!(sink.capacity.peak(), CAP);
         sink.capture(|| unreachable!("full input must not start a read"));
+        assert_eq!(sink.capacity.peak(), CAP);
         assert_eq!(sink.lost.load(Ordering::Relaxed), 1);
         short(&[0xfa])
     });
@@ -218,6 +252,7 @@ fn dequeued_pending_read_still_counts_against_input_limit() {
     );
     assert!(rx.try_recv().is_err());
     assert_eq!(sink.capacity.available_permits(), CAP);
+    assert_eq!(sink.capacity.peak(), CAP);
     assert_eq!(sink.lost.load(Ordering::Relaxed), 1);
 }
 
@@ -236,6 +271,7 @@ fn abandoned_slots_and_disconnected_queue_return_permits_once() {
     drop(rx);
     sink.capture(|| unreachable!("queue disconnected"));
     assert_eq!(sink.capacity.available_permits(), CAP);
+    assert_eq!(sink.capacity.peak(), 1);
     assert_eq!(sink.lost.load(Ordering::Relaxed), 1);
 }
 
@@ -261,6 +297,7 @@ fn rejected_reads_and_panic_are_counted_in_order_and_recover() {
     .unwrap();
     sink.capture(|| short(&[0x80, 48, 0]));
     assert_eq!(sink.capacity.available_permits(), CAP - 10);
+    assert_eq!(sink.capacity.peak(), 10);
     assert_eq!(bytes(next().unwrap()), [0x90, 48, 127]);
     for reason in [Length, Data, Undefined, SysEx, Access] {
         let fault = next().unwrap_err();
@@ -271,6 +308,7 @@ fn rejected_reads_and_panic_are_counted_in_order_and_recover() {
     assert_eq!(bytes(next().unwrap()), [0xf8]);
     assert_eq!(bytes(next().unwrap()), [0x80, 48, 0]);
     assert_eq!(sink.capacity.available_permits(), CAP);
+    assert_eq!(sink.capacity.peak(), 10);
     assert_eq!(sink.lost.load(Ordering::Relaxed), 0);
     let counts = sink.rejected.each_ref().map(|c| c.load(Ordering::Relaxed));
     for reason in [Length, Data, Undefined, SysEx, Access, Callback] {
@@ -388,13 +426,9 @@ fn dedicated(driver: &Driver, direction: Direction, pair: Uuid) -> Endpoint {
         list.len(),
         list.iter().filter(|e| !e.name.is_empty()).count()
     );
-    let mut matches = list.into_iter().filter(|ep| {
-        let binding = Binding::Interface {
-            path: ep.id.clone(),
-        };
-        win::loopback(&binding)
-            .is_some_and(|end| end.side_a && Uuid::parse_str(&end.pair) == Ok(pair))
-    });
+    let mut matches = list
+        .into_iter()
+        .filter(|ep| managed::dedicated_a(&ep.id, pair));
     let ep = matches.next().expect("dedicated A missing");
     assert!(matches.next().is_none(), "ambiguous endpoint");
     ep

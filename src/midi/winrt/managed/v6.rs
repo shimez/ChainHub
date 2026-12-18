@@ -1,6 +1,7 @@
-//! Isolated editor assembly. The serialized editor owns disk transactions;
+//! The serialized editor owns disk transactions;
 //! watcher callbacks and port deadlines use Shared, never the editor lock.
 use super::{Direction, Direction::*, Phase, Registration, Shared, State, identity::*};
+#[cfg(test)]
 use axum::{
     Router,
     body::Bytes,
@@ -25,10 +26,13 @@ use uuid::Uuid;
 mod discovery;
 mod model;
 mod ports;
+mod runtime;
 mod store;
+#[cfg(test)]
 mod tests;
 use model::*;
 use ports::*;
+pub(crate) use runtime::*;
 use store::*;
 const FORMAT: &str = "midi_v6";
 type Check<T> = Result<T, Error>;
@@ -76,7 +80,7 @@ impl Error {
             Self::Config(e) => {
                 return (
                     422,
-                    json!({"saved":false,"error":"validation","path":e.path,"related_triggers":e.related_triggers,"message":e.reason}),
+                    json!({"saved":false,"applied_generation":null,"error":"validation","path":e.path,"related_triggers":e.related_triggers,"message":e.reason}),
                 );
             }
             Self::Save => (
@@ -111,6 +115,7 @@ enum Intent {
     Delete {},
     Replace { provided: bool },
 }
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reapply {
@@ -124,6 +129,7 @@ struct Editor {
     generation: u64,
     salt: Uuid,
     search: Search,
+    #[cfg(test)]
     names: HashMap<(Direction, String), String>,
     inject: Inject,
     pending: Option<String>,
@@ -142,6 +148,7 @@ fn version(format: &str) -> Check<()> {
     Ok(())
 }
 impl Editor {
+    #[cfg(test)]
     fn start(
         folder: PathBuf,
         manager: Arc<Shared>,
@@ -198,6 +205,7 @@ impl Editor {
         self.manager.edit(|s, _| self.verify(s, &picks))?;
         Ok((model, picks))
     }
+    #[cfg(test)]
     fn request(&mut self, path: &str, bytes: &[u8]) -> Check<(u16, Value)> {
         self.request_at(path, bytes, Instant::now())
     }
@@ -219,6 +227,7 @@ impl Editor {
     fn dispatch(&mut self, path: &str, bytes: &[u8]) -> Check<(u16, Value)> {
         match path {
             "config" => return Ok((200, self.view()?)),
+            #[cfg(test)]
             "status" => return Ok((200, self.status())),
             "midi/connect" => {
                 return self
@@ -242,27 +251,42 @@ impl Editor {
             }
             _ => (),
         }
+        #[cfg(test)]
+        return self.isolated_update(path, bytes);
+        #[cfg(not(test))]
+        Err(Error::Request)
+    }
+    fn save(
+        &self,
+        disk: &Disk,
+        config: &RawValue,
+        secret: SecretEdit,
+    ) -> Check<(Model, Selections, String)> {
+        let (mut model, picks) = self.candidate(disk, config)?;
+        secret
+            .resolve(&disk.model.raw, &mut model.raw)
+            .map_err(|e| match e {
+                startup::ApplyError::Invalid(e) => Error::Config(e),
+                _ => Error::Save,
+            })?;
+        model.raw.clone().validate().map_err(Error::Config)?;
+        let content = serde_json::to_vec_pretty(&model.document(None))?;
+        if Model::disk(&content)? != model {
+            return Err(Error::Invalid);
+        }
+        let revision = store::save(&self.folder, disk, &content, self.inject, || {
+            self.recheck(&picks)?;
+            self.manager.edit(|s, _| self.verify(s, &picks))
+        })?;
+        Ok((model, picks, revision))
+    }
+    #[cfg(test)]
+    fn isolated_update(&mut self, path: &str, bytes: &[u8]) -> Check<(u16, Value)> {
         let saving = path == "config/apply";
         let (model, picks, revision) = if saving {
             let c: Change<SecretEdit> = serde_json::from_slice(bytes)?;
             let disk = self.base(&c.format, &c.base)?;
-            let (mut model, picks) = self.candidate(&disk, c.config)?;
-            c.secret
-                .resolve(&disk.model.raw, &mut model.raw)
-                .map_err(|e| match e {
-                    startup::ApplyError::Invalid(e) => Error::Config(e),
-                    _ => Error::Save,
-                })?;
-            model.raw.clone().validate().map_err(Error::Config)?;
-            let content = serde_json::to_vec_pretty(&model.document(None))?;
-            if Model::disk(&content)? != model {
-                return Err(Error::Invalid);
-            }
-            let revision = store::save(&self.folder, &disk, &content, self.inject, || {
-                self.recheck(&picks)?;
-                self.manager.edit(|s, _| self.verify(s, &picks))
-            })?;
-            (model, picks, revision)
+            self.save(&disk, c.config, c.secret)?
         } else if path == "config/reapply" {
             let c: Reapply = serde_json::from_slice(bytes)?;
             let disk = self.base(&c.format, &c.base)?;
@@ -310,6 +334,7 @@ impl Editor {
         ))
     }
 }
+#[cfg(test)]
 fn response((code, value): (u16, Value)) -> Response {
     (
         StatusCode::from_u16(code).unwrap(),
@@ -318,6 +343,7 @@ fn response((code, value): (u16, Value)) -> Response {
     )
         .into_response()
 }
+#[cfg(test)]
 fn routes(editor: Arc<Mutex<Editor>>) -> Router {
     let mut app = Router::new();
     let search = Arc::new(tokio::sync::Semaphore::new(1));

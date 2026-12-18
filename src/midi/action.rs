@@ -1,36 +1,5 @@
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
-pub struct Request {
-    pub root: Uuid,
-    pub execution: u64,
-    pub id: u64,
-    pub generation: u64,
-    pub output: Uuid,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Success,
-    Failed(u32),
-    Disconnected,
-    Expired,
-    Unknown,
-    Cancelled,
-}
-impl std::fmt::Display for Outcome {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Success => "送信API成功",
-            Self::Failed(code) => {
-                return write!(f, "送信API失敗 ({code})。出力の接続を確認してください");
-            }
-            Self::Disconnected => "未送信・出力切断。Settings で接続を確認してください",
-            Self::Expired => "未送信・待機期限超過。出力の負荷を確認してください",
-            Self::Unknown => "送信開始後の結果不明。期限後に遅れて到達する可能性あり。自動再送なし",
-            Self::Cancelled => "送信前に取消",
-        })
-    }
-}
 // One allocation per accepted request. The worker and engine share identity,
 // not a reusable completion slot. Notify is only a wake-up hint.
 pub(super) struct Entry {
@@ -206,8 +175,5 @@ impl Midi {
                     && j.generation == s.generation
                     && j.live()
             })
-    }
-    pub fn diagnose(&self, message: String) {
-        self.state.lock().unwrap().action_error = Some(message);
     }
 }

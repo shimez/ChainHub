@@ -1,7 +1,6 @@
-//! Phase 4.1-D: compiled only in the test assembly. No settings or live ledger.
 //! The owner keeps its apartment, operations and handles. Only values cross
 //! the boundary; completion handlers signal the owner, never extract ports.
-use super::worker::Short;
+use super::Short;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
@@ -11,19 +10,21 @@ use std::{
         mpsc::{self, Receiver, SyncSender},
     },
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use windows::{
     Devices::{
         Enumeration::DeviceInformation,
-        Midi::{IMidiOutPort, MidiInPort, MidiMessageReceivedEventArgs, MidiOutPort},
+        Midi::{IMidiOutPort, MidiInPort, MidiMessageReceivedEventArgs},
     },
     Foundation::TypedEventHandler,
-    Storage::Streams::{DataReader, DataWriter},
     core::{Error, HSTRING, RuntimeType},
 };
 use windows_future::{AsyncOperationCompletedHandler, IAsyncOperation};
 
-mod managed;
+mod factories;
+pub(crate) mod managed;
+#[cfg(test)]
+use windows::{Devices::Midi::MidiOutPort, Storage::Streams::DataWriter};
+#[cfg(test)]
 mod tests;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -36,6 +37,7 @@ enum Direction {
 struct Endpoint {
     direction: Direction,
     id: String,
+    #[cfg(test)]
     name: String,
 }
 
@@ -122,6 +124,7 @@ enum Initialization {
 // Rc is intentionally !Send and !Sync. Operations and sessions retain a
 // reference, so an early return cannot uninitialize before their COM drops.
 struct Apartment {
+    #[cfg(test)]
     state: Initialization,
 }
 impl Apartment {
@@ -135,7 +138,12 @@ impl Apartment {
                 return Stage::Initialize.api(Err(Error::from_hresult(windows::core::HRESULT(hr))));
             }
         };
-        Ok(Rc::new(Self { state }))
+        #[cfg(not(test))]
+        let _ = state;
+        Ok(Rc::new(Self {
+            #[cfg(test)]
+            state,
+        }))
     }
 }
 impl Drop for Apartment {
@@ -224,6 +232,7 @@ enum Opening {
 
 struct Driver(Rc<Apartment>);
 impl Driver {
+    #[cfg(test)]
     fn list(&self, direction: Direction) -> Result<Vec<Endpoint>> {
         let stage = Stage::Enumerate;
         let selector = stage.api(match direction {
@@ -259,15 +268,13 @@ impl Driver {
     fn open(&self, endpoint: &Endpoint) -> Result<Opening> {
         let id = HSTRING::from(endpoint.id.as_str());
         Ok(match endpoint.direction {
-            Direction::Input => Opening::Input(Pending::start(
-                &self.0,
-                Stage::Open,
-                MidiInPort::FromIdAsync(&id),
-            )?),
+            Direction::Input => {
+                Opening::Input(Pending::start(&self.0, Stage::Open, factories::input(&id))?)
+            }
             Direction::Output => Opening::Output(Pending::start(
                 &self.0,
                 Stage::Open,
-                MidiOutPort::FromIdAsync(&id),
+                factories::output(&id),
             )?),
         })
     }
@@ -281,7 +288,7 @@ fn short(bytes: &[u8]) -> Result<Short> {
     Short::from_bytes(bytes).ok_or_else(|| {
         stage.fault(match status {
             0xf0 | 0xf7 => Reason::SysEx,
-            _ => match super::worker::short_len(status) {
+            _ => match super::short_len(status) {
                 None => Reason::Undefined,
                 Some(n) if n as usize != bytes.len() => Reason::Length,
                 _ => Reason::Data,
@@ -313,14 +320,57 @@ fn receive(args: windows::core::Result<&MidiMessageReceivedEventArgs>) -> Result
     read_raw(
         Stage::Receive.api(raw.Length())?,
         Stage::Receive.api(raw.Capacity())?,
-        |bytes| DataReader::FromBuffer(&raw)?.ReadBytes(bytes),
+        |bytes| factories::reader(&raw)?.ReadBytes(bytes),
     )
+}
+
+// Reserve and record the high-water mark at the same linearization point.
+// Sampling free permits after acquisition can miss a concurrent return.
+// The low half holds outstanding reservations; the high half holds the peak.
+// Only counts live here; the channels publish the actual data.
+#[derive(Default)]
+struct InputSlots {
+    state: AtomicUsize,
+}
+struct Reservation(Arc<InputSlots>);
+impl InputSlots {
+    const SHIFT: u32 = usize::BITS / 2;
+    const MASK: usize = (1 << Self::SHIFT) - 1;
+
+    fn reserve(self: &Arc<Self>) -> Option<Reservation> {
+        const { assert!(super::CAP <= InputSlots::MASK) };
+        self.state
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |state| {
+                let used = state & Self::MASK;
+                if used == super::CAP {
+                    return None;
+                }
+                let next = used + 1;
+                let peak = (state >> Self::SHIFT).max(next);
+                Some((peak << Self::SHIFT) | next)
+            })
+            .ok()?;
+        Some(Reservation(self.clone()))
+    }
+    fn peak(&self) -> usize {
+        self.state.load(Ordering::Relaxed) >> Self::SHIFT
+    }
+    #[cfg(test)]
+    fn available_permits(&self) -> usize {
+        super::CAP - (self.state.load(Ordering::Relaxed) & Self::MASK)
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.state.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 // The reader owns the permit until it publishes the outcome. Dequeuing (or
 // abandoning) an unfinished slot cannot make room while the reader is active.
-struct Slot(Receiver<(OwnedSemaphorePermit, Result<Short>)>, u64);
+struct Slot(Receiver<(Reservation, Result<Short>)>, u64);
 
+#[cfg(test)]
 impl Slot {
     fn finish(self, timeout: std::time::Duration) -> Result<Short> {
         let (_permit, result) = self
@@ -336,7 +386,7 @@ impl Slot {
 struct Sink {
     gate: Option<Arc<managed::Gate>>,
     queue: SyncSender<Slot>,
-    capacity: Arc<Semaphore>,
+    capacity: Arc<InputSlots>,
     rejected: [AtomicUsize; Reason::Other as usize + 1],
     lost: Arc<AtomicUsize>,
 }
@@ -347,7 +397,7 @@ impl Sink {
             Self {
                 gate: None,
                 queue,
-                capacity: Arc::new(Semaphore::new(super::CAP)),
+                capacity: Arc::default(),
                 rejected: Default::default(),
                 lost: Arc::default(),
             },
@@ -363,7 +413,7 @@ impl Sink {
             },
             None => 0,
         };
-        let Ok(permit) = self.capacity.clone().try_acquire_owned() else {
+        let Some(permit) = self.capacity.reserve() else {
             self.lost.fetch_add(1, Ordering::Relaxed);
             return;
         };
@@ -394,6 +444,7 @@ trait PortOps {
     fn identity(&self) -> Result<(Direction, HSTRING)>;
     fn subscribe(&self, sink: Sink) -> Result<i64>;
     fn revoke(&self, token: i64) -> Result<()>;
+    #[cfg(test)]
     fn send(&self, bytes: &[u8]) -> Result<()>;
     fn close(&self) -> Result<()>;
 }
@@ -420,6 +471,7 @@ impl PortOps for Port {
         };
         Stage::Revoke.api(port.RemoveMessageReceived(token))
     }
+    #[cfg(test)]
     fn send(&self, bytes: &[u8]) -> Result<()> {
         let Self::Output(port) = self else {
             return Err(Stage::Send.fault(Reason::Mismatch));
@@ -440,12 +492,14 @@ impl PortOps for Port {
     }
 }
 
+#[cfg(test)]
 struct Handle<P: PortOps> {
     port: P,
     token: Option<i64>,
     closed: bool,
     _owner: Rc<Apartment>,
 }
+#[cfg(test)]
 impl<P: PortOps> Handle<P> {
     fn attach(
         owner: &Rc<Apartment>,
@@ -487,12 +541,14 @@ impl<P: PortOps> Handle<P> {
         self.shutdown()
     }
 }
+#[cfg(test)]
 impl<P: PortOps> Drop for Handle<P> {
     fn drop(&mut self) {
         let _ = self.shutdown();
     }
 }
 
+#[cfg(test)]
 impl Opening {
     fn finish(self, endpoint: &Endpoint, sink: Option<Sink>) -> Result<Handle<Port>> {
         match self {

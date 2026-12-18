@@ -2,58 +2,9 @@ use super::action::Entry;
 use super::*;
 use std::sync::{RwLock, mpsc};
 
-#[derive(Clone, Copy, Debug)]
-pub(super) struct Short {
-    pub status: u8,
-    pub data: [u8; 2],
-    len: u8,
-}
-pub(super) fn short_len(status: u8) -> Option<u8> {
-    Some(match status {
-        0x80..=0xbf | 0xe0..=0xef | 0xf2 => 3,
-        0xc0..=0xdf | 0xf1 | 0xf3 => 2,
-        0xf6 | 0xf8 | 0xfa..=0xfc | 0xfe | 0xff => 1,
-        _ => return None,
-    })
-}
 fn decode(word: u32) -> Option<Short> {
-    let [status, a, b, _] = word.to_le_bytes();
-    let len = short_len(status)?;
-    if len > 1 && a >= 128 || len > 2 && b >= 128 {
-        return None;
-    }
-    Some(Short {
-        status,
-        data: [a, b],
-        len,
-    })
-}
-impl Short {
-    #[cfg(test)]
-    pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != short_len(*bytes.first()?)? as usize
-            || bytes[1..].iter().any(|b| *b >= 128)
-        {
-            return None;
-        }
-        let mut data = [0; 2];
-        data[..bytes.len() - 1].copy_from_slice(&bytes[1..]);
-        Some(Self {
-            status: bytes[0],
-            data,
-            len: bytes.len() as u8,
-        })
-    }
-
-    #[cfg(test)]
-    pub(super) fn len(self) -> usize {
-        self.len as usize
-    }
-
-    pub(super) fn packed(self) -> u32 {
-        u32::from_le_bytes([self.status, self.data[0], self.data[1], 0])
-            & ((1 << (self.len * 8)) - 1)
-    }
+    let bytes = word.to_le_bytes();
+    Short::from_bytes(&bytes[..short_len(bytes[0])? as usize])
 }
 
 #[derive(Default)]

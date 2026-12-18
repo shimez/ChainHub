@@ -145,6 +145,67 @@ fn backup(e: &Editor, original: &[u8]) -> PathBuf {
     ))
 }
 #[test]
+fn independent_queue_peaks_follow_input_connections() {
+    use crate::midi::winrt::{Sink, short};
+    let dir = folder(&example());
+    let mut e = start(&dir);
+    let ports = search(&mut e);
+    let mut c = change(&e);
+    for n in 0..3 {
+        select(&mut c, &ports, n);
+    }
+    call(&mut e, "config/apply", &c, 200);
+    settle(&e);
+    let attach = |n| {
+        let (mut sink, rx) = Sink::new();
+        e.manager.edit(|s, _| {
+            let stamp = e.active_stamp(s, id(n), Input).unwrap();
+            s.leases
+                .get_mut(&stamp.serial)
+                .unwrap()
+                .attach_input(&mut sink);
+            (stamp, sink, rx)
+        })
+    };
+    let (first, a, rx_a) = attach(1);
+    let (_, b, rx_b) = attach(2);
+    let peaks = || {
+        let v = e.midi_status();
+        [0, 1, 2].map(|i| v["devices"][i]["peak"].as_u64().unwrap())
+    };
+    assert_eq!(peaks(), [0, 0, 0]);
+    for _ in 0..7 {
+        a.capture(|| short(&[0xf8]));
+    }
+    for _ in 0..2 {
+        b.capture(|| short(&[0xf8]));
+    }
+    e.manager.edit(|s, now| {
+        let out = e.active_stamp(s, id(3), Output).unwrap();
+        for n in 0..4 {
+            s.action(out, n, short(&[0xc0, 1]).unwrap(), now).unwrap();
+        }
+        assert!(s.apply(s.regs.clone()));
+    });
+    drop((rx_a, rx_b));
+    assert_eq!(peaks(), [7, 2, 4]);
+    e.manager.edit(|s, now| {
+        let retained = e.active_stamp(s, id(1), Input).unwrap();
+        assert_ne!(retained.config, first.config);
+        assert_eq!(retained.connection, first.connection);
+        s.retired(first.serial, Exit::Released, now);
+    });
+    settle(&e);
+    let (next, fresh, _rx) = attach(1);
+    assert_ne!(next.connection, first.connection);
+    a.capture(|| unreachable!("old connection"));
+    assert_eq!(peaks(), [0, 2, 4]);
+    fresh.capture(|| short(&[0xf8]));
+    assert_eq!(peaks(), [1, 2, 4]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn staged_round_trip() {
     let dir = folder(&example());
     let mut e = start(&dir);
