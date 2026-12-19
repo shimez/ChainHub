@@ -548,11 +548,23 @@ impl Midi {
 
 #[cfg(test)]
 impl Midi {
-    pub(super) fn simulate_unavailable(&self, wait: std::sync::mpsc::Receiver<()>) {
-        struct Block(Mutex<std::sync::mpsc::Receiver<()>>);
+    pub(super) fn simulate_unavailable(
+        &self,
+        entered: std::sync::mpsc::Sender<()>,
+        wait: std::sync::mpsc::Receiver<()>,
+    ) {
+        struct Block(
+            Mutex<std::sync::mpsc::Receiver<()>>,
+            std::sync::mpsc::Sender<()>,
+        );
         impl Backend for Block {
             fn inspect(&self, _: Option<Uuid>) -> Fallible<Snapshot> {
-                let _ = self.0.lock().unwrap().recv_timeout(Duration::from_secs(3));
+                self.1.send(()).map_err(|_| CONFLICT)?;
+                self.0
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(3))
+                    .map_err(|_| CONFLICT)?;
                 Err(cli::MISSING)
             }
             fn create(&self) -> Fallible<Uuid> {
@@ -568,7 +580,7 @@ impl Midi {
         assert!(
             self.management
                 .substitute
-                .set(Box::new(Block(Mutex::new(wait))))
+                .set(Box::new(Block(Mutex::new(wait), entered)))
                 .is_ok()
         );
     }

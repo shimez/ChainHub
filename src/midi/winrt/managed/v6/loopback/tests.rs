@@ -437,11 +437,17 @@ async fn b09_b12_m03_read_only_fences_and_held_release() {
     let m = Midi::new();
     let f = Fixture::new();
     let (tx, rx) = std::sync::mpsc::channel();
-    m.simulate_unavailable(rx);
+    let (entered, ready) = std::sync::mpsc::channel();
+    m.simulate_unavailable(entered, rx);
     let (cfg, _) = m.prepare(&f.dir, None, None).unwrap();
     assert!(m.activate(crate::midi::Router::prepare(&cfg).unwrap()));
     let a = m.loopback("/api/loopback", Some("refresh=1"), &[]);
+    assert_eq!(a.0, 202);
+    ready
+        .recv_timeout(Duration::from_secs(3))
+        .expect("mock inspect not reached");
     let b = m.loopback("/api/loopback", Some("refresh=1"), &[]);
+    assert_eq!(b.0, 202);
     assert_eq!(a.1["operationId"], b.1["operationId"]);
     assert_eq!(b.1["stage"], "busy");
     assert_eq!(m.snapshot()["owners"], 0);
