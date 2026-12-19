@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 322" role="img" aria-labelledby="title desc">
+  <title id="title">ChainHub signal flow</title>
+  <desc id="desc">OSC, MIDI and keyboard triggers start an Action Chain. It can send OSC and MIDI and control OBS. MIDI Pass Through goes directly from MIDI input to MIDI output.</desc>
+  <defs>
+    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#63ddc7" d="M0 0 10 5 0 10Z"/></marker>
+  </defs>
+  <rect width="960" height="322" rx="20" fill="#121a25"/>
+  <g fill="#1b2737" stroke="#476078">
+    <rect x="32" y="26" width="154" height="48" rx="10"/>
+    <rect x="32" y="94" width="154" height="48" rx="10"/>
+    <rect x="32" y="162" width="154" height="48" rx="10"/>
+    <rect x="264" y="82" width="146" height="72" rx="12"/>
+    <rect x="470" y="54" width="236" height="128" rx="14" fill="#183737" stroke="#63ddc7"/>
+    <rect x="780" y="26" width="148" height="48" rx="10"/>
+    <rect x="780" y="94" width="148" height="48" rx="10"/>
+    <rect x="780" y="162" width="148" height="48" rx="10"/>
+  </g>
+  <g fill="none" stroke="#63ddc7" stroke-width="3" stroke-linejoin="round">
+    <path d="M186 50H224V186H186M186 118H259" marker-end="url(#tip)"/>
+    <path d="M410 118H465" marker-end="url(#tip)"/>
+    <path d="M706 118H742V50H775" marker-end="url(#tip)"/>
+    <path d="M742 118H775" marker-end="url(#tip)"/>
+    <path d="M742 118V186H775" marker-end="url(#tip)"/>
+    <path stroke-dasharray="7 5" d="M109 210V266H305M655 266H854V215" marker-end="url(#tip)"/>
+  </g>
+  <g text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="22" fill="#f3f8ff" font-weight="600">
+    <text x="109" y="58">OSC</text><text x="109" y="126">Keyboard</text><text x="109" y="194">MIDI</text>
+    <text x="337" y="126">Triggers</text><text x="588" y="98" fill="#7df2dd" font-size="27">Action Chain</text>
+    <text x="588" y="131" font-size="18">Wait · Loop · Call</text><text x="588" y="156" font-size="18">OSC · OBS · MIDI</text>
+    <text x="854" y="58">OSC</text><text x="854" y="126">OBS</text><text x="854" y="194">MIDI</text>
+    <text x="480" y="263" fill="#7df2dd">MIDI Pass Through</text>
+    <text x="480" y="289" font-size="18">Full · Filtered</text>
+  </g>
+</svg>

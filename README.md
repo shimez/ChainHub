@@ -1,61 +1,64 @@
+<img src="assets/brand/chainhub-1024.png" width="88" alt="Ch">
+
 # ChainHub
 
-ChainHubは、OSCまたはMIDIの受信をきっかけにAction Chainを実行するWindows常駐アプリです。\
-2026年12月13日、コア機能（1-A）・設定用WebUI（1-B）・統合検証（1-C）が完了し、Phase 1全体が正式に受け入れられました。OSC送信、Wait、Stop All Chainsに対応しています。
+[日本語](README.ja.md) · [Quick Start](distribution/Quick-Start.md) · [User guide](docs/user-guide.md) · [Changelog](CHANGELOG.md)
 
-2026年12月14日、統合検証（2-F）が完了し、Phase 2全体が正式に受け入れられました。WebUIで、別のChainを呼び出す「Call Chain」と、指定回数だけ処理を繰り返す「Loop」を組み合わせて設定できます。
+**Run a sequence of actions from a single input.** ChainHub lives in the Windows tray. A MIDI pad, an OSC message or a keyboard shortcut can start the same Action Chain, so you can change the sequence once for every trigger.
 
-2026年12月14日、WebUIの改善と統合確認（2.1-F）が完了し、Phase 2.1全体が正式に受け入れられました。
+![OSC, MIDI and Keyboard → Triggers → Action Chain → OSC, OBS and MIDI; independent MIDI Pass Through](docs/assets/flow.svg)
 
-2026年12月16日、OBS WebSocket v5（RPC 1）に対応し、Phase 3全体（3-A～3-F）が正式に受け入れられました。OSC受信をきっかけに、シーン切り替えやミュート、音量調整などのOBS Action（保存形式は19種類の `operation`、画面では31の操作選択肢）をWait・Loop・Call Chainなどと組み合わせて実行できます。
+## What you can do
 
-2026年12月18日、Phase 4全体（4-A～4-I）が正式に受け入れられました。MIDI 1.0のChannel Voice全7種をTriggerとActionの両方で扱えます。OSC・OBS・MIDIを同じChainで組み合わせ、入力値の変換とMIDIの転送をWebUIで設定できます。
+- Move a MIDI fader to adjust OBS volume. Convert CC 7 from 0–127 to −60–0 dB.
+- Press a shortcut to send several OSC messages, with a Wait between cues.
+- Turn an OSC cue into a MIDI Program Change, or combine a VRChat OSC action with an OBS scene switch.
+- Reserve one controller for a chain and forward the rest to another app. MIDI Pass Through runs independently of chain execution.
 
-同日、Phase 4.1全体（4.1-A～4.1-I）が正式に受け入れられました。MIDI通信をWinMMからWinRT MIDIに移行し、USB・BLE・標準Loopbackを共通の仕組みで扱います。開発環境のないPCでの単体exe配布は確認待ちです。
+Arrange steps in the local WebUI. Repeat a group with **Loop**, reuse a sequence with **Call Chain**, and choose whether a repeated trigger keeps or restarts the current run.
 
-WindowsのRust開発環境（stable MSVC、Visual C++ビルドツールとWindows SDK）で、
-プロジェクト直下から `cargo build --release --locked` を実行します。
-`target\release\chainhub.exe` を起動すると、ウィンドウを開かず通知領域に常駐します。
-アイコンが見えない場合は、通知領域の隠れているアイコンを表示してください。
-通知領域のChainHubアイコンを右クリックすると、バージョンと動作状態を確認できます。`Status Details` で詳細を表示し、`Reload Configuration` で設定を再読み込みできます。`Stop All Chains` は実行中のChainを停止し、`Exit` はアプリを終了します。
+![Action Chains · Wait · 1.0.0-dev.1](docs/assets/chains.png)
 
-`Open WebUI` を選ぶと、このPCからのみアクセスできる設定画面が既定のブラウザで開きます。
+Development screen, Japanese UI. The guide also shows [Triggers, Settings, MIDI Devices and Loopback](docs/user-guide.md).
 
-### MIDIデバイスとPass Through
+## Get started
 
-Windowsにある入出力ポートを登録し、WebUIで接続状態やエラーを確認できます。設定適用時は安全に再利用できる接続を維持します。USB・BLEは登録した機器を一意に識別できる場合に自動復帰します。BLEはWindows側の接続復帰後、ペアリング済みでPublic Addressなどの識別情報が一致する場合に限ります。Random Address（RPAを含む）は自動接続の対象外です。標準Loopbackを使う場合は、あらかじめWindows側でペアを用意してください。
+**Windows 11 x64** · Both editions dynamically link the CRT. Before launch, check for [Microsoft Visual C++ Redistributable v14 X64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) at least as recent as the MSVC build tools (current reference: 14.51.36231). If compatible, skip installation. Otherwise install or update to Microsoft's latest supported X64 package. A missing runtime can prevent startup before the tray appears. Installation may ask for administrator rights; normal use needs neither elevation nor developer tools. ChainHub neither bundles nor installs the runtime.
 
-**Phase 4からの移行**：旧MIDI登録は `Settings` → `MIDI Devices` でポートを再選択してください。登録ごとに段階的に移行できます。初回の移行保存時に、設定と同じフォルダに原本を `config.pre-4.1.<revision>.bak` として退避します。Schema Versionは1のままですが、新しいBindingを含む設定は旧版で使用できません。旧版に戻す場合は移行前の設定も必要です。
+[Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases) are optional, only for managing the standard loopback pair.
 
-Settings → MIDI Devices で入力と出力を登録し、入力ごとに Pass Through を選んで「保存・適用」します。どのモードでも有効な MIDI Trigger による Chain 起動判定は続きます。
+Candidate baseline: supported Windows 11 24H2 or later, 25H2 or later for pair management. Minimum builds are not yet confirmed. MIDI requires Windows.Devices.Midi endpoints; management also checks available service and tool capabilities.
 
-- **Off**（初期値）：転送しません。
-- **Full Pass Through**：対象の短文をそのまま転送します。
-- **Filtered Pass Through**：有効な MIDI Trigger に一致した短文だけを転送から除きます。Chain が起動しなかった場合や失敗した場合も同じです。
+The first release is in preparation. GitHub is for source, not binary downloads. Once you have an edition ZIP, extract it, run `chainhub.exe` and choose **Open WebUI** from the tray. Create a chain, select it in Triggers, then click **保存・適用** to apply all tabs. Try the [15-second timer](distribution/Quick-Start.md) without external hardware.
 
-転送先は各入力につき1出力です。複数入力と MIDI Action は同じ出力で受付順に合流します。例えば `ChainHubInternal` に転送し、ペアの `ChainHubExternal` を外部アプリで受信します。入力に戻る配線は避けてください。確認できた循環は拒否または休止しますが、外部アプリなど未知の経路は検出できません。
+### Trial / Full
 
-Channel Voice 全7種と定義済みの System Common・Real-Time 短文（System Reset を含む）を転送します。SysEx・単独 EOX は対象外です。Velocity 0 の Note On は判定時のみ Note Off として扱います。Note On／Off の片側だけの抑止、ペダル操作、切断などで発音が残ることがあります。警告は同じ Channel・Note の片側にだけ条件がある場合が対象で、Velocity の部分差は検出しません。自動補完・自動再送はありません。Stop All Chains でも転送は続きます。転送を止めるには Off を適用してください。
+**Trial** accepts new OSC, MIDI and Keyboard starts for the first 60 minutes of each run. From exactly 60:00 it rejects new external starts, including Restart requests. Accepted runs continue, as do MIDI forwarding, editing and saving. Filtered still suppresses matches. The WebUI shows remaining time. Sleep counts; restarting the process resets the timer. Each start is judged at acceptance, not receipt. **Full** has no time limit. Settings are shared; neither edition needs online activation.
 
-### 設定の編集
+### Manual update
 
-`Action Chains`、`Triggers`、`Settings` の3タブで設定を編集し、画面右上で動作状態を確認できます。
-`Action Chains` では階層番号と挿入ガイドを見ながらActionやLoopをドラッグ＆ドロップで移動でき、Loopは中身ごと複製できます。Call Chainの候補には循環参照で選べない理由が表示され、入力エラー時には修正箇所を確認できます。
-OSC ActionのAddressは自由入力のほか、VRChat用カタログ（11カテゴリ・112件）から選べます。複数引数にも対応し、推奨構成の生成や引数の上下移動ができます。
+Before updating, use **Open Configuration Folder**, then **Exit**. Keep the old executable and a private backup of `%LOCALAPPDATA%\ChainHub` together. Extract the new ZIP separately, run one edition at a time and check settings and startup registration. To roll back, exit first and restore the matching old configuration and executable. Never overwrite live loopback ownership records with stale backups.
 
-固定値は直接入力し、入力引数などの動的な値は `(x)` から指定します。OSC・MIDIの入力引数には、型変換（Cast）、線形変換（Linear）、真偽値への変換（Bool）を指定し、仮の入力で結果をプレビューできます。Linearの入力範囲外ではエラーにする（Error）か、範囲の端に収める（Clamp）かを選べます。変換結果はOSC・OBS・MIDIの対応する値のほか、Waitの待ち時間やLoopの回数にも使えます。
+## Build from source
 
-`Settings` ではOBSの接続先と認証情報を設定し、保存前に接続をテストできます。保存するパスワードはWindowsのDPAPIでユーザー単位に保護します。OBS連携を有効にすると接続を維持し、通信が途切れた場合は自動で再接続を試みます。`Action Chains` のOBS Actionでは、適用中の接続からシーンや入力などの候補を取得でき、手入力も可能です。
+Use a clean checkout with Git, stable Rust for x64 MSVC, Visual Studio C++ tools, Windows SDK and PowerShell 7.2+. From the repository root run:
 
-「保存・適用」で全タブの変更を一括保存し、適用時に実行中のすべてのChainを停止します。保存に成功して適用に失敗した場合は、原因を解消してから保存済み設定を再適用できます。
+```powershell
+./scripts/build-editions.ps1
+```
 
-設定はSchema Version 1です。シーン切替、ミュート指定・反転、音量調整、メディア操作の対象名は固定指定です。これらの名称に入力引数を使った旧設定は、原本と適用中の設定を保護して全体を拒否します。診断に従って対象名を固定値に修正してください。
+Look under `target/editions/` for the run’s `builds.json` and separate Full and Trial outputs. Full is the unrestricted default; Trial enables the `trial` feature. Both require the runtime above.
 
-OBS Studio 33.0.3／obs-websocket 5.7.6で接続・認証、候補取得、代表的な制御と再接続を確認しました。実機でのメディア再生はHOLD、配信・録画・仮想カメラ・リプレイバッファの実出力は未確認です。
+## License and measurements
 
-Phase 3のRelease版は3,100,160 bytes（約2.96 MiB）です。Windows 11の単一環境でWebUI起動前に測定したPrivate MemoryはOBS無効時1.949 MiB、実OBS接続時2.066 MiBでした。実OBSに接続した状態で操作せずに待機したときのWorking Setは12.504 MiBで、約6秒間にCPU時間の増加は検出されませんでした。短時間の参考値であり、長時間稼働時の安定性を保証するものではありません。
+Original work is [MIT](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) for dependencies and the CC BY-SA 4.0 catalog adaptations. Release size, memory, CPU and latency measurements are pending.
 
 ### Phase 4の測定結果
+
+Historical development results only, in Japanese. These are not release benchmarks.
+
+<details>
+<summary>Phase 4 · MIDI / CPU / Memory</summary>
 
 **MIDI転送（4-G）**：隔離した計測版とWindows標準Loopbackで、代表的なControl Changeを各1,000件測定しました。送信前追加負担は機器間の総遅延ではありません。
 
@@ -82,3 +85,5 @@ Phase 3のRelease版は3,100,160 bytes（約2.96 MiB）です。Windows 11の単
 代表動作時のCPU使用率は全論理CPUに対する区間平均で0.273%でした。アイドル時にCPU時間の増加は検出されませんでしたが、消費が厳密にゼロという意味ではありません。初回WebUI起動後はタブを閉じても資源使用量が増えた状態が続きました。短時間の観測では継続的な増加は見られず、長時間の安定性は未確認です。
 
 終了指示からプロセス終了までは基本常駐で約18.3 ms、OBS接続で約39.8 ms、MIDI接続で約38.1 ms、WebUI・OBS・MIDI・OSC共存で約48.3 msでした。4条件とも終了コード0で、プロセスの残存はありませんでした。これらは測定条件下の実績で、終了時間の上限ではありません。
+
+</details>

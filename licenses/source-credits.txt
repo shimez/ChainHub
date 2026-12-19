@@ -1,0 +1,198 @@
+axum@0.8.9 / src/extract/ws.rs
+// Copyright (c) 2017 Alexey Galakhov
+// Copyright (c) 2016 Jason Housley
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in
+// all copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+// THE SOFTWARE.
+
+log@0.4.35 / src/lib.rs
+// Copyright 2015 The Rust Project Developers. See the COPYRIGHT
+
+log@0.4.35 / src/macros.rs
+// Copyright 2014-2015 The Rust Project Developers. See the COPYRIGHT
+
+percent-encoding@2.3.2 / src/ascii_set.rs
+// Copyright 2013-2016 The rust-url developers.
+
+percent-encoding@2.3.2 / src/lib.rs
+// Copyright 2013-2016 The rust-url developers.
+
+rand@0.10.5 / src/lib.rs
+// Copyright 2018 Developers of the Rand project.
+// Copyright 2013-2017 The Rust Project Developers.
+
+rand@0.10.5 / src/prelude.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/rng.rs
+// Copyright 2018 Developers of the Rand project.
+// Copyright 2013-2017 The Rust Project Developers.
+
+rand@0.10.5 / src/distr/bernoulli.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/distr/distribution.rs
+// Copyright 2018 Developers of the Rand project.
+// Copyright 2013-2017 The Rust Project Developers.
+
+rand@0.10.5 / src/distr/float.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/distr/integer.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/distr/mod.rs
+// Copyright 2018 Developers of the Rand project.
+// Copyright 2013-2017 The Rust Project Developers.
+
+rand@0.10.5 / src/distr/other.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/distr/slice.rs
+// Copyright 2021 Developers of the Rand project.
+
+rand@0.10.5 / src/distr/uniform.rs
+// Copyright 2018-2020 Developers of the Rand project.
+// Copyright 2017 The Rust Project Developers.
+
+rand@0.10.5 / src/distr/uniform_float.rs
+// Copyright 2018-2020 Developers of the Rand project.
+// Copyright 2017 The Rust Project Developers.
+
+rand@0.10.5 / src/distr/uniform_int.rs
+// Copyright 2018-2020 Developers of the Rand project.
+// Copyright 2017 The Rust Project Developers.
+
+rand@0.10.5 / src/distr/uniform_other.rs
+// Copyright 2018-2020 Developers of the Rand project.
+// Copyright 2017 The Rust Project Developers.
+
+rand@0.10.5 / src/distr/utils.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/rngs/mod.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/rngs/small.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/rngs/std.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/rngs/thread.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/rngs/xoshiro128plusplus.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/rngs/xoshiro256plusplus.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/seq/coin_flipper.rs
+// Copyright 2018-2023 Developers of the Rand project.
+
+rand@0.10.5 / src/seq/increasing_uniform.rs
+// Copyright 2018-2023 Developers of the Rand project.
+
+rand@0.10.5 / src/seq/index.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/seq/iterator.rs
+// Copyright 2018-2024 Developers of the Rand project.
+
+rand@0.10.5 / src/seq/mod.rs
+// Copyright 2018-2023 Developers of the Rand project.
+
+rand@0.10.5 / src/seq/slice.rs
+// Copyright 2018-2023 Developers of the Rand project.
+
+rand@0.10.5 / src/distr/weighted/mod.rs
+// Copyright 2018 Developers of the Rand project.
+
+rand@0.10.5 / src/distr/weighted/weighted_index.rs
+// Copyright 2018 Developers of the Rand project.
+
+socket2@0.6.5 / src/lib.rs
+// Copyright 2015 The Rust Project Developers.
+
+socket2@0.6.5 / src/socket.rs
+// Copyright 2015 The Rust Project Developers.
+
+socket2@0.6.5 / src/sys/unix.rs
+// Copyright 2015 The Rust Project Developers.
+
+socket2@0.6.5 / src/sys/windows.rs
+// Copyright 2015 The Rust Project Developers.
+
+sync_wrapper@1.0.3 / src/lib.rs
+* Copyright 2020 Actyx AG
+
+tower@0.5.3 / src/load/peak_ewma.rs
+/// license. Copyright 2017, Twitter Inc.
+
+uuid@1.29.3 / src/builder.rs
+// Copyright 2013-2014 The Rust Project Developers.
+// Copyright 2018 The Uuid Project Developers.
+
+uuid@1.29.3 / src/fmt.rs
+// Copyright 2013-2014 The Rust Project Developers.
+// Copyright 2018 The Uuid Project Developers.
+
+uuid@1.29.3 / src/lib.rs
+// Copyright 2013-2014 The Rust Project Developers.
+// Copyright 2018 The Uuid Project Developers.
+
+uuid@1.29.3 / src/parser.rs
+// Copyright 2013-2014 The Rust Project Developers.
+// Copyright 2018 The Uuid Project Developers.
+
+uuid@1.29.3 / src/rng.rs
+Copyright (c) 2018-2024 The rust-random Project Developers
+        Copyright (c) 2014 The Rust Project Developers
+
+        Permission is hereby granted, free of charge, to any
+        person obtaining a copy of this software and associated
+        documentation files (the "Software"), to deal in the
+        Software without restriction, including without
+        limitation the rights to use, copy, modify, merge,
+        publish, distribute, sublicense, and/or sell copies of
+        the Software, and to permit persons to whom the Software
+        is furnished to do so, subject to the following
+        conditions:
+
+        The above copyright notice and this permission notice
+        shall be included in all copies or substantial portions
+        of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+        ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+        TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+        PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+        SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+        CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+        OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+        IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+        DEALINGS IN THE SOFTWARE.
+
+uuid@1.29.3 / src/external/serde_support.rs
+// Copyright 2013-2014 The Rust Project Developers.
+// Copyright 2018 The Uuid Project Developers.
+
+uuid@1.29.3 / src/external/slog_support.rs
+// Copyright 2013-2014 The Rust Project Developers.
+// Copyright 2018 The Uuid Project Developers.
