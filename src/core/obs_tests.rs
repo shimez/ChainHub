@@ -216,6 +216,7 @@ async fn unusable_secret_isolated_and_authentication_recovers_on_apply() {
             .remove("password_dpapi");
         let (reply, result) = tokio::sync::oneshot::channel();
         tx.send(Request::Apply {
+            keyboard_v1: false,
             base_generation: 1,
             revision: startup::revision(&fs::read(&file).unwrap()).unwrap(),
             json: Some(startup::Edit {

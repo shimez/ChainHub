@@ -108,6 +108,7 @@ pub struct MenuStatus {
 }
 
 pub struct Status {
+    pub keyboard: Arc<crate::keyboard::Keyboard>,
     pub midi: Arc<crate::midi::Midi>,
     config_busy: AtomicBool,
     state: Mutex<State>,
@@ -121,6 +122,7 @@ pub struct Status {
 impl Status {
     pub fn new(notify: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
         Arc::new(Self {
+            keyboard: crate::keyboard::Keyboard::new(),
             midi: crate::midi::Midi::new(),
             config_busy: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -384,6 +386,7 @@ pub(super) async fn run_in(
     log.on_drop = Box::new(move || notify.changed());
     status.state.lock().unwrap().metrics = Some(log.metrics());
     let mut lifecycle = Lifecycle::new(folder, reload);
+    lifecycle.keyboard = Some(status.keyboard.receiver());
     status.midi.diagnostics(lifecycle.midi_tx.clone());
     lifecycle.prepare(status, true, Request::Reload);
     let mut sequence = (uuid::Uuid::new_v4(), 0);
@@ -445,16 +448,23 @@ pub(super) async fn run_in(
     let midi_deadline = Instant::now() + Duration::from_secs(2);
     let deadline = Instant::now() + Duration::from_secs(1);
     drop(sockets);
-    let (released, ()) = tokio::join!(status.midi.shutdown(midi_deadline), async {
-        if let Ok(client) = Arc::try_unwrap(lifecycle.obs) {
-            let _ = tokio::time::timeout(
-                deadline.saturating_duration_since(Instant::now()),
-                client.shutdown(),
-            )
-            .await;
+    let (keyboard_released, released, ()) = tokio::join!(
+        status.keyboard.shutdown(midi_deadline),
+        status.midi.shutdown(midi_deadline),
+        async {
+            if let Ok(client) = Arc::try_unwrap(lifecycle.obs) {
+                let _ = tokio::time::timeout(
+                    deadline.saturating_duration_since(Instant::now()),
+                    client.shutdown(),
+                )
+                .await;
+            }
         }
-    });
+    );
     drop(lifecycle.rx);
+    if !keyboard_released {
+        log.record("ERROR", "keyboard", "Exit: release unconfirmed");
+    }
     if !released {
         log.record(
             "ERROR",
@@ -495,9 +505,10 @@ type Candidate = (u64, u64, Result<Option<Prepared>, ApplyError>);
 enum Work {
     Reload,
     Save(String, tokio::sync::oneshot::Sender<io::Result<()>>),
-    Apply(String, Option<startup::Edit>),
+    Apply(String, Option<startup::Edit>, bool),
 }
 struct Lifecycle {
+    keyboard: Option<mpsc::Receiver<crate::keyboard::Ticket>>,
     router: Option<crate::midi::Router>,
     obs: Arc<obs::Client>,
     diagnostics: mpsc::Receiver<obs::Diagnostic>,
@@ -522,6 +533,7 @@ impl Lifecycle {
         let (tx, rx) = mpsc::channel(1);
         let (events, diagnostics) = mpsc::channel(8);
         Self {
+            keyboard: None,
             router: None,
             obs: Arc::new(obs::Client::new(move |event| {
                 let _ = events.try_send(event);
@@ -562,6 +574,7 @@ impl Lifecycle {
         );
         let work = match op {
             Request::Apply {
+                keyboard_v1,
                 base_generation,
                 revision,
                 json,
@@ -572,7 +585,7 @@ impl Lifecycle {
                     return;
                 }
                 self.reply = Some(reply);
-                Work::Apply(revision, json)
+                Work::Apply(revision, json, keyboard_v1)
             }
             Request::Reload => Work::Reload,
             Request::Save {
@@ -592,6 +605,7 @@ impl Lifecycle {
         let (request, generation) = (self.request, self.generation);
         let path = self.folder.clone();
         let midi = status.midi.clone();
+        let keyboard = status.keyboard.clone();
         let tx = self.tx.clone();
         status.phase(format!("{} | preparing request {request}", self.phase));
         let (end, done) = std::sync::mpsc::channel();
@@ -600,9 +614,9 @@ impl Lifecycle {
             .name("ChainHub config".into())
             .spawn(move || {
                 let candidate = match work {
-                    Work::Apply(revision, json) => {
-                        midi.prepare(&path, Some(&revision), json).map(Some)
-                    }
+                    Work::Apply(revision, json, keyboard_v1) => midi
+                        .prepare_for(&path, Some(&revision), json, keyboard_v1)
+                        .map(Some),
                     Work::Reload => (|| {
                         if initial && !path.join("config.json").try_exists()? {
                             startup::load(&path)?;
@@ -624,7 +638,14 @@ impl Lifecycle {
                 };
                 let candidate = candidate.map(|c| {
                     c.map(|(config, revision)| {
-                        let router = crate::midi::Router::prepare(&config);
+                        let router = crate::midi::Router::prepare(&config).and_then(|router| {
+                            if let Err(e) = keyboard.prepare(&config, generation + 1)
+                                && generation != 0
+                            {
+                                return Err(e);
+                            }
+                            Ok(router)
+                        });
                         (config, revision, router)
                     })
                 });
@@ -640,6 +661,7 @@ impl Lifecycle {
         }
     }
     fn failure(&mut self, running: bool, error: io::Error, status: &Status, log: &mut Log) {
+        status.keyboard.discard();
         status.midi.discard();
         self.router = None;
         status
@@ -684,6 +706,7 @@ impl Lifecycle {
     ) -> Option<ValidatedConfig> {
         self.worker.take();
         if (id, base) != (self.request, self.generation) {
+            status.keyboard.discard();
             status.midi.discard();
             status.config_busy.store(false, Ordering::Release);
             if let Some(reply) = self.reply.take() {
@@ -781,6 +804,10 @@ impl Lifecycle {
             state.obs = self.obs.monitor();
             state.obs_failure = None;
             state.applied = Some(config.clone());
+            status.keyboard.publish(
+                self.generation,
+                config.config().keyboard.is_some_and(|k| k.enabled),
+            );
             state.phase = self.phase.clone();
             status.config_busy.store(false, Ordering::Release);
         }
@@ -858,6 +885,7 @@ async fn listen(
     let mut engine = Engine::resume(config, sequence.0, sequence.1);
     engine.attach_obs(lifecycle.obs.clone(), lifecycle.generation);
     engine.midi = Some(status.midi.clone());
+    engine.keyboard = Some(status.keyboard.clone());
     let mut completing = false;
     let mut terminal = None;
     let mut dispatch = None;
@@ -916,6 +944,14 @@ async fn listen(
                 }
             }
             let mut progress = false;
+            if let Some(rx) = &mut lifecycle.keyboard
+                && let Ok(ticket) = rx.try_recv()
+            {
+                status
+                    .keyboard
+                    .accept(ticket, lifecycle.generation, config, &mut engine, log);
+                progress = true;
+            }
             if let Ok(event) = lifecycle.diagnostics.try_recv() {
                 obs_event(event, log);
                 progress = true;
@@ -1031,6 +1067,9 @@ async fn listen(
                     Some(())=halt.recv()=>engine.stop("tray",||*stop.borrow(),log),
                     Some(op)=lifecycle.reload.recv()=>lifecycle.prepare(status,false,op),
                     Some(result)=lifecycle.rx.recv()=>candidate=Some(result),
+                    // Wake only: leave all tickets in the bounded FIFO until
+                    // stop and configuration barriers have been serviced.
+                    _=status.keyboard.notified()=>{},
                     Some(event)=lifecycle.diagnostics.recv()=>obs_event(event,log),
                     Some(event)=lifecycle.midi_rx.recv()=>log.record("WARN","midi",event),
                     _=status.midi.wake.notified(),if config.config().midi.enabled=>midi_pending=true,
@@ -1047,6 +1086,7 @@ async fn listen(
         }
         tokio::task::yield_now().await;
     };
+    status.keyboard.close();
     if !matches!(&result, Ok(Some(_))) {
         status.midi.pause();
     }

@@ -38,10 +38,10 @@ export function resetSecret() {
 export function intent() {
   return secret.action === "replace" ? {action:"replace",provided:!!password.value} : {action:secret.action};
 }
-export function post(path,data) {
+export function post(path,data,send=api) {
   const replace = secret.action === "replace";
   try {
-    return api(path,JSON.stringify({...data,secret:replace ? {action:"replace",password:password.value} : secret}));
+    return send(path,JSON.stringify({...data,secret:replace ? {action:"replace",password:password.value} : secret}));
   } finally {
     password.value = "";
   }

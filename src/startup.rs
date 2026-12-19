@@ -19,6 +19,7 @@ pub enum Request {
         reply: tokio::sync::oneshot::Sender<io::Result<()>>,
     },
     Apply {
+        keyboard_v1: bool,
         base_generation: u64,
         revision: String,
         // None means reapply exactly the file inspected by the editor.
@@ -226,6 +227,9 @@ fn prepare_with(
     let disk = ValidatedConfig::from_json(text).map_err(ApplyError::Invalid)?;
     if let Some(edit) = json {
         let mut raw = RawConfig::from_editor(&edit.config).map_err(ApplyError::Invalid)?;
+        if disk.config().keyboard.is_some() || raw.keyboard.is_some() {
+            return Err(ApplyError::Request);
+        }
         resolve_secret(edit.secret, disk.config(), &mut raw, seal)?;
         let config = raw.validate().map_err(ApplyError::Invalid)?;
         check(config.config()).map_err(ApplyError::Invalid)?;
@@ -333,7 +337,8 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
                 Action::CallChain { .. } | Action::StopAllChains => false,
             })
         }
-        cfg.midi == Default::default()
+        cfg.keyboard.is_none()
+            && cfg.midi == Default::default()
             && cfg.obs == Default::default()
             && !cfg
                 .chains

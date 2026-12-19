@@ -1,5 +1,87 @@
 use super::*;
 use crate::midi::{Router, Step};
+
+#[tokio::test]
+async fn keyboard_coexists_with_midi_osc_and_obs() {
+    for mode in ["full", "filtered"] {
+        let mut f = Fixture::new().await;
+        let (midi, input, out, g) = crate::midi::simulated_io();
+        f.config["midi"] =
+            json!({"enabled":true,"inputs":[input],"outputs":[out],"default_output_id":out.id});
+        f.config["midi"]["inputs"][0]["route"] = json!({"mode":mode,"output_id":out.id});
+        f.config["keyboard"] = json!({"enabled":true});
+        f.config["log_mode"] = json!(if mode == "full" { "debug" } else { "normal" });
+        let child = f.chain(
+            "/child",
+            "ignore",
+            json!([{"kind":"obs","operation":"pause_record"},marker("/done")]),
+        );
+        let root=f.chain("/root","restart",json!([{"kind":"loop","count":fixed("int32",json!(2)),
+            "actions":[{"kind":"osc","address":"/index","arguments":[{"source":"loop_index"}]}]},
+            {"kind":"call_chain","chain_id":child},{"kind":"osc","address":"/missing","arguments":[arg(1)]},marker("/unexpected")]));
+        let other = f.chain("/other", "ignore", json!([marker("/other")]));
+        let rows = f.config["triggers"].as_array_mut().unwrap();
+        rows.push(
+            json!({"id":Uuid::new_v4(),"name":"private-hotkey-marker","enabled":true,"chain_id":root,
+            "match":{"mode":"keyboard","key":"K","modifiers":[]}}),
+        );
+        rows.push(json!({"id":Uuid::new_v4(),"name":"midi","enabled":true,"chain_id":other,
+            "match":{"mode":"midi","input_id":input.id,"message":"program_change","channel":{"op":"any"},"program":{"op":"any"}}}));
+        f.save();
+        let mut status = Status::new(|| {});
+        Arc::get_mut(&mut status).unwrap().midi = midi;
+        let (exit, mut stop) = watch::channel(false);
+        let (_tray, mut halt) = mpsc::channel(1);
+        let (_tx, rx) = mpsc::channel(1);
+        let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+        let driver = async {
+            let mut peer = f.peer(&status).await;
+            until(|| status.midi.snapshot()["owners"] == 2).await;
+            let owner = status.keyboard.begin(1).unwrap();
+            status.keyboard.simulate_press(b'K');
+            g.input(0x01c0);
+            f.output("/other").await;
+            f.trigger("/other", vec![]).await;
+            f.output("/other").await;
+            assert!(status.keyboard.end(owner));
+            status.keyboard.simulate_press(b'Z');
+            status.keyboard.simulate_press(b'K');
+            for i in 1..=2 {
+                let mut buf = [0; 128];
+                let n = f.udp.recv(&mut buf).await.unwrap();
+                let msg = osc::decode(&buf[..n]).unwrap();
+                assert_eq!(msg.address, "/index");
+                assert_eq!(msg.arguments, [Value::Int32(i)]);
+            }
+            let request = read(&mut peer).await;
+            assert!(!request.to_string().contains("private-hotkey-marker"));
+            respond(&mut peer, &request, 100, json!({})).await;
+            f.output("/done").await;
+            until(|| status.snapshot().active == 0).await;
+            f.trigger("/other", vec![]).await;
+            f.output("/other").await;
+            let expected = usize::from(mode == "full");
+            until(|| g.sent.lock().unwrap().len() >= expected).await;
+            assert_eq!(g.sent.lock().unwrap().len(), expected);
+            assert_eq!(
+                status.midi.snapshot()["devices"][0]["thru"]["suppressed"],
+                1 - expected
+            );
+            exit.send_replace(true);
+        };
+        timeout(Duration::from_secs(8), async { tokio::join!(core, driver) })
+            .await
+            .unwrap()
+            .0
+            .unwrap();
+        let log = fs::read_to_string(f.folder.join("logs/chainhub.log")).unwrap();
+        assert!(log.contains("argument 1 does not exist (0 arguments)"));
+        for marker in ["private-hotkey-marker", "vkCode", "dwExtraInfo", "scanCode"] {
+            assert!(!log.contains(marker));
+            assert!(!status.keyboard.snapshot().to_string().contains(marker));
+        }
+    }
+}
 #[cfg(feature = "trial")]
 use std::sync::atomic::Ordering::SeqCst;
 

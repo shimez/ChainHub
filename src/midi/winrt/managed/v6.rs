@@ -196,6 +196,38 @@ impl Editor {
             "credential":credential(&disk.model),"applied_credential":credential(&self.active)}),
         )
     }
+    // Called under the editor lock, against the same base as validate/save.
+    fn check_capability(
+        &self,
+        disk: &Disk,
+        config: Option<&RawValue>,
+        keyboard_v1: bool,
+    ) -> Check<()> {
+        if !keyboard_v1 && (self.active.raw.keyboard.is_some() || disk.model.raw.keyboard.is_some())
+        {
+            return Err(Error::Request);
+        }
+        if let Some(config) = config {
+            let fields: HashMap<String, &RawValue> = serde_json::from_str(config.get())?;
+            if fields.contains_key("keyboard") != keyboard_v1 {
+                return Err(Error::Request);
+            }
+        }
+        Ok(())
+    }
+    fn validate_change(&self, c: Change<Intent>, disk: &Disk) -> Check<(u16, Value)> {
+        let (model, _) = self.candidate(disk, c.config)?;
+        if matches!(c.secret, Intent::Replace { provided: false }) {
+            return Err(Error::Invalid);
+        }
+        startup::check_target(
+            &disk.model.raw,
+            &model.raw,
+            matches!(c.secret, Intent::Keep {}),
+        )
+        .map_err(Error::Config)?;
+        Ok((200, json!({"valid":true})))
+    }
     fn candidate(&self, old: &Disk, config: &RawValue) -> Check<(Model, Selections)> {
         let mut picks = Selections::new();
         let model = Model::parse(config.get(), true, |id, dir, text| {
@@ -238,17 +270,7 @@ impl Editor {
             "config/validate" => {
                 let c: Change<Intent> = serde_json::from_slice(bytes)?;
                 let disk = self.base(&c.format, &c.base)?;
-                let (model, _) = self.candidate(&disk, c.config)?;
-                if matches!(c.secret, Intent::Replace { provided: false }) {
-                    return Err(Error::Invalid);
-                }
-                startup::check_target(
-                    &disk.model.raw,
-                    &model.raw,
-                    matches!(c.secret, Intent::Keep {}),
-                )
-                .map_err(Error::Config)?;
-                return Ok((200, json!({"valid":true})));
+                return self.validate_change(c, &disk);
             }
             _ => (),
         }

@@ -1,0 +1,318 @@
+//! Keyboard ingress. Only the core consumes tickets. The hook never takes
+//! the control lock or retains a reference to a configuration document.
+mod state;
+#[cfg(test)]
+mod tests;
+mod worker;
+use crate::{engine::Engine, logging::Log};
+use chainhub::config::{Match, TriggerId, ValidatedConfig};
+use serde_json::{Value, json};
+use state::Table;
+use std::{
+    io,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
+    },
+    time::{Duration, Instant},
+};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+const CAPACITY: usize = 32;
+const LEASE: Duration = Duration::from_secs(30);
+
+pub struct Ticket {
+    generation: u64,
+    epoch: u64,
+    index: usize,
+    id: TriggerId,
+}
+struct Gate {
+    // Low bit: accepting. All other bits identify the admission epoch.
+    epoch: AtomicU64,
+    saturated: AtomicU64,
+    tx: mpsc::Sender<Ticket>,
+    wake: tokio::sync::Notify,
+    failed: AtomicBool,
+}
+impl Gate {
+    fn close(&self) {
+        self.epoch
+            .fetch_update(SeqCst, SeqCst, |v| Some(v.wrapping_add(2) & !1))
+            .unwrap();
+    }
+    fn submit(&self, ticket: Ticket) {
+        match self.tx.try_send(ticket) {
+            Ok(()) => self.wake.notify_one(),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.saturated.fetch_add(1, SeqCst);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct Control {
+    active: Option<Arc<Table>>,
+    next: Option<Arc<Table>>,
+    worker: Option<worker::Worker>,
+    lease: Option<(Uuid, Instant)>,
+    expiry: Option<tokio::task::AbortHandle>,
+    runtime: Option<tokio::runtime::Handle>,
+    generation: u64,
+    enabled: bool,
+    exiting: bool,
+}
+
+pub struct Keyboard {
+    #[cfg(test)]
+    pub deny_prepare: AtomicBool,
+    gate: Arc<Gate>,
+    control: Mutex<Control>,
+    receiver: Mutex<Option<mpsc::Receiver<Ticket>>>,
+}
+impl Keyboard {
+    pub fn new() -> Arc<Self> {
+        let (tx, rx) = mpsc::channel(CAPACITY);
+        Arc::new(Self {
+            #[cfg(test)]
+            deny_prepare: AtomicBool::new(false),
+            gate: Arc::new(Gate {
+                epoch: AtomicU64::new(0),
+                saturated: AtomicU64::new(0),
+                tx,
+                wake: tokio::sync::Notify::new(),
+                failed: AtomicBool::new(false),
+            }),
+            receiver: Mutex::new(Some(rx)),
+            control: Mutex::default(),
+        })
+    }
+    pub fn receiver(&self) -> mpsc::Receiver<Ticket> {
+        self.control.lock().unwrap().runtime = Some(tokio::runtime::Handle::current());
+        self.receiver
+            .lock()
+            .unwrap()
+            .take()
+            .expect("one keyboard consumer")
+    }
+    pub async fn notified(&self) {
+        self.gate.wake.notified().await;
+    }
+    pub fn invalidate(&self) {
+        self.gate.epoch.fetch_add(2, SeqCst);
+    }
+    pub fn close(&self) {
+        self.gate.close();
+    }
+    pub fn accept(
+        &self,
+        t: Ticket,
+        generation: u64,
+        config: &ValidatedConfig,
+        engine: &mut Engine<'_>,
+        log: &mut Log,
+    ) {
+        let raw = config.config();
+        if t.generation != generation
+            || t.epoch & 1 == 0
+            || !raw.keyboard.is_some_and(|k| k.enabled)
+        {
+            return;
+        }
+        if let Some(row) = raw.triggers.get(t.index)
+            && row.enabled
+            && row.id() == t.id
+            && matches!(row.condition, Match::Keyboard(_))
+        {
+            // Serialize the last check with the acknowledgement of a capture lease.
+            let _control = self.control.lock().unwrap();
+            if self.gate.epoch.load(SeqCst) == t.epoch {
+                engine.request(row.chain_id, Rc::from([]), log);
+            }
+        }
+    }
+
+    // Build the lookup and await initial hook registration on the existing
+    // configuration worker, before changing any live socket or MIDI binding.
+    pub fn prepare(&self, cfg: &ValidatedConfig, generation: u64) -> io::Result<()> {
+        let next = Table::build(cfg, generation).map(Arc::new);
+        let ready = {
+            let mut c = self.control.lock().unwrap();
+            if c.exiting {
+                return Err(io::Error::other("Keyboard exiting"));
+            }
+            c.next = next;
+            #[cfg(test)]
+            if c.next.is_some() && self.deny_prepare.swap(false, SeqCst) {
+                return Err(io::Error::other("Keyboard test refusal"));
+            }
+            if c.next.is_none() || cfg!(test) {
+                return Ok(());
+            }
+            Self::reap(&mut c);
+            if let Some(worker) = &c.worker {
+                if worker.stopping {
+                    return Err(io::Error::other("Keyboard 解放未確認"));
+                }
+                return Ok(());
+            }
+            self.gate.failed.store(false, SeqCst);
+            let (worker, ready) = worker::Worker::start(self.gate.clone())?;
+            c.worker = Some(worker);
+            ready
+        };
+        if ready.recv_timeout(Duration::from_millis(750)) != Ok(true) {
+            let mut c = self.control.lock().unwrap();
+            if let Some(w) = &mut c.worker {
+                w.stop();
+            }
+            return Err(io::Error::other(
+                "Keyboard 監視を開始できません。再適用してください。",
+            ));
+        }
+        Ok(())
+    }
+    fn reap(c: &mut Control) {
+        if c.worker.as_ref().is_some_and(|w| w.finished())
+            && let Some(mut w) = c.worker.take()
+            && !w.released()
+        {
+            c.worker = Some(w);
+        }
+    }
+    pub fn discard(&self) {
+        let mut c = self.control.lock().unwrap();
+        c.next = None;
+        if c.active.is_none()
+            && let Some(w) = &mut c.worker
+        {
+            w.stop();
+        }
+    }
+    fn refresh(&self, c: &mut Control) {
+        self.close();
+        if cfg!(test) {
+            if c.active.is_some() && c.lease.is_none() && !c.exiting {
+                self.gate.epoch.fetch_or(1, SeqCst);
+            }
+            return;
+        }
+        if let Some(w) = &mut c.worker {
+            if c.active.is_none() || c.exiting {
+                w.stop();
+            } else if !w.stopping {
+                w.update(if c.lease.is_some() {
+                    None
+                } else {
+                    c.active.clone()
+                });
+            }
+        }
+    }
+    pub fn publish(&self, generation: u64, enabled: bool) {
+        let mut c = self.control.lock().unwrap();
+        c.generation = generation;
+        c.enabled = enabled;
+        c.lease = None;
+        if let Some(task) = c.expiry.take() {
+            task.abort();
+        }
+        c.active = c.next.take();
+        self.refresh(&mut c);
+    }
+    pub fn begin(self: &Arc<Self>, generation: u64) -> Option<Uuid> {
+        let mut c = self.control.lock().unwrap();
+        if c.exiting || generation != c.generation || c.lease.is_some() {
+            return None;
+        }
+        let token = Uuid::new_v4();
+        let deadline = Instant::now() + LEASE;
+        c.lease = Some((token, deadline));
+        self.refresh(&mut c);
+        let weak = Arc::downgrade(self);
+        // A failed HTTP server must not cancel the lease timer on the core.
+        let runtime = c
+            .runtime
+            .clone()
+            .unwrap_or_else(tokio::runtime::Handle::current);
+        let expiry = runtime.spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            if let Some(k) = weak.upgrade() {
+                k.end(token);
+            }
+        });
+        c.expiry = Some(expiry.abort_handle());
+        Some(token)
+    }
+    pub fn end(&self, token: Uuid) -> bool {
+        let mut c = self.control.lock().unwrap();
+        let Some((owner, deadline)) = c.lease else {
+            return false;
+        };
+        if token != owner {
+            return false;
+        }
+        if let Some(task) = c.expiry.take() {
+            task.abort();
+        }
+        c.lease = None;
+        self.refresh(&mut c);
+        Instant::now() < deadline
+    }
+    pub fn snapshot(&self) -> Value {
+        let mut c = self.control.lock().unwrap();
+        Self::reap(&mut c);
+        let state = if c.worker.as_ref().is_some_and(|w| w.stopping) {
+            "release_unconfirmed"
+        } else if c.lease.is_some() {
+            "registering"
+        } else if !c.enabled {
+            "off"
+        } else if c.active.is_none() {
+            "empty"
+        } else if !cfg!(test) && (c.worker.is_none() || self.gate.failed.load(SeqCst)) {
+            "unavailable"
+        } else if self.gate.epoch.load(SeqCst) & 1 == 0 {
+            "synchronizing"
+        } else {
+            "registered"
+        };
+        json!({"state":state,"count":c.active.as_ref().map_or(0,|t|t.count),
+            "saturated":self.gate.saturated.load(SeqCst)})
+    }
+    pub async fn shutdown(&self, deadline: Instant) -> bool {
+        {
+            let mut c = self.control.lock().unwrap();
+            c.exiting = true;
+            c.lease = None;
+            c.next = None;
+            c.active = None;
+            if let Some(task) = c.expiry.take() {
+                task.abort();
+            }
+            self.refresh(&mut c);
+        }
+        loop {
+            {
+                let mut c = self.control.lock().unwrap();
+                Self::reap(&mut c);
+                if c.worker.is_none() {
+                    return true;
+                }
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep_until(
+                (Instant::now() + Duration::from_millis(5))
+                    .min(deadline)
+                    .into(),
+            )
+            .await;
+        }
+    }
+}

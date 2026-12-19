@@ -19,12 +19,42 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 const VALIDATE: &str = "/api/config/validate";
 const APPLY: &str = "/api/config/apply";
 const REAPPLY: &str = "/api/config/reapply";
+const CAPTURE: &str = "/api/keyboard/capture";
 mod obs;
 const PROBE: &str = "/api/obs/probe";
 const LIST: &str = "/api/obs/candidates";
 const DEVICES: &str = "/api/midi/devices";
 const CONNECT: &str = "/api/midi/connect";
 const FORMAT: &str = "midi_v6";
+const CAPABILITY: &str = "x-chainhub-keyboard";
+const KEYBOARD: &str = "keyboard_v1";
+
+async fn capability(mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let supported = req.headers().contains_key(CAPABILITY);
+    if supported
+        && !super::matches_one(
+            req.headers(),
+            header::HeaderName::from_static(CAPABILITY),
+            KEYBOARD,
+        )
+    {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "request",
+            "設定画面を再読み込みしてください",
+        );
+    }
+    req.extensions_mut().insert(KeyboardV1(supported));
+    let mut response = next.run(req).await;
+    if supported {
+        response
+            .headers_mut()
+            .insert(CAPABILITY, header::HeaderValue::from_static(KEYBOARD));
+    }
+    response
+}
+#[derive(Clone, Copy)]
+struct KeyboardV1(bool);
 const PREVIEW: &str = "/api/preview";
 const CREATE: &str = "/api/loopback/create";
 const REMOVE: &str = "/api/loopback/remove";
@@ -32,7 +62,17 @@ const REMOVE: &str = "/api/loopback/remove";
 pub(super) fn takes_body(path: &str) -> bool {
     matches!(
         path,
-        VALIDATE | APPLY | REAPPLY | PROBE | LIST | DEVICES | CONNECT | PREVIEW | CREATE | REMOVE
+        VALIDATE
+            | APPLY
+            | REAPPLY
+            | CAPTURE
+            | PROBE
+            | LIST
+            | DEVICES
+            | CONNECT
+            | PREVIEW
+            | CREATE
+            | REMOVE
     )
 }
 
@@ -71,6 +111,8 @@ impl Api {
             )
             .route(APPLY, post(apply))
             .route(REAPPLY, post(reapply))
+            .route(CAPTURE, post(capture).layer(DefaultBodyLimit::max(512)))
+            .route_layer(axum::middleware::from_fn(capability))
             .route(PROBE, post(obs::probe))
             .route(LIST, post(obs::candidates))
             .route(DEVICES, post(devices))
@@ -102,7 +144,7 @@ impl Api {
         })
     }
 
-    async fn update(self, base: Base, json: Option<startup::Edit>) -> Response {
+    async fn update(self, base: Base, json: Option<startup::Edit>, keyboard_v1: bool) -> Response {
         // Keep the revision-bound public response paired with its request
         // until consumed, including a published but unapplied save.
         let Ok(_permit) = self.updates.try_acquire() else {
@@ -111,6 +153,7 @@ impl Api {
         let saving = json.is_some();
         let (reply, result) = oneshot::channel();
         let request = Request::Apply {
+            keyboard_v1,
             base_generation: base.generation,
             revision: base.revision,
             json,
@@ -210,10 +253,54 @@ async fn status(State(api): State<Api>) -> Response {
     result["expired"] = json!(remaining == Some(0));
     result["clock_fault"] = json!(fault);
     result["midi"] = api.status.midi.snapshot();
+    result["keyboard"] = api.status.keyboard.snapshot();
     respond(StatusCode::OK, result)
 }
 
-async fn inspect_v6(api: Api, path: &'static str, body: Bytes) -> Response {
+async fn capture(
+    State(api): State<Api>,
+    axum::Extension(cap): axum::Extension<KeyboardV1>,
+    body: Bytes,
+) -> Response {
+    #[derive(Deserialize)]
+    #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+    enum Capture {
+        Begin { generation: u64 },
+        End { token: uuid::Uuid },
+    }
+    if !cap.0 {
+        return failure(StatusCode::BAD_REQUEST, "request", "keyboard_v1 required");
+    }
+    let keyboard = &api.status.keyboard;
+    match serde_json::from_slice(&body) {
+        Ok(Capture::Begin { generation }) => {
+            if !api.status.config_busy()
+                && let Some(token) = keyboard.begin(generation)
+            {
+                return respond(StatusCode::OK, json!({"token":token}));
+            }
+        }
+        Ok(Capture::End { token }) => {
+            if keyboard.end(token) {
+                return respond(StatusCode::OK, json!({"ended":true}));
+            }
+        }
+        Err(_) => {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "request",
+                "Invalid capture request",
+            );
+        }
+    }
+    failure(
+        StatusCode::CONFLICT,
+        "capture",
+        "別の操作中、期限切れ、または設定が変更されました。",
+    )
+}
+
+async fn inspect_v6(api: Api, path: &'static str, body: Bytes, keyboard_v1: bool) -> Response {
     let start = std::time::Instant::now();
     api.inspect(move |api| {
         if path != "config"
@@ -223,7 +310,7 @@ async fn inspect_v6(api: Api, path: &'static str, body: Bytes) -> Response {
         {
             return failure(StatusCode::BAD_REQUEST, "request", "midi_v6 required");
         }
-        let (code, mut value) = api.status.midi.inspect(path, &body, start);
+        let (code, mut value) = api.status.midi.inspect_for(path, &body, start, keyboard_v1);
         if path == "config" && code == 200 && api.status.editor_snapshot().2.credential_unavailable
         {
             value["applied_credential"] = json!("unavailable");
@@ -242,7 +329,7 @@ async fn management(State(api): State<Api>, uri: axum::http::Uri, body: Bytes) -
 async fn devices(State(api): State<Api>, body: Bytes) -> Response {
     tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        inspect_v6(api, "midi/devices", body),
+        inspect_v6(api, "midi/devices", body, false),
     )
     .await
     .unwrap_or_else(|_| {
@@ -254,18 +341,27 @@ async fn devices(State(api): State<Api>, body: Bytes) -> Response {
     })
 }
 async fn connect(State(api): State<Api>, body: Bytes) -> Response {
-    inspect_v6(api, "midi/connect", body).await
+    inspect_v6(api, "midi/connect", body, false).await
 }
-async fn configuration(State(api): State<Api>) -> Response {
-    inspect_v6(api, "config", Bytes::new()).await
+async fn configuration(
+    State(api): State<Api>,
+    axum::Extension(cap): axum::Extension<KeyboardV1>,
+) -> Response {
+    inspect_v6(api, "config", Bytes::new(), cap.0).await
 }
-async fn validate(State(api): State<Api>, body: Bytes) -> Response {
-    inspect_v6(api, "config/validate", body).await
+async fn validate(
+    State(api): State<Api>,
+    axum::Extension(cap): axum::Extension<KeyboardV1>,
+    body: Bytes,
+) -> Response {
+    inspect_v6(api, "config/validate", body, cap.0).await
 }
 // Explicit allowlist: disk objects (including protected credentials) are
 // never serialized into either public configuration.
 #[derive(Serialize)]
 struct PublicConfig<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keyboard: Option<chainhub::config::keyboard::Settings>,
     midi: &'a chainhub::config::midi::Settings,
     schema_version: u32,
     osc: &'a chainhub::config::OscConfig,
@@ -282,6 +378,7 @@ struct PublicObs {
 }
 fn public_config(raw: &RawConfig) -> PublicConfig<'_> {
     PublicConfig {
+        keyboard: raw.keyboard,
         midi: &raw.midi,
         schema_version: raw.schema_version,
         osc: &raw.osc,
@@ -325,7 +422,11 @@ struct Change<'a, S> {
     config: &'a RawValue,
 }
 
-async fn apply(State(api): State<Api>, body: Bytes) -> Response {
+async fn apply(
+    State(api): State<Api>,
+    axum::Extension(cap): axum::Extension<KeyboardV1>,
+    body: Bytes,
+) -> Response {
     match serde_json::from_slice::<Change<startup::SecretEdit>>(&body) {
         Ok(change) if change.format == FORMAT => {
             let edit = startup::Edit {
@@ -334,7 +435,7 @@ async fn apply(State(api): State<Api>, body: Bytes) -> Response {
             };
             let base = change.base;
             drop(body);
-            api.update(base, Some(edit)).await
+            api.update(base, Some(edit), cap.0).await
         }
         _ => failure(
             StatusCode::BAD_REQUEST,
@@ -344,7 +445,11 @@ async fn apply(State(api): State<Api>, body: Bytes) -> Response {
     }
 }
 
-async fn reapply(State(api): State<Api>, body: Bytes) -> Response {
+async fn reapply(
+    State(api): State<Api>,
+    axum::Extension(cap): axum::Extension<KeyboardV1>,
+    body: Bytes,
+) -> Response {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Reapply {
@@ -352,7 +457,7 @@ async fn reapply(State(api): State<Api>, body: Bytes) -> Response {
         base: Base,
     }
     match serde_json::from_slice::<Reapply>(&body) {
-        Ok(r) if r.format == FORMAT => api.update(r.base, None).await,
+        Ok(r) if r.format == FORMAT => api.update(r.base, None, cap.0).await,
         _ => failure(
             StatusCode::BAD_REQUEST,
             "request",

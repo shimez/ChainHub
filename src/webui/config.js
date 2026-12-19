@@ -153,10 +153,16 @@ function readAction(a) {
   }
 }
 export function decode(config) {
+  if (config.triggers.some(t=>!["midi","keyboard","exact","address_only"].includes(t.match.mode))) {
+    throw new Error("未対応のTriggerです。画面を再読み込みしてください。");
+  }
   const {receive, default_destination:dest} = config.osc;
   return {
     chains:config.chains.map(c => chain(c.id, c.name, c.actions.map(readAction), label(c.retrigger))),
-    triggers:config.triggers.map(t => t.match.mode==="midi" ? {
+    triggers:config.triggers.map(t => t.match.mode==="keyboard" ? {
+      id:t.id,name:t.name,target:t.chain_id,enabled:t.enabled,kind:"Keyboard",
+      key:t.match.key,modifiers:[...t.match.modifiers]
+    } : t.match.mode==="midi" ? {
       id:t.id,name:t.name,target:t.chain_id,enabled:t.enabled,kind:"MIDI",
       input:t.match.input_id,message:t.match.message,conditions:midiMatch(t.match.message,t.match)
     } : ({
@@ -165,6 +171,7 @@ export function decode(config) {
       args:t.match.arguments?.map(readValue) ?? []
     })),
     settings:{
+      keyboard:config.keyboard && {...config.keyboard},
       midi:{...config.midi,default_output_id:config.midi.default_output_id ?? ""},
       obs:{...config.obs,port:String(config.obs.port)},
       receive:receive.interface === "local_only" ? "Local Only" : "All Interfaces",
@@ -240,6 +247,7 @@ export function encode(draft) {
   const s = draft.settings;
   return {
     schema_version:1,
+    keyboard:s.keyboard && {enabled:s.keyboard.enabled},
     midi:{...s.midi,default_output_id:s.midi.default_output_id || null},
     obs:endpoint(s.obs),
     osc:{
@@ -249,7 +257,8 @@ export function encode(draft) {
     log_mode:s.log.toLowerCase(),
     triggers:draft.triggers.map(t => ({
       id:t.id,name:t.name,enabled:t.enabled,chain_id:t.target,
-      match:t.kind==="MIDI" ? writeMidi(t) : t.mode === "Address Only" ? {mode:"address_only",address:t.address} :
+      match:t.kind==="Keyboard" ? {mode:"keyboard",key:t.key,modifiers:t.modifiers} :
+        t.kind==="MIDI" ? writeMidi(t) : t.mode === "Address Only" ? {mode:"address_only",address:t.address} :
         {mode:"exact",address:t.address,arguments:t.args.map(writeValue)}
     })),
     chains:draft.chains.map(c => ({
@@ -258,16 +267,24 @@ export function encode(draft) {
   };
 }
 
-export async function api(path, body) {
+// Only the matching app module imports this export. Older callers of api()
+// must never advertise keyboard support just because config.js is newer.
+export const keyboardApi = (path,body)=>api(path,body,path==="config"||path.startsWith("config/")||path==="keyboard/capture");
+export async function api(path, body, keyboard=false) {
+  const capability="X-ChainHub-Keyboard";
   const response = await fetch(`/api/${path}`, {
     method:body === undefined ? "GET" : "POST",
-    headers:{Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`, "Content-Type":"application/json"},
-    body, credentials:"omit", redirect:"error", cache:"no-store"
+    headers:{Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`, "Content-Type":"application/json",
+      ...(keyboard ? {[capability]:"keyboard_v1"} : {})},
+    body, credentials:"omit", redirect:"error", cache:"no-store",keepalive:path==="keyboard/capture"
   });
   if (response.status === 401 || response.status === 403) {
     throw new Error("認証できません。トレイの「Open WebUI」から開き直してください。");
   }
   if (response.status === 413) throw new Error("送信内容がWebUIの上限（2 MiB）を超えています。");
+  if (keyboard && response.headers.get(capability)!=="keyboard_v1") {
+    throw new Error("Keyboard 対応を確認できません。製品と画面の版を確認して再読み込みしてください。");
+  }
   const result = JSON.parse(await response.text(), (key, value, context) => {
     if (key === "index" && typeof value === "number" && !Number.isSafeInteger(value)) {
       if (!context?.source) throw new Error("大きな引数番号を扱えるブラウザで開いてください。");
@@ -275,6 +292,9 @@ export async function api(path, body) {
     }
     return value;
   });
+  if(keyboard && ((result.saved && !result.config) || [result.config,result.applied].some(c=>c && typeof c.keyboard?.enabled!=="boolean"))){
+    throw new Error("Keyboard 設定が欠落しています。再読み込みしてください。");
+  }
   if (!response.ok) throw Object.assign(new Error(result.message || result.error),result);
   return result;
 }

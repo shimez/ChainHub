@@ -2,6 +2,7 @@
 
 mod core;
 mod engine;
+mod keyboard;
 mod logging;
 mod menu;
 mod midi;

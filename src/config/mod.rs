@@ -1,5 +1,6 @@
 mod calls;
 mod json;
+pub mod keyboard;
 pub use json::preview;
 pub mod midi;
 mod obs;
@@ -97,6 +98,7 @@ impl Action {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum Match {
+    Keyboard(keyboard::Hotkey),
     Midi(midi::Filter),
     Exact {
         address: String,
@@ -110,14 +112,14 @@ impl Match {
     fn address(&self) -> Option<&str> {
         match self {
             Self::Exact { address, .. } | Self::AddressOnly { address } => Some(address),
-            Self::Midi(_) => None,
+            Self::Midi(_) | Self::Keyboard(_) => None,
         }
     }
     pub fn accepts(&self, args: &[Value]) -> bool {
         match self {
             Self::Exact { arguments, .. } => arguments == args,
             Self::AddressOnly { .. } => true,
-            Self::Midi(_) => false,
+            Self::Midi(_) | Self::Keyboard(_) => false,
         }
     }
 }
@@ -172,6 +174,8 @@ impl Trigger {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RawConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<keyboard::Settings>,
     pub midi: midi::Settings,
     pub schema_version: u32,
     pub obs: ObsConfig,
@@ -184,6 +188,7 @@ impl Default for RawConfig {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            keyboard: None,
             midi: midi::Settings::default(),
             obs: ObsConfig::default(),
             osc: OscConfig {
@@ -403,6 +408,7 @@ impl RawConfig {
         let mut ids = HashSet::new();
         let mut by_address: HashMap<String, Vec<usize>> = HashMap::new();
         let mut midi_seen = HashMap::new();
+        let mut hotkeys = HashMap::new();
         for (i, t) in self.triggers.iter().enumerate() {
             let p = format!("triggers[{i}]");
             if !ids.insert(t.id) {
@@ -418,6 +424,21 @@ impl RawConfig {
                     reason: format!("unknown chain {}", t.chain_id.0),
                     related_triggers: vec![t.id],
                 });
+            }
+            if let Match::Keyboard(key) = t.condition {
+                if self.keyboard.is_none() {
+                    return Err(ConfigError::new("keyboard", "Keyboard 設定が必要です"));
+                }
+                if t.enabled
+                    && let Some(prior) = hotkeys.insert(key, t.id)
+                {
+                    return Err(ConfigError {
+                        path: format!("{p}.match"),
+                        reason: "有効なホットキーが重複しています".into(),
+                        related_triggers: vec![prior, t.id],
+                    });
+                }
+                continue;
             }
             if let Match::Midi(filter) = t.condition {
                 if !self.midi.inputs.iter().any(|d| d.id == filter.input_id) {

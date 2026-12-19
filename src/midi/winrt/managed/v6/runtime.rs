@@ -222,7 +222,17 @@ impl Midi {
     pub fn snapshot(&self) -> Value {
         self.editor.try_lock().map(|e|e.midi_status()).unwrap_or_else(|_|self.h.edit(|s,_|json!({"devices":[],"busy":true,"generation":s.config,"owners":s.leases.len(),"watchers":s.inventory.lanes.iter().filter(|l|l.running).count()})))
     }
+    #[cfg(test)]
     pub fn inspect(&self, path: &str, body: &[u8], start: Instant) -> (u16, Value) {
+        self.inspect_for(path, body, start, false)
+    }
+    pub fn inspect_for(
+        &self,
+        path: &str,
+        body: &[u8],
+        start: Instant,
+        keyboard_v1: bool,
+    ) -> (u16, Value) {
         let work = || {
             let mut e = self.editor.try_lock().map_err(|_| Error::Busy)?;
             if e.folder.as_os_str().is_empty() || self.next.lock().unwrap().is_some() {
@@ -243,6 +253,23 @@ impl Midi {
                         json!({"format":FORMAT,"config":null,"applied":e.active.document(Some((&rev,e.salt))),"revision":rev,"generation":e.generation,"pending":true,"disk_error":reason})
                     }
                 };
+                if !keyboard_v1 {
+                    if view["config"].is_null() {
+                        // Keep the disk diagnostic, never expose either document.
+                        view["applied"] = Value::Null;
+                    } else if view["config"].get("keyboard").is_some()
+                        || e.active.raw.keyboard.is_some()
+                    {
+                        return Err(Error::Request);
+                    }
+                }
+                if keyboard_v1 {
+                    for key in ["config", "applied"] {
+                        if view[key].is_object() && view[key].get("keyboard").is_none() {
+                            view[key]["keyboard"] = json!({"enabled":false});
+                        }
+                    }
+                }
                 if e.generation == 0 {
                     view["applied"] = Value::Null;
                     view["pending"] = json!(true);
@@ -251,6 +278,15 @@ impl Midi {
             }
             if self.management.changing() && path == "midi/connect" {
                 return Err(Error::Busy);
+            }
+            if path == "config/validate" {
+                let c: Change<Intent> = serde_json::from_slice(body)?;
+                let disk = e.base(&c.format, &c.base)?;
+                e.check_capability(&disk, Some(c.config), keyboard_v1)?;
+                let mut scope = discovery::Scope::new(self.h.clone());
+                let result = e.validate_change(c, &disk);
+                scope.finish();
+                return result;
             }
             e.request_at(path, body, start)
         };
@@ -264,7 +300,7 @@ impl Midi {
         Ok(d.model.raw)
     }
     pub fn save_without_apply(&self, path: &Path, text: &str) -> io::Result<()> {
-        let _editor = self
+        let editor = self
             .editor
             .try_lock()
             .map_err(|_| io::Error::other("busy"))?;
@@ -272,15 +308,14 @@ impl Midi {
             return Err(io::Error::other("busy"));
         }
         let old = Disk::load(path).map_err(|_| io::Error::other("invalid disk"))?;
-        if !old.model.bindings.is_empty()
-            || ValidatedConfig::from_json(text)
-                .map_err(io::Error::other)?
-                .config()
-                .midi
-                .devices()
-                .next()
-                .is_some()
+        let candidate = ValidatedConfig::from_json(text).map_err(io::Error::other)?;
+        if editor.active.raw.keyboard.is_some()
+            || old.model.raw.keyboard.is_some()
+            || candidate.config().keyboard.is_some()
         {
+            return Err(io::Error::other("Keyboard edits require keyboard_v1"));
+        }
+        if !old.model.bindings.is_empty() || candidate.config().midi.devices().next().is_some() {
             return Err(io::Error::other("MIDI edits require midi_v6"));
         }
         store::save(path, &old, text.as_bytes(), Inject::None, || Ok(()))
@@ -292,6 +327,15 @@ impl Midi {
         path: &Path,
         expected: Option<&str>,
         edit: Option<Edit>,
+    ) -> Result<(ValidatedConfig, String), ApplyError> {
+        self.prepare_for(path, expected, edit, false)
+    }
+    pub fn prepare_for(
+        &self,
+        path: &Path,
+        expected: Option<&str>,
+        edit: Option<Edit>,
+        keyboard_v1: bool,
     ) -> Result<(ValidatedConfig, String), ApplyError> {
         let mut e = self.editor.try_lock().map_err(|_| ApplyError::Busy)?;
         if self.management.changing() {
@@ -305,17 +349,26 @@ impl Midi {
         }
         let (model, picks, revision) = if let Some(edit) = edit {
             let config = serde_json::from_str(&edit.config).map_err(|_| ApplyError::Request)?;
+            e.check_capability(&disk, Some(config), keyboard_v1)
+                .map_err(convert)?;
             let result = e.save(&disk, config, edit.secret).map_err(convert)?;
             loopback::saved(path, &disk, &result.2);
             result
         } else {
+            if expected.is_some() {
+                e.check_capability(&disk, None, keyboard_v1)
+                    .map_err(convert)?;
+            }
             (disk.model, Selections::new(), disk.revision)
         };
         #[cfg(test)]
         let model = simulation::project(&self.h, model);
         if expected.is_some() {
-            *self.saved.lock().unwrap() =
-                Some((revision.clone(), model.document(Some((&revision, e.salt)))));
+            let mut public = model.document(Some((&revision, e.salt)));
+            if keyboard_v1 && public.get("keyboard").is_none() {
+                public["keyboard"] = json!({"enabled":false});
+            }
+            *self.saved.lock().unwrap() = Some((revision.clone(), public));
         }
         let valid = model.raw.clone().validate().map_err(ApplyError::Invalid)?;
         e.pending = Some(revision.clone());

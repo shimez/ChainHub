@@ -244,6 +244,19 @@ fn condition(node: Node) -> Result<Match, ConfigError> {
     let mut o = node.object()?;
     let tag = o.take("mode")?;
     let m = match tag.read::<String>()?.as_str() {
+        "keyboard" => {
+            let key = o.take("key")?;
+            let modifiers = o.take("modifiers")?;
+            let hotkey =
+                keyboard::Hotkey::parse(key.read()?, modifiers.array(|v| v.string_enum())?)
+                    .ok_or_else(|| {
+                        ConfigError::new(
+                            &node.path,
+                            "未対応のキー・予約操作、または修飾キーの重複です",
+                        )
+                    })?;
+            Match::Keyboard(hotkey)
+        }
         "exact" => Match::Exact {
             address: o.read("address")?,
             arguments: o.take("arguments")?.array(value)?,
@@ -507,7 +520,21 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
         receive,
         default_destination,
     })?;
+    let triggers = root.take("triggers")?.array(trigger)?;
+    let keyboard = if root.fields.contains_key("keyboard") {
+        let mut fields = root.take("keyboard")?.object()?;
+        let enabled = fields.read("enabled")?;
+        let settings = fields.finish(keyboard::Settings { enabled })?;
+        (enabled
+            || triggers
+                .iter()
+                .any(|t| matches!(t.condition, Match::Keyboard(_))))
+        .then_some(settings)
+    } else {
+        None
+    };
     let config = RawConfig {
+        keyboard,
         midi: if editor || root.fields.contains_key("midi") {
             midi_settings(root.take("midi")?, editor)?
         } else {
@@ -525,7 +552,7 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
         },
         osc,
         log_mode: root.take("log_mode")?.string_enum()?,
-        triggers: root.take("triggers")?.array(trigger)?,
+        triggers,
         chains: root.take("chains")?.array(chain)?,
     };
     root.finish(config)

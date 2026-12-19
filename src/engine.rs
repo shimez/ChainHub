@@ -96,6 +96,7 @@ pub struct Engine<'a> {
     exiting: bool,
     obs: Option<Arc<obs::Client>>,
     pub midi: Option<Arc<Midi>>,
+    pub keyboard: Option<Arc<crate::keyboard::Keyboard>>,
     pending_midi: BTreeMap<(Instant, u64), Ticket>,
     settings: u64,
     wait_id: u64,
@@ -124,6 +125,7 @@ impl<'a> Engine<'a> {
             exiting: false,
             obs: None,
             midi: None,
+            keyboard: None,
             pending_midi: BTreeMap::new(),
             settings: 0,
             wait_id: 0,
@@ -449,6 +451,9 @@ impl<'a> Engine<'a> {
         self.schedule(run, log);
     }
     pub fn stop(&mut self, reason: &str, exiting: impl Fn() -> bool, log: &mut Log) {
+        if let Some(k) = &self.keyboard {
+            k.invalidate();
+        }
         for key in self.pending_midi.values() {
             self.cancel_midi(&self.runs[&key.chain], log);
         }

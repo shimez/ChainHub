@@ -1,4 +1,5 @@
-import {api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
+import {keyboardApi as api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
+import * as Keyboard from "./keyboard.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
 import {obs,obsChoices,voices,midiFields,midiMatch,limits,midiAction} from "./config.js";
 import * as OBS from "./obs.js";
@@ -128,7 +129,7 @@ function updateBar(note) {
   const message = dirty ? "未保存の変更あり" : pending ? "保存済み・未適用" : "変更なし";
   $("#message").innerHTML = icon(dirty || pending ? "edit" : "check") +
     esc(note || (draft ? message : "設定未取得"));
-  $("#retry").hidden = !(pending || stopped) || dirty || !saved;
+  $("#retry").hidden = !(pending || stopped || appliedSettings?.keyboard.enabled) || dirty || !saved;
   $("#discard").disabled = $("#save").disabled = busy || unsupported || !dirty;
   $("#retry").disabled = busy || unsupported;
   $("#refresh").disabled = $("#status").disabled = busy;
@@ -150,7 +151,7 @@ function sidebar() {
     ${draft[tab].map(item => `<button class="list-item" data-action="select:${item.id}" ${item === current() ? "aria-current=true" : ""}>
       ${icon(tab)}<span><b>${esc(title(item,draft[tab]))}</b><small>${chains
         ? `${item.actions.length || "No"} Action${item.actions.length === 1 ? "" : "s"} · ${item.mode}`
-        : `${item.enabled ? "有効" : "無効"} · ${item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span>${icon("right")}</button>`).join("")}
+        : `${item.enabled ? "有効" : "無効"} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span>${icon("right")}</button>`).join("")}
     ${button("new",chains ? "Chainを追加" : "Triggerを追加","plus","add")}</aside>`;
 }
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
@@ -323,8 +324,9 @@ function chainInputs(c,calls) {
   for (const id of origins) for(const {caller} of calls.get(id)??[]) origins.add(caller.id);
   const sources=draft.triggers.filter(t=>origins.has(t.target) && t.enabled);
   const messages=new Set(sources.filter(t=>t.kind==="MIDI").map(t=>t.message));
-  if(!messages.size) return "";
-  return `<div class="osc-hint">Input Argument（MIDIはすべてInt32）${sources.length>1 || origins.size>1 ? " · 起動元ごとに確認してください" : ""}
+  const keyboard=sources.some(t=>t.kind==="Keyboard") ? `<p class="hint">Keyboard 起動時は受信引数がないため、Input Argument を参照するとエラーになります。</p>` : "";
+  if(!messages.size) return keyboard;
+  return keyboard+`<div class="osc-hint">Input Argument（MIDIはすべてInt32）${sources.length>1 || origins.size>1 ? " · 起動元ごとに確認してください" : ""}
 ${[...messages].map(msg=>`${voices[msg][0]} → ${argumentHint(msg)}`).join("\n")}${sources.some(t=>t.kind==="OSC") ? "\nOSC起動時は受信した引数を使用します。" : ""}</div>`;
 }
 function inputHint(t) {
@@ -354,13 +356,24 @@ function midiTrigger(t) {
     }).join("")}
     <div class="osc-hint">Input Argument（すべてInt32）\n${argumentHint(t.message)}</div>`;
 }
+function keyboardTrigger(t){
+  return `<h3 class="rule">ホットキー</h3>
+    <div class="fields">${field(t,"key","主キー",Keyboard.keys)}
+    <div class="pills">${Keyboard.modifiers.map(m=>`<label class="choice"><input type="checkbox" data-modifier="${m}" ${t.modifiers.includes(m)?"checked":""}>${Keyboard.label(m)}</label>`).join("")}</div></div>
+    <div class="pills">${button("capture","直接登録","edit")}<strong>${esc(Keyboard.combination(t))}</strong></div>
+    <p class="hint">${Keyboard.reserved(t.key,t.modifiers)?"予約操作です。別の組み合わせを選択してください。":""}
+    ${draft.settings.keyboard.enabled?"":"起動には Settings で Keyboard を有効にしてください。"}
+    左右の修飾キーは区別せず完全一致で判定します。実行先が違っても同じ有効な組み合わせは登録できません。</p>
+    <p class="hint">通常入力は止まりません。他アプリのショートカットも動作します。パスワード入力中にも反応するため、単独文字や普段の操作との重複は避けてください。Win・F12・IME・配列依存記号は対象外です。テンキーは NumLock により移動キー扱いになる場合があります。AltGr は Ctrl + Alt と競合する場合があります。</p>
+    <div class="osc-hint">Keyboard は受信引数なしで起動します。Input Argument の参照はエラーになります。</div>`;
+}
 function triggerEditor(t) {
   const targets = draft.chains.map(c => [c.id,title(c,draft.chains)]);
   if (!t.target) targets.unshift(["","Chainを選択"]);
   return `<div class="row"><h2>Triggerの編集</h2><span class="push"></span>${tool("copyTrigger","Triggerを複製","duplicate")}${tool("delete","Triggerを削除","trash")}</div>
     ${field(t,"enabled","有効")}${field(t,"name","Trigger名")}
-    ${field(t,"kind","Trigger種別",["OSC","MIDI"])}
-    ${t.kind==="MIDI" ? midiTrigger(t) : `
+    ${field(t,"kind","Trigger種別",["OSC","MIDI","Keyboard"])}
+    ${t.kind==="Keyboard" ? keyboardTrigger(t) : t.kind==="MIDI" ? midiTrigger(t) : `
     <div class="fields identity">${field(t,"address","OSC Address")}${field(t,"mode","判定モード",["Exact Match","Address Only"])}</div>
     ${t.mode === "Exact Match" ? argumentsEditor(t,true) : '<p class="hint">引数に関係なくAddressのみで判定します。</p>'}`}
     <h3 class="rule">実行先</h3>${field(t,"target","Action Chain",targets)}
@@ -742,9 +755,16 @@ function settingsEditor(s) {
     <p class="hint">Destination Overrideを使用していないすべてのOSC Actionに反映されます。</p>
     ${OBS.settings(s.obs,field)}
     ${midiEditor(s.midi)}
+    <h3 class="rule">Keyboard</h3>${field(s.keyboard,"enabled","Keyboard Trigger を有効にする")}
+    <p class="hint">有効な登録がある場合だけ、他アプリの操作中も押下を判定します。通常入力やショートカットは止まりません。単独キーは文字入力中にも反応するため注意してください。</p>
+    <p class="osc-hint" id="keyboard-state"></p>
+    <p class="hint">登録済みは最後の確認結果です。Windows による監視の解除は検出できない場合があります。反応しない場合は設定を再適用してください。</p>
+    <p class="hint">旧版に戻す前に設定を退避し、Keyboard を無効にして Keyboard Trigger をすべて削除し、保存してください。</p>
     <h3 class="rule">Logging</h3>${field(s,"log","ログレベル",["Normal","Debug"])}</section>`;
 }
 function obsStatus() {
+  const keyboard=$("#keyboard-state");
+  if(keyboard) keyboard.textContent=Keyboard.diagnostic(runtime?.keyboard);
   midiStatus();
   if (tab === "settings" && draft) OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
 }
@@ -860,6 +880,11 @@ $("nav").onclick = e => {
   }
 };
 main.oninput = e => {
+  if(e.target.dataset.modifier){
+    current().modifiers=Keyboard.modifiers.filter(m=>main.querySelector(`[data-modifier="${m}"]`).checked);
+    render();
+    return;
+  }
   if (e.target.dataset.port) {
     picked.set(e.target.dataset.port,e.target.value);
     pickerAction(e.target);
@@ -885,7 +910,8 @@ main.oninput = e => {
     const t=current();
     if(obj===t && key==="kind"){
       const {id,name,target,enabled}=t;
-      draft.triggers[draft.triggers.indexOf(t)]=t.kind==="MIDI" ?
+      draft.triggers[draft.triggers.indexOf(t)]=t.kind==="Keyboard" ?
+        {id,name,target,enabled,kind:"Keyboard",key:"K",modifiers:["ctrl"]} : t.kind==="MIDI" ?
         {id,name,target,enabled,kind:"MIDI",input:draft.settings.midi.inputs[0]?.id??"",message:"note_on",conditions:midiMatch("note_on")} :
         trigger(id,name,"/",target,enabled);
     } else if(obj===t && key==="message") {
@@ -935,6 +961,14 @@ main.onclick = e => {
   const i = Number(id), item = tab === "settings" ? null : current();
   if (["ports","connections","register","choose","manualPort","removePort","retryPort"].includes(action)) return editMidi(action,id,position);
   switch (action) {
+    case "capture": {
+      const before=base;
+      return Keyboard.capture(base.generation,choice=>{
+        if(before!==base||tab!=="triggers"||current()!==item||item.kind!=="Keyboard"||busy)return;
+        Object.assign(item,choice);
+        render();
+      },notice);
+    }
     case "value": {
       const path=target.closest(".card").dataset.index,a=at(path),s=parameters(a)[i];
       return editValue(s,a.kind,indexScope(a,parentPath(path)),esc,()=>{
@@ -1252,6 +1286,7 @@ async function status(details = false) {
     if (details) showDialog("動作状態", [
       `${reception} ${address}`, phase, s.busy ? "設定処理中" : "",
       OBS.diagnostic(s),
+      Keyboard.diagnostic(s.keyboard),
       s.midi?.action_error ? `直近のMIDI Action診断：${s.midi.action_error}` : "",
       `実行中の起点Chain：${s.active}（内部呼び出しを除く）`,
       `OSC受信：${s.received}（不正：${s.invalid}）`,
@@ -1276,9 +1311,9 @@ async function load() {
   busy = true;
   updateBar("設定を取得中…");
   try {
-    const view = await api("config");
     // Never bind an older draft to a new revision on a partial decode failure.
     unsupported = true;
+    const view = await api("config");
     if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
     if (view.format !== format) throw new Error("未対応の設定形式です。");
     {++searchNumber;ports=null;migration=view.migration;}
@@ -1352,6 +1387,10 @@ function inputIssue(item, key, message, names) {
       return issue("target",item.target ? `${label}のChainが存在しません。選び直してください。` : `${label}のChainを選択してください。`);
     }
     case "match":
+      if(item.kind==="Keyboard")return {
+        ...issue("key",names.length ? `有効なホットキーが重複しています。組み合わせを変更するか、一方を無効にしてください。関連Trigger：${names.join("、")}` : message),
+        duplicate:names.length>0
+      };
       if (message === "duplicate enabled trigger") return {
         ...issue(item.kind==="MIDI" ? "message" : "address",`同じ条件・実行先の有効なTriggerが重複しています。条件や実行先を変更するか、一方を無効にしてください。関連Trigger：${names.join("、")}`),
         duplicate:true
@@ -1446,7 +1485,7 @@ async function submit(retry) {
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await (retry ? api("config/reapply",JSON.stringify({format,base})) : OBS.post("config/apply",change));
+      result = await (retry ? api("config/reapply",JSON.stringify({format,base})) : OBS.post("config/apply",change,api));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
         // Inspect but never rebase or replay an ambiguous publication.
