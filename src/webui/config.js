@@ -171,7 +171,7 @@ export function decode(config) {
       args:t.match.arguments?.map(readValue) ?? []
     })),
     settings:{
-      keyboard:config.keyboard && {...config.keyboard},
+      keyboard:config.keyboard && {enabled:config.triggers.some(t=>t.match.mode==="keyboard") && config.keyboard.enabled},
       midi:{...config.midi,default_output_id:config.midi.default_output_id ?? ""},
       obs:{...config.obs,port:String(config.obs.port)},
       receive:receive.interface === "local_only" ? "Local Only" : "All Interfaces",
@@ -247,7 +247,8 @@ export function encode(draft) {
   const s = draft.settings;
   return {
     schema_version:1,
-    keyboard:s.keyboard && {enabled:s.keyboard.enabled},
+    // Preserve the legacy field only for wire compatibility. No runtime gate.
+    keyboard:s.keyboard && {enabled:draft.triggers.some(t=>t.kind==="Keyboard") && s.keyboard.enabled},
     midi:{...s.midi,default_output_id:s.midi.default_output_id || null},
     obs:endpoint(s.obs),
     osc:{

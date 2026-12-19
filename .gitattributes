@@ -1,0 +1,3 @@
+# Preserve approved source hashes and derived icon bytes on Windows checkouts.
+/assets/icons/** -text
+/licenses/Lucide-LICENSE.txt -text

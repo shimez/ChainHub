@@ -174,12 +174,13 @@ async fn serve(
 }
 
 fn router(session: Arc<Session>, api: api::Api) -> Router {
-    editor(
-        session,
-        api.routes(),
-        concat!("const format = 'midi_v6';\n", include_str!("webui/app.js")),
-    )
+    editor(session, api.routes(), EDITOR_JS)
 }
+const EDITOR_JS: &str = concat!(
+    "const format = 'midi_v6';\n",
+    include_str!("../assets/icons/web.js"),
+    include_str!("webui/app.js")
+);
 fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
     let public = Router::new()
         .route("/", get(async || Html(include_str!("webui/entry.html"))))
@@ -265,7 +266,7 @@ pub(crate) fn isolated_editor(host: String, token: uuid::Uuid, routes: Router) -
             bearer: format!("Bearer {token}"),
         }),
         routes,
-        concat!("const format = 'midi_v6';\n", include_str!("webui/app.js")),
+        EDITOR_JS,
     )
 }
 

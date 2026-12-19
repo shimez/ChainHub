@@ -1,0 +1,50 @@
+{
+  "colors": {
+    "light": "#334155",
+    "dark": "#D1D5DB"
+  },
+  "physical_px": [
+    16,
+    20,
+    24,
+    32
+  ],
+  "format": "PNG RGBA straight alpha; decode and premultiply for DIB",
+  "items": [
+    {
+      "semantic_id": "diagnostics",
+      "label": "Status Details",
+      "source_svg": "svg/square-activity.svg"
+    },
+    {
+      "semantic_id": "open-webui",
+      "label": "Open WebUI",
+      "source_svg": "svg/globe.svg"
+    },
+    {
+      "semantic_id": "reload-config",
+      "label": "Reload Configuration",
+      "source_svg": "svg/refresh-cw.svg"
+    },
+    {
+      "semantic_id": "open-config-folder",
+      "label": "Open Configuration Folder",
+      "source_svg": "svg/folder-cog.svg"
+    },
+    {
+      "semantic_id": "open-log-folder",
+      "label": "Open Log Folder",
+      "source_svg": "svg/folder-open.svg"
+    },
+    {
+      "semantic_id": "stop",
+      "label": "Stop All Chains",
+      "source_svg": "svg/square.svg"
+    },
+    {
+      "semantic_id": "exit",
+      "label": "Exit",
+      "source_svg": "svg/power.svg"
+    }
+  ]
+}

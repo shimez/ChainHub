@@ -25,11 +25,51 @@ impl Keyboard {
 fn fixture(modifiers: &[&str], actions: Value) -> ValidatedConfig {
     let mut raw = json!(RawConfig::default());
     let root = Uuid::new_v4();
-    raw["keyboard"] = json!({"enabled":true});
+    // A legacy global Off must not inhibit an individually enabled trigger.
+    raw["keyboard"] = json!({"enabled":false});
     raw["chains"] = json!([{"id":root,"name":"test","retrigger":"restart","actions":actions}]);
     raw["triggers"] = json!([{"id":Uuid::new_v4(),"name":"test","enabled":true,"chain_id":root,
         "match":{"mode":"keyboard","key":"K","modifiers":modifiers}}]);
     ValidatedConfig::from_json(&raw.to_string()).unwrap()
+}
+#[test]
+fn only_published_rows_control_monitoring() {
+    let keyboard = Keyboard::new();
+    let cfg = fixture(&[], json!([]));
+    let mut raw = json!(cfg.config());
+    for (generation, global, row) in [
+        (1, true, false),
+        (2, false, true),
+        (3, true, true),
+        (4, false, false),
+    ] {
+        raw["keyboard"]["enabled"] = json!(global);
+        raw["triggers"][0]["enabled"] = json!(row);
+        let next = ValidatedConfig::from_json(&raw.to_string()).unwrap();
+        let old = keyboard.snapshot();
+        let epoch = keyboard.gate.epoch.load(SeqCst);
+        keyboard.prepare(&next, generation).unwrap();
+        assert_eq!(keyboard.snapshot(), old);
+        keyboard.publish(generation);
+        let state = keyboard.snapshot();
+        assert_eq!(state["count"], u8::from(row));
+        assert_eq!(state["state"], if row { "registered" } else { "empty" });
+        let new_epoch = keyboard.gate.epoch.load(SeqCst);
+        assert_eq!(new_epoch & 1, u64::from(row));
+        if epoch & 1 == 1 {
+            assert_ne!(epoch, new_epoch);
+        }
+    }
+    keyboard.prepare(&cfg, 5).unwrap();
+    keyboard.publish(5);
+    raw["triggers"] = json!([]);
+    let removed = ValidatedConfig::from_json(&raw.to_string()).unwrap();
+    assert!(removed.config().keyboard.is_none());
+    keyboard.prepare(&removed, 6).unwrap();
+    assert_eq!(keyboard.snapshot()["count"], 1);
+    keyboard.publish(6);
+    assert_eq!(keyboard.snapshot()["state"], "empty");
+    assert_eq!(keyboard.gate.epoch.load(SeqCst) & 1, 0);
 }
 fn event(vk: u8, down: bool) -> Event {
     Event {
@@ -188,7 +228,7 @@ async fn capture_timeout_without_browser_end() {
     let k = Keyboard::new();
     let cfg = fixture(&[], json!([]));
     k.prepare(&cfg, 1).unwrap();
-    k.publish(1, true);
+    k.publish(1);
     let token = k.begin(1).unwrap();
     assert_eq!(k.snapshot()["state"], "registering");
     k.control.lock().unwrap().lease = Some((token, Instant::now()));
@@ -239,7 +279,7 @@ async fn queue_epoch_capture_and_engine_boundary() {
     let mut engine = Engine::new(&cfg);
     engine.keyboard = Some(keyboard.clone());
     keyboard.prepare(&cfg, 1).unwrap();
-    keyboard.publish(1, true);
+    keyboard.publish(1);
     let submit = || {
         keyboard.gate.submit(Ticket {
             generation: 1,

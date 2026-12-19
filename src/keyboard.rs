@@ -63,7 +63,6 @@ struct Control {
     expiry: Option<tokio::task::AbortHandle>,
     runtime: Option<tokio::runtime::Handle>,
     generation: u64,
-    enabled: bool,
     exiting: bool,
 }
 
@@ -117,10 +116,7 @@ impl Keyboard {
         log: &mut Log,
     ) {
         let raw = config.config();
-        if t.generation != generation
-            || t.epoch & 1 == 0
-            || !raw.keyboard.is_some_and(|k| k.enabled)
-        {
+        if t.generation != generation || t.epoch & 1 == 0 {
             return;
         }
         if let Some(row) = raw.triggers.get(t.index)
@@ -213,10 +209,9 @@ impl Keyboard {
             }
         }
     }
-    pub fn publish(&self, generation: u64, enabled: bool) {
+    pub fn publish(&self, generation: u64) {
         let mut c = self.control.lock().unwrap();
         c.generation = generation;
-        c.enabled = enabled;
         c.lease = None;
         if let Some(task) = c.expiry.take() {
             task.abort();
@@ -270,8 +265,6 @@ impl Keyboard {
             "release_unconfirmed"
         } else if c.lease.is_some() {
             "registering"
-        } else if !c.enabled {
-            "off"
         } else if c.active.is_none() {
             "empty"
         } else if !cfg!(test) && (c.worker.is_none() || self.gate.failed.load(SeqCst)) {

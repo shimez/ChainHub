@@ -1,0 +1,39 @@
+﻿既存,表示箇所・意味,実装元,対応先・判断
+MIDI,"MIDI Actionカード・追加候補:289,912",app.js:24,midi
+OBS,"OBS Actionカード・追加候補:289,912",app.js:25,obs
+chains,"Action Chainsナビ・行／呼出先・実行先編集:104,152,380,824",app.js:26,chain
+triggers,"Triggersナビ・行／起動元参照:152,318,824",app.js:27,trigger
+settings,Settingsナビ:824,app.js:28,settings
+search,利用可能なポートを検索:437,app.js:29,search
+refresh,"接続状態更新・再接続要求・ペア再確認・自動起動再確認:438,447-525,683,768",app.js:30,refresh / reconnect / reload-config
+plus,"Chain・Trigger・引数・Action（Loop内含む）・機器追加・ペア一時作成・補完:155,223-237,259-278,314,411-434,685-686",app.js:31,add
+right,一覧から選択:154,app.js:31,choose
+down,"展開・ヘッダ状態詳細:295,1354",app.js:31,expand
+up,折り畳む:295,app.js:31,collapse
+moveUp,"引数・Action上へ:231,293",app.js:32,move-up
+moveDown,"引数・Action下へ:232,294",app.js:32,move-down
+grip,ドラッグ:286,app.js:33,drag
+duplicate,"Action・Loop全体・Trigger複製:292,373",app.js:34,duplicate
+OSC,"OSC Actionカード・追加候補:289,912",app.js:35,osc
+Wait,"Wait Actionカード・追加候補:289,912",app.js:36,wait
+Stop All Chains,"Stop All Chains Actionカード・追加候補:289,912",app.js:37,stop
+Call Chain,"Call Chain Actionカード・追加候補:289,912／呼出元:316",app.js:38,chain
+Loop,"Loop Actionカード・追加候補:289,912",app.js:39,loop
+trash,"Action・Chain・Trigger・登録・ペア削除:297,302-307,373,423,687",app.js:40,delete
+close,"引数削除・管理のみ解除:233,688",app.js:41,delete / unmanage / close
+check,未編集・非pending時の状態欄:130,app.js:41,success / unknown / busy（状態判定による）
+save,全体保存・適用:1645,app.js:42,save
+edit,"未保存・未適用とKeyboard直接登録:130,363",app.js:43,edit / keyboard
+(x),値の参照・変換編集／ダイアログ見出し,"values.js:3,76; app.js:214",既存維持（値参照専用）
+変換グラフ,Linearの変換方向・プレビュー,"values.js:60,89-104",既存維持（図）
+Ch PNG,ヘッダ36・About 80,index.html:13; app.js:1268,既存ブランド維持
+favicon,接続・編集ページ,entry.html:7; index.html:7,既存ブランド維持
+Ch ICO,exe、通知領域・通知,main.rs:140-233; build.rs,既存ブランド維持
+状態点,OSC受信状態・障害,style.css:48-49,既存維持（文字併記）
+挿入線・点,Actionドロップ位置,style.css:110-114,既存維持（位置ガイド）
+⇅,変換出力を反転,values.js:61,既存文字維持（変換反転）
+↗,Aboutプロジェクトリンク,app.js:1271,external-link
+→,送信先・経路・変換・説明,source-sites.csv参照,既存文字維持（方向・文中記号）
+標準開閉印,診断・経路・出典・登録編集,source-sites.csvのsummary,標準維持（独自表示時はexpand / collapse）
+標準フォーム,選択矢印・チェック・検索等,field、input、select,標準維持
+サブメニュー印,Status Details,src/menu.rs:34,Windows標準維持

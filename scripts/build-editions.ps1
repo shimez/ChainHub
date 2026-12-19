@@ -109,6 +109,16 @@ try {
         if ((CleanHead) -cne $head -or (Get-FileHash Cargo.lock).Hash -ne $lock) { throw 'Source changed' }
         $exe = Get-Item "$dir\$target\release\chainhub.exe"
         CheckImage $exe.FullName $edition $version $head "$bin\dumpbin.exe" "$dir\pe.txt"
+        # Both edition roots carry the same notices and complete license tree.
+        if ((Get-FileHash licenses/Lucide-LICENSE.txt).Hash -ne '3C57143F22DAC950EFEBF84002E360BBA5458C7B90FE583B0667AAAEF1A7256E') {
+            throw 'Lucide license differs from the approved original'
+        }
+        Copy-Item LICENSE,THIRD-PARTY-NOTICES.md,licenses -Destination $dir -Recurse
+        foreach ($file in 'THIRD-PARTY-NOTICES.md','licenses/Lucide-LICENSE.txt') {
+            if ((Get-FileHash "$dir/$file").Hash -ne (Get-FileHash $file).Hash) {
+                throw "License mismatch: $file"
+            }
+        }
         $fingerprints = @(Get-ChildItem "$dir\$target\release\.fingerprint\chainhub-*\bin-chainhub.json")
         if ($fingerprints.Count -ne 1) { throw 'Ambiguous feature provenance' }
         $actual = (Get-Content $fingerprints[0] -Raw | ConvertFrom-Json).features

@@ -5,6 +5,16 @@ const types={int32:"Int32",float32:"Float32",bool:"Bool"};
 const modes={cast:"Cast · 型変換",linear:"Linear · 範囲変換",bool:"Bool · 条件判定"};
 const numeric=["int32","float32"];
 
+export function waitTime({source,value}) {
+  if (source!=="Fixed Value" || !/^[1-9]\d{0,6}$/.test(value)) return "";
+  const ms=Number(value);
+  if (ms>3600000) return "";
+  const hours=Math.floor(ms/3600000);
+  const minutes=Math.floor(ms/60000)%60;
+  const seconds=(ms%60000)/1000;
+  return (hours?`${hours}時間`:"")+(minutes?`${minutes}分`:"")+(seconds?`${seconds}秒`:"");
+}
+
 export function reference({v,unit}) {
   if (v.source==="Loop Index") return v.source;
   const f=v.convert;
@@ -81,7 +91,7 @@ export function editValue(s,action,scope,esc,commit) {
         `<p class="hint">${scope?`Loop ${scope} の現在の反復番号を使います（1 始まり）。`:"参照範囲外です。指定方法を変更してください。"}</p>`:
         `<p class="hint">動的指定を解除し、元の入力欄で値を直接編集します。</p>`}
       <div role="alert" class="fxerror" hidden></div>
-      <div class="row end"><button class="push cancel">キャンセル</button><button class="primary commit">${source==="Fixed Value"?"固定値に戻す":"決定"}</button></div>`;
+      <div class="row end"><button class="push cancel">取消</button><button class="primary commit">${source==="Fixed Value"?"固定値に戻す":"決定"}</button></div>`;
     update();
     if (focus) q(focus)?.focus({preventScroll:true});
   }

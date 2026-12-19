@@ -73,7 +73,7 @@ export function confirmStructure(change,finish) {
     <form method="dialog" class="row">
       <button value="keep" class="primary" autofocus>Addressのみ変更</button>
       <button value="replace">推奨構成に置き換える</button>
-      <button value="cancel">キャンセル</button>
+      <button value="cancel">取消</button>
     </form>`;
   dialog.querySelector("p").textContent = change.confirmation;
   dialog.onclose = () => {
@@ -91,7 +91,7 @@ export function openPicker(action,onSelect) {
   dialog.setAttribute("aria-labelledby","picker-title");
   dialog.innerHTML = `
     <div class="row"><h2 id="picker-title">VRChat OSC Address</h2>
-      <button class="push mini">キャンセル</button></div>
+      <button class="push mini">取消</button></div>
     <div class="picker-search">
       <input type="search" aria-label="OSC Addressを検索" placeholder="検索：ジャンプ、Voice、/usercamera/…" autofocus>
       <select aria-label="カテゴリ"><option value="">すべてのカテゴリ</option></select>

@@ -49,7 +49,7 @@ export async function capture(generation,apply,notice){
   box.innerHTML=`<h2>ホットキーを直接登録</h2>
     <p class="hint">登録中は Keyboard Trigger の受付だけを最大30秒間停止します。通常入力と他アプリのショートカットは有効です。</p>
     <p tabindex="0" class="osc-hint" role="status">受付停止を確認中…</p>
-    <div class="row"><button disabled>編集案に反映</button><button class="plain">取消</button></div>`;
+    <div class="row"><button class="primary" disabled>編集案に反映</button><button class="plain">取消</button></div>`;
   const pad=box.querySelector("[role=status]");
   const [ok,cancel]=box.querySelectorAll("button");
   const until=performance.now()+29500;

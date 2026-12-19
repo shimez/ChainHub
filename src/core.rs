@@ -804,10 +804,7 @@ impl Lifecycle {
             state.obs = self.obs.monitor();
             state.obs_failure = None;
             state.applied = Some(config.clone());
-            status.keyboard.publish(
-                self.generation,
-                config.config().keyboard.is_some_and(|k| k.enabled),
-            );
+            status.keyboard.publish(self.generation);
             state.phase = self.phase.clone();
             status.config_busy.store(false, Ordering::Release);
         }

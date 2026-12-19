@@ -46,14 +46,14 @@ export function post(path,data,send=api) {
     password.value = "";
   }
 }
-export function settings(o,field) {
+export function settings(o,field,icon) {
   return `<h3 class="rule">OBS WebSocket <span class="count">編集中</span></h3>
     ${field(o,"enabled","OBSを有効にする")}
     <div class="fields">${field(o,"ip","OBS IPv4")}${field(o,"port","OBSポート（1～65,535）")}
     ${field(secret,"action","パスワード",[["keep","保存済みを維持"],["replace","設定・変更"],["delete","削除"]])}</div>
     <label id="password-slot" ${secret.action === "replace" ? "" : "hidden"}>新しいパスワード（送信後に消去）</label>
     <p class="call-error" id="secret-warning"></p>
-    <div class="row"><button class="mini" data-action="probe">編集先を接続テスト</button>
+    <div class="row"><button class="mini" data-action="probe">${icon("connect")}編集先を接続テスト</button>
       <small>保存・適用なし · ws://（同一PCまたは信頼できるLAN）</small></div>
     <p id="probe-result" role="status"></p>
     <details id="probe-missing" hidden><summary>非対応Requestの詳細</summary><div></div></details>
@@ -115,7 +115,7 @@ export function editor(a,path,field,button,values) {
   const c = obsChoices[a.selected], container = c.params.container_type;
   const options = obsChoices.map((v,i) => [String(i),String(i) === a.selected ? operation(a) : v.label]);
   let html = field(a,"selected","OBS操作",options);
-  const pick = category => button(`candidates:${path}:${category}`,"候補一覧",null,"mini");
+  const pick = category => button(`candidates:${path}:${category}`,"候補一覧","search","mini");
   if (container) {
     const group = container === "group";
     html += `<div class="fields">
@@ -162,7 +162,7 @@ export function candidates(a,category,base,applied,editing,commit) {
   dialog.innerHTML = `<h2>${titles[category]}の候補</h2><div class="obs-status"></div>
     <div class="row"><input aria-label="候補を検索" placeholder="候補を検索"><button class="mini">一覧を取得</button></div>
     <div class="hint" role="status"></div><div class="picker-results"></div>
-    <div class="row"><small>候補にない値も手入力できます。</small><button class="push">キャンセル</button></div>`;
+    <div class="row"><small>候補にない値も手入力できます。</small><button class="push">取消</button></div>`;
   document.body.append(dialog);
   const [fetchList,close] = dialog.querySelectorAll("button");
   const search = dialog.querySelector("input"), results = dialog.querySelector(".picker-results");

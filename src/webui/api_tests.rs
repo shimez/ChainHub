@@ -118,7 +118,8 @@ async fn drive_browser(simulate: bool, keyboard: bool) {
         let disk: Value =
             serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();
         assert_eq!(status.configuration().0, 3);
-        assert_eq!(disk["keyboard"]["enabled"], true);
+        assert_eq!(disk["keyboard"]["enabled"], false);
+        assert_eq!(disk["triggers"][0]["enabled"], true);
         assert_eq!(
             disk["triggers"][0]["match"],
             json!({"mode":"keyboard","key":"Q","modifiers":["alt"]})
@@ -751,7 +752,7 @@ async fn keyboard_negotiation_and_failed_publication() {
             call_with(&app, path, Some(missing.to_string()), 400, true).await;
         }
         assert_eq!(fs::read_to_string(&file).unwrap(), initial.to_string());
-        body["config"]["keyboard"]["enabled"] = json!(true);
+        body["config"]["keyboard"]["enabled"] = json!(false);
         body["config"]["chains"] =
             json!([{"id":root,"name":"root","retrigger":"ignore","actions":[]}]);
         body["config"]["triggers"] = json!([{"id":id,"name":"key","enabled":true,"chain_id":root,
@@ -781,6 +782,7 @@ async fn keyboard_negotiation_and_failed_publication() {
         assert_eq!(current["generation"], 2);
         assert_eq!(current["applied"], current["config"]);
         assert_eq!(current["config"]["triggers"][0]["id"], json!(id));
+        assert_eq!(status.keyboard.snapshot()["count"], 1);
         call_with(
             &app,
             capture,

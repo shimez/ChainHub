@@ -36,3 +36,18 @@ The Rust Project Developers and other contributors. Reference toolchain: [Rust 1
 The Microsoft toolchain and Windows SDK are not under ChainHub's MIT license. The executable uses dynamic CRT linkage; startup code linked into an executable is distinct from separately installed runtime files. See the [Visual Studio terms](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/), [redistribution list](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution) and [Windows SDK list](https://learn.microsoft.com/en-us/legal/windows-sdk/redist). These references are not a grant of executable redistribution rights.
 
 利用者が別途導入する [Visual C++ Redistributable](https://learn.microsoft.com/ja-jp/cpp/windows/latest-supported-vc-redist) と、任意の [Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases) は各提供元の条件に従います。インストーラー、VCランタイムDLL、`midi.exe`、Tools付属の `Windows.Devices.Midi2.dll` は同梱しません。OBS Studio、VRChat等は接続先・利用例であり、同梱や各社による推奨を意味しません。
+
+## Lucide Icons 0.544.0
+
+Source: https://github.com/lucide-icons/lucide/tree/ec567e59fc3be92f82bbb4724d6db4a7992a9f4d
+
+ISC License; MIT License for portions derived from Feather.
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2023 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2025.
+Copyright (c) 2013-2023 Cole Bemis
+
+The WebUI uses inline SVG icons with display size and color styling.
+Tray menu images are rasterized derivatives of the SVGs for light and dark backgrounds.
+WebUIではSVGを埋め込み、表示寸法と色を指定しています。トレイメニューには明暗背景用に描画した派生画像を使用しています。
+
+Full copyright, permission and warranty notices / 著作権表示・許諾文・免責条項の全文：
+[licenses/Lucide-LICENSE.txt](licenses/Lucide-LICENSE.txt)

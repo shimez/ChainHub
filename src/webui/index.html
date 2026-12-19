@@ -24,6 +24,7 @@
   <footer>
     <div class="wrap bar">
       <div id="message" role="status"></div>
+      <button id="inspect" class="push" hidden>現在の状態を確認</button>
       <button id="retry" class="push" hidden>保存済み設定を再適用</button>
       <button id="discard" class="push" disabled>変更を破棄</button>
       <button id="save" class="primary" disabled>保存・適用</button>
@@ -33,7 +34,7 @@
     <h2 id="question"></h2>
     <div id="description"></div>
     <form method="dialog" class="row">
-      <button value="cancel" class="push">キャンセル</button>
+      <button value="cancel" class="push">取消</button>
       <button value="ok" class="primary">OK</button>
     </form>
   </dialog>

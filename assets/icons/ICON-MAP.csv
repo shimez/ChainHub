@@ -1,0 +1,51 @@
+﻿category,semantic_id,lucide_name,label,usage,svg
+機能・ナビゲーション,osc,radio,OSC,送受信・Action・Trigger種別／Settings OSC,svg/radio.svg
+機能・ナビゲーション,midi,music,MIDI,MIDI Action・Trigger種別／Settings MIDI,svg/music.svg
+機能・ナビゲーション,obs,video,OBS,OBS Action／Settings OBS,svg/video.svg
+機能・ナビゲーション,keyboard,keyboard,Keyboard,Keyboard Trigger種別・直接登録・診断,svg/keyboard.svg
+機能・ナビゲーション,wait,timer,Wait,待機Action,svg/timer.svg
+機能・ナビゲーション,loop,repeat,Loop,繰り返しAction・開始／終了,svg/repeat.svg
+機能・ナビゲーション,chain,link,Chain / Call Chain,一覧・参照先・Call Chain Action,svg/link.svg
+機能・ナビゲーション,trigger,zap,Trigger,Triggersナビ・起動元参照,svg/zap.svg
+機能・ナビゲーション,stop,square,Stop,停止Action／トレイ全停止（ラベルで対象を区別）,svg/square.svg
+機能・ナビゲーション,settings,settings,Settings / General,設定ナビ・一般設定,svg/settings.svg
+機能・ナビゲーション,diagnostics,square-activity,Diagnostics,診断・状態詳細,svg/square-activity.svg
+編集・基本操作,add,plus,追加,Chain・Trigger・Action・引数・登録・作成（対象名必須）,svg/plus.svg
+編集・基本操作,edit,pencil,編集,編集・未保存,svg/pencil.svg
+編集・基本操作,duplicate,copy,複製,Action・Loop・Trigger複製,svg/copy.svg
+編集・基本操作,delete,trash-2,削除,登録・Chain・Trigger・Action・引数・ペア削除,svg/trash-2.svg
+編集・基本操作,move-up,arrow-up,上へ移動,引数・Action,svg/arrow-up.svg
+編集・基本操作,move-down,arrow-down,下へ移動,引数・Action,svg/arrow-down.svg
+編集・基本操作,drag,grip-vertical,ドラッグ,並べ替えハンドル,svg/grip-vertical.svg
+編集・基本操作,move-to,arrow-right-to-line,移動先指定,階層／移動先選択,svg/arrow-right-to-line.svg
+編集・基本操作,expand,chevron-down,展開,詳細・折畳み,svg/chevron-down.svg
+編集・基本操作,collapse,chevron-up,折り畳む,詳細・折畳み,svg/chevron-up.svg
+編集・基本操作,choose,chevron-right,選択・移動,一覧から選択・参照先へ,svg/chevron-right.svg
+編集・基本操作,search,search,検索,ポート・候補検索,svg/search.svg
+編集・基本操作,close,x,閉じる・取消,ダイアログ中止・閲覧終了（ラベルで区別）,svg/x.svg
+編集・基本操作,save,save,保存・適用,一括保存・適用,svg/save.svg
+編集・基本操作,refresh,refresh-cw,状態更新,状態取得／再確認、接続要求とは区別,svg/refresh-cw.svg
+編集・基本操作,discard,undo-2,変更を破棄,全編集破棄・確認付き,svg/undo-2.svg
+編集・基本操作,reapply,rotate-cw,再適用,保存済み設定再適用,svg/rotate-cw.svg
+接続・デバイス管理,connect,plug,接続,MIDI接続・OBS接続テスト（ラベルで区別）,svg/plug.svg
+接続・デバイス管理,reconnect,cable,再接続,MIDI再接続を試す,svg/cable.svg
+接続・デバイス管理,unmanage,unplug,管理解除,対象消失時の標準ペア管理のみ解除（接続解除・削除と混同しない）,svg/unplug.svg
+接続・デバイス管理,input,arrow-down-to-line,入力,入力デバイス・方向,svg/arrow-down-to-line.svg
+接続・デバイス管理,output,arrow-up-from-line,出力,出力デバイス・方向,svg/arrow-up-from-line.svg
+接続・デバイス管理,default-output,star,既定出力,既定出力,svg/star.svg
+接続・デバイス管理,loopback,arrow-left-right,標準Loopback,ペア管理・制御Loopとは別,svg/arrow-left-right.svg
+接続・デバイス管理,select-device,list-checks,デバイス選択,ポート再指定・候補選択,svg/list-checks.svg
+状態表示,success,circle-check,成功,確定成功のみ,svg/circle-check.svg
+状態表示,warning,triangle-alert,警告,注意・保留,svg/triangle-alert.svg
+状態表示,error,circle-x,エラー,失敗・異常,svg/circle-x.svg
+状態表示,info,info,情報,補足・案内,svg/info.svg
+状態表示,busy,loader,処理中,静止表示・不要な周期処理なし,svg/loader.svg
+状態表示,waiting,clock,待機,接続待機,svg/clock.svg
+状態表示,disabled,circle-minus,無効,無効状態・理由を併記,svg/circle-minus.svg
+状態表示,unknown,circle-question-mark,未取得・不明,結果不明・未取得（ラベルで区別）,svg/circle-question-mark.svg
+タスクトレイ・その他,open-webui,globe,Open WebUI,WebUI起動,svg/globe.svg
+タスクトレイ・その他,open-config-folder,folder-cog,Open Configuration Folder,設定フォルダ,svg/folder-cog.svg
+タスクトレイ・その他,open-log-folder,folder-open,Open Log Folder,ログフォルダ,svg/folder-open.svg
+タスクトレイ・その他,reload-config,refresh-cw,Reload Configuration,ディスク設定再読込（状態更新とは別）,svg/refresh-cw.svg
+タスクトレイ・その他,exit,power,Exit,アプリ終了,svg/power.svg
+タスクトレイ・その他,external-link,external-link,外部リンク,About等の固定リンク,svg/external-link.svg

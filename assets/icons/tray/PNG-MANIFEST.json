@@ -1,0 +1,450 @@
+[
+  {
+    "path": "tray/light/diagnostics-16.png",
+    "source": "svg/square-activity.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 16,
+    "sha256": "3966b5a324f4c38d4ee0f7b2fb6e1309c709f607e1d84c7189d9891b5c5ad490"
+  },
+  {
+    "path": "tray/light/diagnostics-20.png",
+    "source": "svg/square-activity.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 20,
+    "sha256": "5ad261979655d8c817c80a6091ed2e773a651d993fbb5358236215a7b4fd4f50"
+  },
+  {
+    "path": "tray/light/diagnostics-24.png",
+    "source": "svg/square-activity.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 24,
+    "sha256": "f9e4e0ad3af37a598c1e229ea6abff53830eda74fa09f10d46ad88c05fd58e53"
+  },
+  {
+    "path": "tray/light/diagnostics-32.png",
+    "source": "svg/square-activity.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 32,
+    "sha256": "f677b3b453a84a122689cf80b50e748341bfa68fd686dd1a9f393fa97d22eaa9"
+  },
+  {
+    "path": "tray/light/open-webui-16.png",
+    "source": "svg/globe.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 16,
+    "sha256": "f38e84510b2dbaea4419de4b124ee39e5a8d4bdb250ce93d52c4211b67a4e28c"
+  },
+  {
+    "path": "tray/light/open-webui-20.png",
+    "source": "svg/globe.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 20,
+    "sha256": "15c84863ac04c299dd4cd770ff5f75bc72f82edc5820da373377cd36d9a98838"
+  },
+  {
+    "path": "tray/light/open-webui-24.png",
+    "source": "svg/globe.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 24,
+    "sha256": "4cfd00dcbccca3ef5fe3cc2453e48da263a0ca068686a73abbc4dea67aa0e4b1"
+  },
+  {
+    "path": "tray/light/open-webui-32.png",
+    "source": "svg/globe.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 32,
+    "sha256": "99f43435ad7ede502bc634f33a7ed254a540cae57ec056ee850a259beffb8e66"
+  },
+  {
+    "path": "tray/light/reload-config-16.png",
+    "source": "svg/refresh-cw.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 16,
+    "sha256": "65e16e040c8bd914dad91620fcbcdf0386e70d20fadd5beddd17e332359c0ae8"
+  },
+  {
+    "path": "tray/light/reload-config-20.png",
+    "source": "svg/refresh-cw.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 20,
+    "sha256": "e5e349d6035f0cca95dca41f7b63007630f6edd8957b4d6f43711a71f7febeb0"
+  },
+  {
+    "path": "tray/light/reload-config-24.png",
+    "source": "svg/refresh-cw.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 24,
+    "sha256": "0d3173beae9f033712dcd4100adf4cbc9527d0cdbbc40d8d94c09a9ab2410aad"
+  },
+  {
+    "path": "tray/light/reload-config-32.png",
+    "source": "svg/refresh-cw.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 32,
+    "sha256": "81d8ac2a8798be21c40ff069e1acbf4a176865c5cfeb840f3f377d3da29b2e43"
+  },
+  {
+    "path": "tray/light/open-config-folder-16.png",
+    "source": "svg/folder-cog.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 16,
+    "sha256": "b5718b369bf01a98d6efec96ab96ce70446960feb94ad23c9c18128c8febb299"
+  },
+  {
+    "path": "tray/light/open-config-folder-20.png",
+    "source": "svg/folder-cog.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 20,
+    "sha256": "8a0348a24f85ff6873dad3749ccb9d50696071ff7c8d91bfcca39f6c878637ed"
+  },
+  {
+    "path": "tray/light/open-config-folder-24.png",
+    "source": "svg/folder-cog.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 24,
+    "sha256": "a33212be69039f999f02899bf18303f2b407dadb4b5b386dbe6c52bedd548ee2"
+  },
+  {
+    "path": "tray/light/open-config-folder-32.png",
+    "source": "svg/folder-cog.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 32,
+    "sha256": "30e8c1e4d7e40b8696286c30f79ec31b71b33950e61f6a805d686140435ecf50"
+  },
+  {
+    "path": "tray/light/open-log-folder-16.png",
+    "source": "svg/folder-open.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 16,
+    "sha256": "709a8e428fa169a6bfa041615612d0d08a3a55cd7bad09e4805423509693d7ab"
+  },
+  {
+    "path": "tray/light/open-log-folder-20.png",
+    "source": "svg/folder-open.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 20,
+    "sha256": "722b04fc7d2b1681368316a2581df8ba1f933acfae3923821fc5d033bda04172"
+  },
+  {
+    "path": "tray/light/open-log-folder-24.png",
+    "source": "svg/folder-open.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 24,
+    "sha256": "4dbf950913ed25d7a24349c1e471022a29fce2cb6ade8a835fd087ab8c2f6750"
+  },
+  {
+    "path": "tray/light/open-log-folder-32.png",
+    "source": "svg/folder-open.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 32,
+    "sha256": "7c8793991391e7b02b9c6e2230455935272c0ccd6634fc3c044f451babcb165e"
+  },
+  {
+    "path": "tray/light/stop-16.png",
+    "source": "svg/square.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 16,
+    "sha256": "fd7f324f38f6213d247c7541ea8e3846c8ba82856b4692ad9f1ca87f3a9ea771"
+  },
+  {
+    "path": "tray/light/stop-20.png",
+    "source": "svg/square.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 20,
+    "sha256": "4c4d6f5d096c9d1e4df3e3f1560336330137fbf0a18d50d95be14e9c323b9d3e"
+  },
+  {
+    "path": "tray/light/stop-24.png",
+    "source": "svg/square.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 24,
+    "sha256": "9882ed181fbdb8b2cce806452090acf55a1a89a0cacf6071d6fa09de7c946289"
+  },
+  {
+    "path": "tray/light/stop-32.png",
+    "source": "svg/square.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 32,
+    "sha256": "45471d934229cc5ee0d59ae7b80ce7155cdccff07c56909f7f6e0a38254a8b72"
+  },
+  {
+    "path": "tray/light/exit-16.png",
+    "source": "svg/power.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 16,
+    "sha256": "810666bb03af9d9d874296d9fcc6e9c3a721dd55c59016ce80b1e75b00a9bc10"
+  },
+  {
+    "path": "tray/light/exit-20.png",
+    "source": "svg/power.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 20,
+    "sha256": "01107d0befa73bdfb429bb99d88d443359115d7f0e05a0bbf916f1469b609dc7"
+  },
+  {
+    "path": "tray/light/exit-24.png",
+    "source": "svg/power.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 24,
+    "sha256": "915af62c8aa5a12531831b83a2e06711dbe2298ec740b4ec0173a07bfbbc299a"
+  },
+  {
+    "path": "tray/light/exit-32.png",
+    "source": "svg/power.svg",
+    "theme": "light",
+    "stroke_color": "#334155",
+    "size_px": 32,
+    "sha256": "a506b099cee312cbec20eedf85d438a9fa67f55e8c633758d351e980e8c2db09"
+  },
+  {
+    "path": "tray/dark/diagnostics-16.png",
+    "source": "svg/square-activity.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 16,
+    "sha256": "e553d9a8746642db17f75bf0299b1a8c61bc0e5b14e6e264e33d2cc0b8f00b3d"
+  },
+  {
+    "path": "tray/dark/diagnostics-20.png",
+    "source": "svg/square-activity.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 20,
+    "sha256": "63b46982f2b8012ce01632d6d49b89416b6c0833ec57d1d7f1902cfe18a21d7b"
+  },
+  {
+    "path": "tray/dark/diagnostics-24.png",
+    "source": "svg/square-activity.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 24,
+    "sha256": "50c932e08dafa9b24514f5e31be435b7f49f52eb3818d9d024bc7257404e4332"
+  },
+  {
+    "path": "tray/dark/diagnostics-32.png",
+    "source": "svg/square-activity.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 32,
+    "sha256": "2f33b8dc61d7371d0ff2bd0396246b0b2566c8912ebddad756d66478679e87f6"
+  },
+  {
+    "path": "tray/dark/open-webui-16.png",
+    "source": "svg/globe.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 16,
+    "sha256": "17856e3bfcf85e0d78596c7f67dbcf328baf325c5a7e319fd6cbca0bf5d5b363"
+  },
+  {
+    "path": "tray/dark/open-webui-20.png",
+    "source": "svg/globe.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 20,
+    "sha256": "83ef30afd496cc6c4dbca417db04e39f8391f564862cee718f516b89a6187737"
+  },
+  {
+    "path": "tray/dark/open-webui-24.png",
+    "source": "svg/globe.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 24,
+    "sha256": "63493a0b3e53c7a1d2f60064836c1358f78430d7606f1ad01b5ad0499f593fc4"
+  },
+  {
+    "path": "tray/dark/open-webui-32.png",
+    "source": "svg/globe.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 32,
+    "sha256": "172f1e2a88f60ebff4971d0f40ee1cd9186a0cf019631d7320cfada8580fd9fc"
+  },
+  {
+    "path": "tray/dark/reload-config-16.png",
+    "source": "svg/refresh-cw.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 16,
+    "sha256": "fcd1086b0b76a9f11df041e6488fbca5e19d0abcef545dbbf96b6fc35caa0239"
+  },
+  {
+    "path": "tray/dark/reload-config-20.png",
+    "source": "svg/refresh-cw.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 20,
+    "sha256": "495803c0232656910e57d227abffe7bf0325149dacecf30ec0409c9af39a4a89"
+  },
+  {
+    "path": "tray/dark/reload-config-24.png",
+    "source": "svg/refresh-cw.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 24,
+    "sha256": "5914bef428e77570c5110843a74ba946e548f6d3303a6f3fc18105bdfa85b857"
+  },
+  {
+    "path": "tray/dark/reload-config-32.png",
+    "source": "svg/refresh-cw.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 32,
+    "sha256": "2b55882e629b7ea287c0c8286b901ba953c1ed3193f0dd4c99f4eeaf669d6a9d"
+  },
+  {
+    "path": "tray/dark/open-config-folder-16.png",
+    "source": "svg/folder-cog.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 16,
+    "sha256": "fc266a2474dd5741f8427b4d0ef48a3697c4d3cb15da4e58dfd47a8add13de7d"
+  },
+  {
+    "path": "tray/dark/open-config-folder-20.png",
+    "source": "svg/folder-cog.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 20,
+    "sha256": "3e1cc447654a2c4553df0a728a4f7499035b6ff34bbc74a8dc7aebc0ac266a99"
+  },
+  {
+    "path": "tray/dark/open-config-folder-24.png",
+    "source": "svg/folder-cog.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 24,
+    "sha256": "c6fe910bcded70f1b4ce579af3b64366b75f57a14e82f8a744f12e590d127ad0"
+  },
+  {
+    "path": "tray/dark/open-config-folder-32.png",
+    "source": "svg/folder-cog.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 32,
+    "sha256": "1c655ef35749211d3baddb56700e4288c966ba990fdce944a94db8ec6d14a096"
+  },
+  {
+    "path": "tray/dark/open-log-folder-16.png",
+    "source": "svg/folder-open.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 16,
+    "sha256": "ef27e6c0fa855505af5784d5a8860547490e8566369b8357f4c67d7cd8f6ae88"
+  },
+  {
+    "path": "tray/dark/open-log-folder-20.png",
+    "source": "svg/folder-open.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 20,
+    "sha256": "197eec3297355321c163a9319e52b865a9fa1ea22e578444a8e65c192ad2fa23"
+  },
+  {
+    "path": "tray/dark/open-log-folder-24.png",
+    "source": "svg/folder-open.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 24,
+    "sha256": "df4d9e1b08aef4c5e259a1378bd409b4b856a9e9c8cccb80364b76580cb3d27c"
+  },
+  {
+    "path": "tray/dark/open-log-folder-32.png",
+    "source": "svg/folder-open.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 32,
+    "sha256": "4290869fffa215be16ff91adc14f602bd75321ee4ec0f18589e875077ac33dae"
+  },
+  {
+    "path": "tray/dark/stop-16.png",
+    "source": "svg/square.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 16,
+    "sha256": "d785e1120a65c352314ad2627864dd196982fd90991bc261141b22c5a13588cd"
+  },
+  {
+    "path": "tray/dark/stop-20.png",
+    "source": "svg/square.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 20,
+    "sha256": "f7e2b3a53a910cbaa434b6235d8ec44bae75076573e246870e2d378ff281002b"
+  },
+  {
+    "path": "tray/dark/stop-24.png",
+    "source": "svg/square.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 24,
+    "sha256": "828606dca4b617eb6a182ae9f7a5087f9a40bc88c7da756ca6fe4048a5f1ced4"
+  },
+  {
+    "path": "tray/dark/stop-32.png",
+    "source": "svg/square.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 32,
+    "sha256": "3d9d81ae38dd878b47d4e2e541121f0498b60527937bf3cab8e2192c28396120"
+  },
+  {
+    "path": "tray/dark/exit-16.png",
+    "source": "svg/power.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 16,
+    "sha256": "15b3a09420ace6019c6b0c747defc745b6305d15480cf84f717e444a1fcb026f"
+  },
+  {
+    "path": "tray/dark/exit-20.png",
+    "source": "svg/power.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 20,
+    "sha256": "2526bc0aae7b7fc08e8712f5e14cee6164fd94f6374a9df25d4280c85fc5fda2"
+  },
+  {
+    "path": "tray/dark/exit-24.png",
+    "source": "svg/power.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 24,
+    "sha256": "c2c4acedceff7bcf11b4fabee353b2410188fef86264d1e7cceccec641e26e71"
+  },
+  {
+    "path": "tray/dark/exit-32.png",
+    "source": "svg/power.svg",
+    "theme": "dark",
+    "stroke_color": "#D1D5DB",
+    "size_px": 32,
+    "sha256": "33213a8508bc37394de2db87a2048944a8175bac1cf911606f0b5ae72ef6f3b0"
+  }
+]

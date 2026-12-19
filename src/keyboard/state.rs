@@ -14,7 +14,11 @@ pub(super) struct Table {
 impl Table {
     pub fn build(config: &ValidatedConfig, generation: u64) -> Option<Self> {
         let raw = config.config();
-        if !raw.keyboard?.enabled {
+        if !raw
+            .triggers
+            .iter()
+            .any(|row| row.enabled && matches!(row.condition, Match::Keyboard(_)))
+        {
             return None;
         }
         let mut table = Self {

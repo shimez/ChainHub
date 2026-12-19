@@ -1,7 +1,24 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {keys, candidate, reserved, capture, diagnostic} from "../src/webui/keyboard.js";
-import {api,keyboardApi} from "../src/webui/config.js";
+import {api,keyboardApi,decode,encode} from "../src/webui/config.js";
+
+test("legacy boolean round trips with rows, resets on last deletion and first addition",()=>{
+  for(const enabled of [true,false]){
+    const config={keyboard:{enabled},chains:[],midi:{},obs:{port:4455},log_mode:"normal",
+      osc:{receive:{port:9000},default_destination:{port:9001}},
+      triggers:[{enabled:!enabled,match:{mode:"keyboard",key:"K",modifiers:[]}}]};
+    const draft=decode(config);
+    assert.equal(encode(draft).keyboard.enabled,enabled);
+    assert.equal(encode(draft).triggers[0].enabled,!enabled);
+    const row=draft.triggers.pop();
+    assert.equal(encode(draft).keyboard.enabled,false);
+    const empty=decode({...config,triggers:[]});
+    empty.triggers.push(row);
+    assert.equal(encode(empty).keyboard.enabled,false);
+    assert.equal(config.keyboard.enabled,enabled);
+  }
+});
 
 test("keyboard status keeps warnings visible without exposing counters by default",()=>{
   const live={state:"registered",count:7,saturated:0};
