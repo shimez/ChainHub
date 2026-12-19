@@ -1,3 +1,7 @@
+import {tr, plural, htmlText, locale} from "./i18n.js";
+import {refreshChoices} from "./config.js";
+import {mount} from "./language.js";
+import {knownMidi,midiState,describe,discovery} from "./messages.js";
 import {keyboardApi as api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import * as Keyboard from "./keyboard.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
@@ -17,7 +21,8 @@ let tab = "chains", expanded = "";
 // Keep sibling destinations visible while editing or dragging between Loops.
 const openLoops = new WeakSet();
 const selected = {chains:null,triggers:null};
-const $ = selector => document.querySelector(selector);
+let translationRoot;
+const $ = selector => (translationRoot??document).querySelector(selector);
 const main = $("main");
 const dialog = $("dialog");
 const tabs = {chains:"Action Chains",triggers:"Triggers",settings:"Settings"};
@@ -33,7 +38,7 @@ function icon(name) {
 const esc = text => String(text).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
 const current = () => draft[tab].find(item => item.id === selected[tab]);
 const refs = id => draft.triggers.filter(t => t.target === id);
-const display = item => item.name.trim() || "名称未設定";
+const display = item => item.name.trim() || tr("chain.unnamed");
 function title(item, group) {
   const name = display(item);
   if (!group.some(other => other !== item && display(other) === name)) return name;
@@ -77,18 +82,18 @@ function callEditor(action, references) {
   }
   const options = draft.chains.filter(c => c.id !== selected.chains).map(c => {
     const cycle = excluded.has(c.id);
-    return [c.id,title(c,draft.chains)+(cycle ? "（循環参照）" : ""),cycle];
+    return [c.id,title(c,draft.chains)+(cycle ? tr("chain.cycle") : ""),cycle];
   });
   const hint = options.some(([, ,disabled]) => !disabled) ?
-    "受信引数をそのまま引き継ぎ、呼び出し先の完了後に次へ進みます。" :
-    "選択できるChainがありません。新しいChainを追加するか、呼び出し関係を変更してください。";
+    tr("chain.passArguments") :
+    tr("chain.noTargets");
   // Keep an invalid reference in the draft without displaying the first valid target.
   const selfReference = action.target === selected.chains;
-  if (selfReference) options.unshift(["","参照先が不正です。選び直してください。"]);
-  else if (!action.target) options.unshift(["","Chainを選択"]);
-  return field(action,"target","呼び出し先Chain",options) +
+  if (selfReference) options.unshift(["",tr("chain.invalidTarget")]);
+  else if (!action.target) options.unshift(["",tr("chain.choose")]);
+  return field(action,"target",tr("chain.called"),options) +
     `<p class="hint">${hint}</p>` +
-    (action.target && !selfReference ? button(`target:${action.target}`,"呼び出し先を編集","chains","mini") : "");
+    (action.target && !selfReference ? button(`target:${action.target}`,tr("chain.editTarget"),"chains","mini") : "");
 }
 function button(action, text, symbol, cls = "", disabled = false) {
   return `<button data-action="${action}" class="${cls}" ${disabled ? "disabled" : ""}>${symbol ? icon(symbol) : ""}${text}</button>`;
@@ -100,7 +105,7 @@ function tool(action, label, symbol, disabled = false) {
 let bindings = [];
 function field(obj, key, label, options, compact = false, number = "") {
   const id = bindings.push({obj,key}) - 1;
-  const attrs = `data-field="${id}" aria-label="${label}"`;
+  const attrs = `data-key="${key}" data-field="${id}" aria-label="${label}"`;
   if (typeof obj[key] === "boolean") return `<label class="choice"><input type="checkbox" ${attrs} ${obj[key] ? "checked" : ""}>${label}</label>`;
   const control = options
     ? `<select ${attrs}>${options.map(option => {
@@ -112,12 +117,12 @@ function field(obj, key, label, options, compact = false, number = "") {
 }
 function updateBar(note) {
   dirty = OBS.secret.action !== "keep" || JSON.stringify(saved) !== JSON.stringify(draft);
-  const message = dirty ? "編集中・未保存" : pending ? "保存済み・未適用" : "未変更";
-  if (dirty && outcome.endsWith("適用済み")) outcome="";
-  const result = unresolved || outcome;
-  const label = note || (result && dirty ? `${result} · ${message}` : result) || (draft ? message : "設定未取得");
-  const symbol = note && busy ? "busy" : unresolved ? (unresolved.includes("不明")?"unknown":"warning") :
-    outcome.includes("失敗") ? "error" : dirty ? "edit" : pending ? "warning" : outcome ? "success" : "info";
+  const message = dirty ? tr("save.dirty") : pending ? tr("save.pending") : tr("save.clean");
+  if (dirty && ["save.applied","save.success"].includes(outcome)) outcome="";
+  const result = unresolved || outcome ? tr(unresolved || outcome) : "";
+  const label = note || (result && dirty ? `${result} · ${message}` : result) || (draft ? message : tr("save.unloaded"));
+  const symbol = note && busy ? "busy" : unresolved ? (unresolved!=="save.conflict"?"unknown":"warning") :
+    ["save.failed","save.failedApply","save.savedApplyFailed"].includes(outcome) ? "error" : dirty ? "edit" : pending ? "warning" : outcome ? "success" : "info";
   $("#message").className = symbol;
   $("#message").innerHTML = icon(symbol) + esc(label);
   $("#inspect").hidden = !unresolved;
@@ -137,10 +142,10 @@ function showDialog(heading, text, confirmLabel, onConfirm) {
   cancel.hidden = !confirmLabel;
   const ok = $("dialog [value=ok]");
   ok.disabled=false;
-  const destructive=["削除","破棄する"].includes(confirmLabel);
+  const destructive=["common.delete","common.discard"].includes(confirmLabel);
   ok.className=destructive?"danger":confirmLabel?"primary":"";
-  ok.innerHTML = icon(!confirmLabel?"close":destructive?(confirmLabel==="削除"?"delete":"discard"):
-    confirmLabel==="保存・適用"?"save":confirmLabel==="再適用"?"reapply":confirmLabel==="再取得"?"refresh":"choose") + esc(confirmLabel || "閉じる");
+  const symbol={"common.delete":"delete","common.discard":"discard","save.commit":"save","save.reapply":"reapply","save.fetchShort":"refresh"};
+  ok.innerHTML=icon(!confirmLabel?"close":symbol[confirmLabel]||"choose")+esc(tr(confirmLabel||"dialog.close"));
   dialog.returnValue = "";
   dialog.onclose = () => { if (dialog.returnValue === "ok") onConfirm?.(); };
   dialog.showModal();
@@ -150,9 +155,9 @@ function sidebar() {
   return `<aside><h2>${tabs[tab]} <span class="count">${draft[tab].length}</span></h2>
     ${draft[tab].map(item => `<button class="list-item" data-action="select:${item.id}" ${item === current() ? "aria-current=true" : ""}>
       ${icon(chains ? tab : item.kind)}<span><b>${esc(title(item,draft[tab]))}</b><small>${chains
-        ? `${item.actions.length || "No"} Action${item.actions.length === 1 ? "" : "s"} · ${item.mode}`
-        : `${item.enabled ? "有効" : "無効"} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`).join("")}
-    ${draft[tab].length ? button("new",chains ? "Action Chainを追加" : "Triggerを追加","plus","add") : "<small>未登録</small>"}</aside>`;
+        ? htmlText("sidebar.chainSummary",{actions:item.actions.length?plural("actions",item.actions.length):tr("sidebar.noActions"),mode:item.mode})
+        : `${item.enabled ? tr("sidebar.enabled") : tr("sidebar.disabled")} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`).join("")}
+    ${draft[tab].length ? button("new",chains ? tr("sidebar.addChain") : tr("sidebar.addTrigger"),"plus","add") : `<small>${htmlText("sidebar.empty")}</small>`}</aside>`;
 }
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
 function summary(a) {
@@ -162,54 +167,54 @@ function summary(a) {
     const context=a.kind==="OSC" ? a.address : a.kind==="MIDI" ? voices[a.message][0] :
       a.kind==="OBS" ? a.input_name?.value ?? `${a.scene_name} ID ${a.scene_item_id}` : "";
     const policy=s.v.convert?.kind==="linear" ? " · "+(s.v.convert.out_of_range==="clamp"?"Clamp":"Error") : "";
-    return `${s.name} · ${reference(s)}${policy}${linked.length>1?" ＋"+(linked.length-1):""}${context?" · "+context:""}${a.kind==="Loop"?` · ${a.actions.length} Actions`:""}`;
+    return `${s.name} · ${reference(s)}${policy}${linked.length>1?" ＋"+(linked.length-1):""}${context?" · "+context:""}${a.kind==="Loop"?` · ${plural("actions",a.actions.length)}`:""}`;
   }
   if (a.kind === "OBS") return OBS.summary(a);
-  if (a.kind === "MIDI") return `${voices[a.message][0]} · ${midiFields(a.message).map(k=>`${fieldTitle(k)} ${a.values[k].value}`).join(" · ")} → ${a.output ? draft.settings.midi.outputs.find(d=>d.id===a.output)?.name || "登録なし" : "既定出力"}`;
+  if (a.kind === "MIDI") return `${voices[a.message][0]} · ${midiFields(a.message).map(k=>`${fieldTitle(k)} ${a.values[k].value}`).join(" · ")} → ${a.output ? draft.settings.midi.outputs.find(d=>d.id===a.output)?.name || tr("action.missingDevice") : tr("action.defaultOutput")}`;
   if (a.kind === "Call Chain") {
     const target = draft.chains.find(c => c.id === a.target);
-    return target ? title(target,draft.chains) : "呼び出し先を選択してください";
+    return target ? title(target,draft.chains) : tr("action.chooseTarget");
   }
-  if (a.kind === "Loop") return `${a.count.value} 回 · ${a.actions.length} Action${a.actions.length===1?"":"s"}`;
+  if (a.kind === "Loop") return tr("action.loopSummary",{repetitions:plural("loop.repetitions",a.count.value),actions:plural("actions",a.actions.length)});
   if (a.kind === "Wait") {
     const time=waitTime(a.duration);
-    return `${a.duration.value} ms${time?`（${time}）`:""}`;
+    return time?tr("wait.summary",{ms:a.duration.value,duration:time}):tr("wait.input",{ms:a.duration.value});
   }
   if (a.kind === "OSC") return `${a.address}  ${a.args.map(argText).join(", ")}${a.override ? ` → ${a.ip}:${a.port}` : ""}`;
-  return "自身以外のChainを停止";
+  return tr("action.stopSummary");
 }
 function parameters(a) {
   const slot=(v,name,target,type,min,max,unit="")=>({v,name,target,type,min,max,unit});
   switch (a.kind) {
-    case "OSC": return a.args.map((v,i)=>slot(v,`引数 ${i+1}`,{target:"osc"}));
-    case "Wait": return [slot(a.duration,"待機時間",{target:"wait"},"int32",1,3600000," ms")];
-    case "Loop": return [slot(a.count,"反復回数",{target:"loop"},"int32",1,10000," 回")];
+    case "OSC": return a.args.map((v,i)=>slot(v,tr("action.argument",{index:i+1}),{target:"osc"}));
+    case "Wait": return [slot(a.duration,tr("action.duration"),{target:"wait"},"int32",1,3600000," ms")];
+    case "Loop": return [slot(a.count,tr("action.repetitions"),{target:"loop"},"int32",1,10000,locale==="ja"?" 回":"")];
     case "MIDI": return midiFields(a.message).map(k=>slot(a.values[k],fieldTitle(k),
       {target:"midi",message:a.message,field:k},"int32",...sendLimits(k)));
     case "OBS":
       if (a.volume_db) {
         const mode=obsChoices[a.selected].params.mode;
-        return [slot(a.volume_db,"音量",{target:"volume_db",mode},"float32",...(mode==="absolute"?[-100,26]:[-126,126])," dB")];
+        return [slot(a.volume_db,tr("action.volume"),{target:"volume_db",mode},"float32",...(mode==="absolute"?[-100,26]:[-126,126])," dB")];
       }
-      if (a.muted) return [slot(a.muted,"ミュート",{target:"muted"},"bool")];
-      if (a.enabled) return [slot(a.enabled,"表示状態",{target:"enabled"},"bool")];
+      if (a.muted) return [slot(a.muted,tr("action.mute"),{target:"muted"},"bool")];
+      if (a.enabled) return [slot(a.enabled,tr("action.visibility"),{target:"enabled"},"bool")];
   }
   return [];
 }
 const indexScope=(a,parent)=>parent && ["OSC","MIDI","Wait"].includes(a.kind) ? position(parent) : "";
 function control(s,i,scope) {
   const {v,name,min,max}=s,linked=v.source!=="Fixed Value";
-  const title=esc(linked ? `${name}の動的指定を編集・解除（${reference(s)}）` :
-    `${name}の動的指定を設定（入力引数${scope?"・Loop Index":""}）`);
+  const title=esc(linked ? tr("action.editSource",{field:name,reference:reference(s)}) :
+    tr(scope?"action.setSourceWithIndex":"action.setSource",{field:name}));
   const attrs=`data-action="value:${i}" aria-label="${title}" title="${title}" aria-haspopup="dialog"`;
   let html="";
   if (linked) {
     const invalid=v.source==="Loop Index"&&!scope;
-    html=`<button class="reference" ${attrs}><span>${esc(reference(s))}${invalid?"（範囲外）":""}</span></button>`;
+    html=`<button class="reference" ${attrs}><span>${esc(reference(s))}${invalid?tr("action.outsideLoop"):""}</span></button>`;
   } else {
-    if (!s.type) html+=field(v,"type",name+"の型",["Int32","Float32","String","Bool"],true);
-    const options=v.type!=="Bool" ? null : s.target.target==="muted" ? [["True","ミュート"],["False","解除"]] :
-      s.target.target==="enabled" ? [["True","表示"],["False","非表示"]] : ["True","False"];
+    if (!s.type) html+=field(v,"type",tr("value.type",{name}),["Int32","Float32","String","Bool"],true);
+    const options=v.type!=="Bool" ? null : s.target.target==="muted" ? [["True",tr("action.mute")],["False",tr("obs.unmute")]] :
+      s.target.target==="enabled" ? [["True",tr("obs.show")],["False",tr("obs.hide")]] : ["True","False"];
     const numeric=["Int32","Float32"].includes(v.type) ?
       `type="number" step="${v.type==="Int32"?1:"any"}" ${min==null?"":`min="${min}" max="${max}"`}` : "";
     html+=field(v,"value",name,options,true,numeric);
@@ -220,7 +225,7 @@ function valueGrid(a,parent) {
   const slots=parameters(a);
   if (!slots.length) return "";
   return `<div class="param-grid">${slots.map((s,i)=>`<div class="value-row">
-    <div class="param-name">${s.name}${s.unit?`（${s.unit.trim()}）`:""}${s.min==null?"":`<small>${s.min}～${s.max}</small>`}</div>
+    <div class="param-name">${esc(s.name)}${s.unit?(locale==="ja"?`（${s.unit.trim()}）`:` (${s.unit.trim()})`):""}${s.min==null?"":`<small>${htmlText("format.range",{min:s.min,max:s.max})}</small>`}</div>
     ${control(s,i,indexScope(a,parent))}
     ${a.kind==="Wait" && s.v.source==="Fixed Value" ? `<small class="wait-time">${waitTime(s.v)}</small>` : ""}</div>`).join("")}</div>`;
 }
@@ -229,36 +234,36 @@ function argumentsEditor(item, isTrigger = false, parent = "") {
   return `<h3 class="rule">Arguments <span class="count">${item.args.length}</span></h3>
     ${item.args.map((arg,i) => `<div class="args${isTrigger?"":" value-row"}"><span class="number">${i+1}</span>
       ${!isTrigger ? control(slots[i],i,indexScope(item,parent)) :
-        field(arg,"type","型",["Int32","Float32","String","Bool"],true) +
-        field(arg,"value","値",arg.type === "Bool" ? ["True","False"] : null,true)}
+        field(arg,"type",tr("osc.type"),["Int32","Float32","String","Bool"],true) +
+        field(arg,"value",tr("osc.value"),arg.type === "Bool" ? ["True","False"] : null,true)}
       ${isTrigger ? "" : `<div class="arg-moves">
-        ${tool(`argUp:${i}`,"引数を上へ移動","moveUp",i === 0)}
-        ${tool(`argDown:${i}`,"引数を下へ移動","moveDown",i === item.args.length-1)}
+        ${tool(`argUp:${i}`,tr("osc.moveUp"),"moveUp",i === 0)}
+        ${tool(`argDown:${i}`,tr("osc.moveDown"),"moveDown",i === item.args.length-1)}
       </div>`}
-      ${tool(`removeArg:${i}`,"引数を削除","trash")}</div>`).join("")}
-    ${button("addArg","引数を追加","plus","mini")}`;
+      ${tool(`removeArg:${i}`,tr("osc.removeArgument"),"trash")}</div>`).join("")}
+    ${button("addArg",tr("osc.addArgument"),"plus","mini")}`;
 }
 const sendLimits=k=>k==="velocity" ? [0,127] : limits(k);
 function outputHint(a) {
   const m=draft.settings.midi,id=a.output||m.default_output_id;
   const d=m.outputs.find(x=>x.id===id);
-  if(!d) return "Settings → MIDI で既定出力を設定するか、登録済みの出力を選択してください。";
-  if(!m.enabled) return "MIDI は無効です。送信するには Settings で有効にしてください。";
+  if(!d) return tr("midi.send.addOutput");
+  if(!m.enabled) return tr("midi.send.disabled");
   const active=appliedSettings?.midi.outputs.find(x=>x.id===id);
-  if(JSON.stringify(active?.binding)!==JSON.stringify(d.binding)) return "登録の変更は保存・適用後に反映されます。";
-  const state=runtime?.generation===base.generation && runtime.midi?.devices.find(x=>x.id===id)?.state;
-  return state==="接続済み" ? "出力デバイスは接続済みです。" : `${state||"接続状態未確認"}。未接続でも保存できます。送信前に Settings → MIDI で接続を確認してください。`;
+  if(JSON.stringify(active?.binding)!==JSON.stringify(d.binding)) return tr("midi.send.bindingChanged");
+  const state=runtime?.generation===base.generation && runtime.midi?.devices.find(x=>x.id===id)?.state_code;
+  return state==="ready" ? tr("midi.send.outputReady") : tr("midi.send.offline",{state:state?midiState({state_code:state}):tr("midi.send.unchecked")});
 }
 function sendEditor(a,parent) {
   const m=draft.settings.midi;
   const options=m.outputs.map((d,i)=>[d.id,`${i+1}. ${display(d)}`]);
-  if(a.output && !options.some(([id])=>id===a.output)) options.push([a.output,"登録が削除されています"]);
-  options.unshift(["",`既定出力 · ${m.outputs.find(d=>d.id===m.default_output_id)?.name||"未設定"}`]);
-  return `<div class="fields">${field(a,"output","MIDI出力",options)}
-    ${field(a,"message","メッセージ",Object.entries(voices).map(([id,[name]])=>[id,name]))}</div>
-    <p class="hint">既定出力は Settings の選択に従います。個別指定はこの Action だけに適用します。<br><span id="midi-output-hint">${esc(outputHint(a))}</span></p>
+  if(a.output && !options.some(([id])=>id===a.output)) options.push([a.output,tr("midi.send.removed")]);
+  options.unshift(["",tr("midi.send.defaultOutput",{device:m.outputs.find(d=>d.id===m.default_output_id)?.name||tr("midi.send.unset")})]);
+  return `<div class="fields">${field(a,"output",tr("midi.send.device"),options)}
+    ${field(a,"message",tr("midi.send.message"),Object.entries(voices).map(([id,[name]])=>[id,name]))}</div>
+    <p class="hint">${htmlText("midi.send.precedence")}<br><span id="midi-output-hint">${esc(outputHint(a))}</span></p>
     ${valueGrid(a,parent)}
-    <p class="hint">${a.message==="note_on" ? "Velocity 0 も Note On として送信します。" : ""}送信 API の成功後に次へ進みます。受信側の処理や発音は確認しません。</p>`;
+    <p class="hint">${a.message==="note_on" ? tr("midi.send.zeroVelocity") : ""} ${htmlText("midi.send.apiSuccess")}</p>`;
 }
 function details(a, references, path) {
   const parent = parentPath(path);
@@ -267,122 +272,122 @@ function details(a, references, path) {
   if (a.kind === "Loop") {
     return `${valueGrid(a,parent)}
       <div class="loop-body"><h3>Loop ${position(path)} <span class="count">${a.actions.length}</span></h3>
-      ${a.actions.map((child,i) => card(child,i,references,path)).join("") || '<p class="hint">本体にActionを追加してください。</p>'}
-      ${button(`add:${path}`,"Loop内にActionを追加","plus","add")}
-      <p class="hint">${icon("loop")} Loop ${position(path)} 終了</p></div>`;
+      ${a.actions.map((child,i) => card(child,i,references,path)).join("") || `<p class="hint">${htmlText("loop.addHint")}</p>`}
+      ${button(`add:${path}`,tr("loop.addAction"),"plus","add")}
+      <p class="hint">${icon("loop")} ${htmlText("loop.end",{path:position(path)})}</p></div>`;
   }
   if (a.kind === "Call Chain") return callEditor(a,references);
   if (a.kind === "Wait") return valueGrid(a,parent);
-  if (a.kind !== "OSC") return "<p>他の実行中のChainを停止し、このChainの後続Actionは継続します。</p>";
+  if (a.kind !== "OSC") return `<p>${htmlText("action.stopWarning")}</p>`;
   return `<div class="osc-address">${field(a,"address","OSC Address")}
-      ${button(`pick:${path}`,"一覧から選択","search","mini")}</div>
+      ${button(`pick:${path}`,tr("osc.pick"),"search","mini")}</div>
     <p class="osc-hint">${esc(addressHint(a))}</p>` + argumentsEditor(a,false,parent) +
-    field(a,"override","Destination Override（送信先を個別に指定）") +
-    (a.override ? `<div class="fields">${field(a,"ip","IPv4")}${field(a,"port","ポート")}</div>` :
-      `<p class="hint">既定の送信先：${esc(draft.settings.ip)}:${esc(draft.settings.destination)}</p>`);
+    field(a,"override",tr("osc.override")) +
+    (a.override ? `<div class="fields">${field(a,"ip","IPv4")}${field(a,"port",tr("osc.port"))}</div>` :
+      `<p class="hint">${htmlText("osc.destination",{ip:draft.settings.ip,port:draft.settings.destination})}</p>`);
 }
 function card(a,i,references,parent = "") {
   const path = childPath(parent,i);
-  if (a.kind === "Loop" && inside(expanded,path)) openLoops.add(a);
+  if (!translationRoot && a.kind === "Loop" && inside(expanded,path)) openLoops.add(a);
   const open = expanded === path || openLoops.has(a);
   const tile = ({"Wait":"wait","Stop All Chains":"stop","Call Chain":"call","Loop":"loop"})[a.kind] || "";
   return `<article class="card ${open ? "open" : ""} ${tile === "loop" ? "block" : ""}" data-index="${path}">
     <div class="card-head">
-      <span class="handle" draggable="true" title="ドラッグで並べ替え">${icon("grip")}</span>
+      <span class="handle" draggable="true" title="${htmlText("action.drag")}">${icon("grip")}</span>
       <span class="number">${position(path)}</span>
       <button data-action="expand:${path}" class="summary" aria-expanded="${open}">
         <span class="tile ${tile}">${icon(a.kind)}</span>
         <b>${a.kind}</b><span class="detail${parameters(a).some(s=>s.v.source!=="Fixed Value")?" converted":""}">${esc(summary(a))}</span>
       </button>
-      ${tool(`duplicate:${path}`,a.kind === "Loop" ? "Loop全体を複製" : "Actionを複製","duplicate")}
-      ${tool(`up:${path}`,"上へ移動","moveUp",i === 0)}
-      ${tool(`down:${path}`,"下へ移動","moveDown",i === at(parent).actions.length-1)}
-      ${tool(`expand:${path}`,open ? "折りたたむ" : "展開する",open ? "up" : "down")}
+      ${tool(`duplicate:${path}`,a.kind === "Loop" ? tr("action.duplicateLoop") : tr("action.duplicate"),"duplicate")}
+      ${tool(`up:${path}`,tr("action.up"),"moveUp",i === 0)}
+      ${tool(`down:${path}`,tr("action.down"),"moveDown",i === at(parent).actions.length-1)}
+      ${tool(`expand:${path}`,open ? tr("action.collapse") : tr("action.expand"),open ? "up" : "down")}
     </div>
-    ${open ? `<div class="editor">${details(a,references,path)}<div class="row rule">${button(`remove:${path}`,"削除","trash","plain danger")}
-      ${parent || current().actions.some(x => x.kind === "Loop" && x !== a) ? button(`move:${path}`,"移動先…","move-to","mini") : ""}
-      ${button(`expand:${path}`,"編集完了",null,"push")}</div></div>` : ""}
+    ${open ? `<div class="editor">${details(a,references,path)}<div class="row rule">${button(`remove:${path}`,tr("common.delete"),"trash","plain danger")}
+      ${parent || current().actions.some(x => x.kind === "Loop" && x !== a) ? button(`move:${path}`,tr("action.moveTo"),"move-to","mini") : ""}
+      ${button(`expand:${path}`,tr("action.done"),null,"push")}</div></div>` : ""}
   </article>`;
 }
 function chainEditor(c) {
   const references = refs(c.id);
   const calls = callReferences();
   const callers = calls.get(c.id) || [];
-  return `<div class="row"><h2>${icon("chain")}Action Chainの編集</h2><span class="push"></span>${tool("delete","Chainを削除","trash")}</div>
-    <div class="fields retrigger">${field(c,"name","Chain名")}${field(c,"mode","実行中に再度トリガーされた場合",[
-      ["Ignore","Ignore（現在の実行を継続）"],["Restart","Restart（先頭から再実行）"]
+  return `<div class="row"><h2>${icon("chain")}${htmlText("chain.edit")}</h2><span class="push"></span>${tool("delete",tr("chain.delete"),"trash")}</div>
+    <div class="fields retrigger">${field(c,"name",tr("chain.name"))}${field(c,"mode",tr("chain.retrigger"),[
+      ["Ignore",tr("chain.ignoreHint")],["Restart",tr("chain.restartHint")]
     ])}</div>
-    <p class="hint">Triggerからの起点実行に適用されます。Call Chainによる内部呼び出しには適用されません。</p>
+    <p class="hint">${htmlText("chain.retriggerScope")}</p>
     ${chainInputs(c,calls)}
     <h3 class="rule">Actions <span class="count">${c.actions.length}</span></h3>
-    ${c.actions.map((a,i) => card(a,i,calls)).join("") || '<p class="empty">「Actionを追加」で実行する操作を選んでください。</p>'}
-    ${button("add","Actionを追加","plus","add")}
-    ${callers.length ? `<div class="pills callers"><span class="hint">呼び出し元Chain（${callers.length}か所）</span>
+    ${c.actions.map((a,i) => card(a,i,calls)).join("") || `<p class="empty">${htmlText("chain.emptyActions")}</p>`}
+    ${button("add",tr("chain.addAction"),"plus","add")}
+    ${callers.length ? `<div class="pills callers"><span class="hint">${htmlText("chain.callers",{count:callers.length})}</span>
       ${callers.map(site => button(`caller:${site.caller.id}:${site.path}`,esc(callSite(site)),"Call Chain")).join("")}</div>` : ""}
-    <div class="pills"><span class="hint">参照元Trigger（${references.length}）</span>
-    ${references.map(t => button(`ref:${t.id}`,esc(title(t,draft.triggers)) + (t.enabled ? "" : "（無効）"),"triggers")).join("")}</div>`;
+    <div class="pills"><span class="hint">${htmlText("chain.triggers",{count:references.length})}</span>
+    ${references.map(t => button(`ref:${t.id}`,t.enabled?esc(title(t,draft.triggers)):htmlText("chain.disabled",{name:title(t,draft.triggers)}),"triggers")).join("")}</div>`;
 }
-const fieldTitle = key=>key.split("_").map(s=>s[0].toUpperCase()+s.slice(1)).join(" ");
+const fieldTitle = key=>tr(`midi.field.${key}`);
 const argumentHint = msg=>midiFields(msg).map((k,i)=>`${i+1}: ${fieldTitle(k)}`).join(" · ");
 function chainInputs(c,calls) {
   const origins=new Set([c.id]);
   for (const id of origins) for(const {caller} of calls.get(id)??[]) origins.add(caller.id);
   const sources=draft.triggers.filter(t=>origins.has(t.target) && t.enabled);
   const messages=new Set(sources.filter(t=>t.kind==="MIDI").map(t=>t.message));
-  const keyboard=sources.some(t=>t.kind==="Keyboard") ? `<p class="hint">Keyboard 起動時は受信引数がないため、Input Argument を参照するとエラーになります。</p>` : "";
+  const keyboard=sources.some(t=>t.kind==="Keyboard") ? `<p class="hint">${htmlText("chain.keyboardInputs")}</p>` : "";
   if(!messages.size) return keyboard;
-  return keyboard+`<div class="osc-hint">Input Argument（MIDIはすべてInt32）${sources.length>1 || origins.size>1 ? " · 起動元ごとに確認してください" : ""}
-${[...messages].map(msg=>`${voices[msg][0]} → ${argumentHint(msg)}`).join("\n")}${sources.some(t=>t.kind==="OSC") ? "\nOSC起動時は受信した引数を使用します。" : ""}</div>`;
+  const list=[...messages].map(msg=>`${voices[msg][0]} → ${argumentHint(msg)}`).join("\n");
+  return keyboard+`<div class="osc-hint">${esc([sources.length>1||origins.size>1?tr("chain.multipleSources"):"",tr("chain.midiInputs",{messages:list}),sources.some(t=>t.kind==="OSC")?tr("chain.oscInputs"):""].filter(Boolean).join("\n"))}</div>`;
 }
 function inputHint(t) {
   const m=draft.settings.midi;
-  if(!m.inputs.length) return "Settings → MIDI で「入力を追加」を押してください。";
-  if(!m.enabled) return "MIDIは無効です。受信するにはSettingsで有効にしてください。";
+  if(!m.inputs.length) return tr("midi.match.addInput");
+  if(!m.enabled) return tr("midi.match.disabled");
   const d=m.inputs.find(d=>d.id===t.input);
-  if(!d) return "登録済みの入力を選択してください。";
+  if(!d) return tr("midi.match.selectInput");
   const active=appliedSettings?.midi.inputs.find(x=>x.id===t.input);
-  if(JSON.stringify(active?.binding)!==JSON.stringify(d.binding)) return "入力デバイスの登録変更は「保存・適用」で反映されます。";
-  const state=runtime?.generation===base.generation && runtime?.midi?.devices.find(d=>d.id===t.input)?.state;
-  return state==="接続済み" ? "入力デバイスは接続済みです。" : "未接続でも保存できます。接続は Settings → MIDI で確認してください。";
+  if(JSON.stringify(active?.binding)!==JSON.stringify(d.binding)) return tr("midi.match.bindingChanged");
+  const state=runtime?.generation===base.generation && runtime?.midi?.devices.find(d=>d.id===t.input)?.state_code;
+  return state==="ready" ? tr("midi.match.ready") : tr("midi.match.offline");
 }
 function midiTrigger(t) {
   const m=draft.settings.midi;
   const options=m.inputs.map((d,i)=>[d.id,`${i+1}. ${display(d)}`]);
-  if(!m.inputs.some(d=>d.id===t.input)) options.unshift([t.input,t.input ? "登録が削除されています" : "入力を選択"]);
-  return `<div class="fields">${field(t,"input","MIDI入力デバイス",options)}
-    ${field(t,"message","メッセージ",Object.entries(voices).map(([id,[name]])=>[id,name]))}</div>
+  if(!m.inputs.some(d=>d.id===t.input)) options.unshift([t.input,t.input ? tr("midi.send.removed") : tr("midi.match.input")]);
+  return `<div class="fields">${field(t,"input",tr("midi.match.device"),options)}
+    ${field(t,"message",tr("midi.send.message"),Object.entries(voices).map(([id,[name]])=>[id,name]))}</div>
     <p class="hint" id="midi-trigger-hint">${inputHint(t)}</p>
-    <h3 class="rule">入力条件</h3>
-    <p class="hint">すべての条件に一致すると起動します。Range は両端を含みます。${t.message.startsWith("note_") ? "Velocity 0 の Note On は Note Off として判定します。" : ""}</p>
+    <h3 class="rule">${htmlText("midi.match.conditions")}</h3>
+    <p class="hint">${htmlText("midi.match.rules")} ${t.message.startsWith("note_") ? tr("midi.match.zeroVelocity") : ""}</p>
     ${midiFields(t.message).map(k=>{
       const c=t.conditions[k], name=fieldTitle(k);
-      return `<div class="fields midi-condition">${field(c,"op",`${name}（${limits(k).join("～")}）`,[["any","Any · すべて"],["exact","Exact · 一致"],["range","Range · 範囲"]])}
-        ${c.op==="exact" ? field(c,"value",name+" 値") : c.op==="range" ? field(c,"min",name+" 最小")+field(c,"max",name+" 最大") : ""}</div>`;
+      return `<div class="fields midi-condition">${field(c,"op",`${name}（${limits(k).join("～")}）`,[["any",tr("midi.match.any")],["exact",tr("midi.match.exact")],["range",tr("midi.match.range")]])}
+        ${c.op==="exact" ? field(c,"value",name+` ${tr("osc.value")}`) : c.op==="range" ? field(c,"min",name+` ${tr("midi.match.min")}`)+field(c,"max",name+` ${tr("midi.match.max")}`) : ""}</div>`;
     }).join("")}
-    <div class="osc-hint">Input Argument（すべてInt32）\n${argumentHint(t.message)}</div>`;
+    <div class="osc-hint">${htmlText("midi.match.arguments",{arguments:argumentHint(t.message)})}</div>`;
 }
 function keyboardTrigger(t){
-  return `<h3 class="rule">ホットキー</h3>
-    <div class="fields">${field(t,"key","主キー",Keyboard.keys)}
+  return `<h3 class="rule">${htmlText("keyboard.hotkey")}</h3>
+    <div class="fields">${field(t,"key",tr("keyboard.mainKey"),Keyboard.keys)}
     <div class="pills">${Keyboard.modifiers.map(m=>`<label class="choice"><input type="checkbox" data-modifier="${m}" ${t.modifiers.includes(m)?"checked":""}>${Keyboard.label(m)}</label>`).join("")}</div></div>
-    <div class="pills">${button("capture","直接登録","keyboard","primary")}<strong>${esc(Keyboard.combination(t))}</strong></div>
-    <p class="hint">${Keyboard.reserved(t.key,t.modifiers)?"予約操作です。別の組み合わせを選択してください。":""}
-    有効・無効の変更は「保存・適用」で確定します。
-    左右の修飾キーは区別せず完全一致で判定します。実行先が違っても同じ有効な組み合わせは登録できません。</p>
-    <p class="hint">通常入力は止まりません。他アプリのショートカットも動作します。パスワード入力中にも反応するため、単独文字や普段の操作との重複は避けてください。Win・F12・IME・配列依存記号は対象外です。テンキーは NumLock により移動キー扱いになる場合があります。AltGr は Ctrl + Alt と競合する場合があります。</p>
-    <div class="osc-hint">Keyboard は受信引数なしで起動します。Input Argument の参照はエラーになります。</div>`;
+    <div class="pills">${button("capture",tr("keyboard.capture"),"keyboard","primary")}<strong>${esc(Keyboard.combination(t))}</strong></div>
+    <p class="hint">${Keyboard.reserved(t.key,t.modifiers)?tr("keyboard.reserved"):""}
+    ${htmlText("keyboard.matching")}</p>
+
+    <p class="hint">${htmlText("keyboard.caution")}</p>
+    <div class="osc-hint">${htmlText("keyboard.noArguments")}</div>`;
 }
 function triggerEditor(t) {
   const targets = draft.chains.map(c => [c.id,title(c,draft.chains)]);
-  if (!t.target) targets.unshift(["","Chainを選択"]);
-  return `<div class="row"><h2>${icon(t.kind)}Triggerの編集</h2><span class="push"></span>${tool("copyTrigger","Triggerを複製","duplicate")}${tool("delete","Triggerを削除","trash")}</div>
-    ${field(t,"enabled","このTriggerを有効にする")}${field(t,"name","Trigger名")}
-    ${field(t,"kind","Trigger種別",["OSC","MIDI","Keyboard"])}
+  if (!t.target) targets.unshift(["",tr("chain.choose")]);
+  return `<div class="row"><h2>${icon(t.kind)}${htmlText("trigger.edit")}</h2><span class="push"></span>${tool("copyTrigger",tr("trigger.duplicate"),"duplicate")}${tool("delete",tr("trigger.delete"),"trash")}</div>
+    ${field(t,"enabled",tr("trigger.enabled"))}${field(t,"name",tr("trigger.name"))}
+    ${field(t,"kind",tr("trigger.type"),["OSC","MIDI","Keyboard"])}
     ${t.kind==="Keyboard" ? keyboardTrigger(t) : t.kind==="MIDI" ? midiTrigger(t) : `
-    <div class="fields identity">${field(t,"address","OSC Address")}${field(t,"mode","判定モード",["Exact Match","Address Only"])}</div>
-    ${t.mode === "Exact Match" ? argumentsEditor(t,true) : '<p class="hint">引数に関係なくAddressのみで判定します。</p>'}`}
-    <h3 class="rule">実行先</h3>${field(t,"target","Action Chain",targets)}
-    <div class="pills">${t.target ? button(`target:${t.target}`,"実行先のChainを編集","chains","plain") : ""}</div>`;
+    <div class="fields identity">${field(t,"address","OSC Address")}${field(t,"mode",tr("trigger.matchMode"),["Exact Match","Address Only"])}</div>
+    ${t.mode === "Exact Match" ? argumentsEditor(t,true) : `<p class="hint">${htmlText("trigger.addressHint")}</p>`}`}
+    <h3 class="rule">${htmlText("trigger.target")}</h3>${field(t,"target","Action Chain",targets)}
+    <div class="pills">${t.target ? button(`target:${t.target}`,tr("trigger.chooseTarget"),"chains","plain") : ""}</div>`;
 }
 let ports = null;
 const selections = new Map();
@@ -392,39 +397,39 @@ const picked = new Map();
 let midiNote = "";
 
 function portConflict(key,p,self) {
-    if (p.registered && p.registered!==self) return "登録済み";
-    if (p.usedBy) return "使用中";
-    for (const [id,choice] of selections) if (id!==self && choice===p) return "追加予定";
-    if (!p.tokens[!self || self===key ? p.newId : self]) return "再検索が必要";
+    if (p.registered && p.registered!==self) return tr("midi.port.registered");
+    if (p.usedBy) return tr("midi.port.inUse");
+    for (const [id,choice] of selections) if (id!==self && choice===p) return tr("midi.port.pending");
+    if (!p.tokens[!self || self===key ? p.newId : self]) return tr("midi.port.stale");
     return "";
 }
 function portPicker(key,id,label,manualOnly=false) {
   const options = ports?.filter(p => p.input === (key==="inputs") && (!manualOnly || p.binding.kind==="manual")) ?? [];
-  const placeholder = !ports ? `${label}（検索前）` : options.length ? label : `${label}（候補なし）`;
+  const placeholder = !ports ? tr("midi.port.beforeSearch",{label}) : options.length ? label : tr("midi.port.noMatches",{label});
   const self = manualOnly ? id.slice(5) : id;
   return `<select aria-label="${label}" data-port="${id}" ${options.length ? "" : "disabled"}>
     <option value="">${placeholder}</option>${options.map(p => {
       const conflict = portConflict(key,p,self);
-      const reason = conflict || (p.usedBy ? "再利用には再検索してください" : "");
+      const reason = conflict || (p.usedBy ? tr("midi.port.refresh") : "");
       const disabled = conflict || (p.usedBy && p.usedBy!==self);
-      if (disabled && picked.get(id)===p.token) picked.delete(id);
+      if (!translationRoot && disabled && picked.get(id)===p.token) picked.delete(id);
       const number = options.filter(q=>q.name===p.name).length>1 ? ` (#${p.index})` : "";
-      return `<option value="${esc(p.token)}" ${disabled ? "disabled" : picked.get(id)===p.token ? "selected" : ""}>${esc(p.name)}${number} · ${p.binding.kind==="manual" ? "手動" : "自動"}${reason ? `（${reason}）` : ""}</option>`;
+      return `<option value="${esc(p.token)}" ${disabled ? "disabled" : picked.get(id)===p.token ? "selected" : ""}>${esc(p.name)}${number} · ${p.binding.kind==="manual" ? tr("midi.port.manual") : tr("midi.port.auto")}${reason ? `（${reason}）` : ""}</option>`;
     }).join("")}</select>`;
 }
 
 function addPort(key) {
-  const name = key==="inputs" ? "入力" : "出力";
+  const name = key==="inputs" ? tr("midi.port.input") : tr("midi.port.output");
   const snapshot = ports, version = searchNumber, owner=draft;
   if (!snapshot) return;
   const available = snapshot.some(p=>p.input===(key==="inputs") && !portConflict(key,p));
-  showDialog(`${name}デバイスを追加`,midiNote,available?"編集案に追加":null,()=>{
+  showDialog(tr("midi.port.addDevice",{direction:name}),String(midiNote),available?"midi.port.addDraft":null,()=>{
     if (!available || owner!==draft || snapshot!==ports || searchNumber!==version || busy) return;
     picked.set(key,select.value);
     editMidi("register",key);
   });
-  $("#description").insertAdjacentHTML("beforeend",portPicker(key,key,`${name}ポートを選択`)+
-    `<p>${available?"追加後に「保存・適用」で確定します。":"追加できるポートがありません。機器の接続と既存登録を確認してください。"}</p>`);
+  $("#description").insertAdjacentHTML("beforeend",portPicker(key,key,tr("midi.port.selectPort",{direction:name}))+
+    `<p>${available?tr("midi.port.saveHint"):tr("midi.port.none")}</p>`);
   const select=$("#description select"),ok=$("dialog [value=ok]");
   if (available) {
     ok.disabled=true;
@@ -436,47 +441,47 @@ function midiEditor(m) {
   const group = (key,title) => {
     const list = m[key];
     return `<div class="midi-group"><h4>${icon(key==="inputs"?"input":"output")}${title} <span class="count">${list.length} / 16</span>
-      ${list.length>=16 ? "最大16件です" : button(`addPort:${key}`,`${title}を追加`,"plus","mini push")}</h4>
-      ${!list.length ? `<p class="hint">登録された${title}デバイスはありません。</p>` : ""}
+      ${list.length>=16 ? tr("midi.port.limit") : button(`addPort:${key}`,tr(key==="inputs"?"midi.addInput":"midi.addOutput"),"plus","mini push")}</h4>
+      ${!list.length ? `<p class="hint">${htmlText("midi.port.empty",{direction:title})}</p>` : ""}
       ${list.map((d,i)=>`<article class="midi-device" id="midi-${d.id}">
         <div class="midi-head"><strong>${esc(display(d))}</strong>
-          <small>${d.binding.kind==="manual" ? "手動接続" : "自動接続"}</small>
+          <small>${d.binding.kind==="manual" ? tr("midi.port.manualConnection") : tr("midi.port.automaticConnection")}</small>
           <span class="midi-state"></span></div>
         <div class="midi-live"></div>
         ${key==="inputs"?routeFields(d,m.outputs,field):""}
-        <details class="midi-edit"><summary>${icon("expand")}${icon("collapse")} 登録内容を編集</summary>
-          <div class="midi-line">${field(d,"name","表示名")}${button(`removePort:${key}:${i}`,"登録を削除","trash","mini danger")}</div>
+        <details class="midi-edit"><summary>${icon("expand")}${icon("collapse")} ${htmlText("midi.port.edit")}</summary>
+          <div class="midi-line">${field(d,"name",tr("midi.port.displayName"))}${button(`removePort:${key}:${i}`,tr("midi.port.remove"),"trash","mini danger")}</div>
           <div class="midi-binding"></div>
-          <small>登録内容の変更・削除は画面下の「保存・適用」で反映します。</small>
+          <small>${htmlText("midi.port.editWarning")}</small>
         </details></article>`).join("")}</div>`;
   };
   return `<div id="midi-panel">
-    <p class="hint">登録と既定出力の変更は「保存・適用」で確定します。</p>
-    ${!m.inputs.length && !m.outputs.length ? `<p>${icon("info")} MIDIデバイスが未登録です。「入力を追加」または「出力を追加」で利用可能なポートを検索してください。</p>`:""}
-    <div class="midi-tools">${field(m,"enabled","MIDIを有効にする")}
-      ${button("ports","利用可能なポートを検索","search","mini push")}
-      ${button("connections","接続状態を更新","refresh","mini")}
-      ${button("category:Diagnostics","詳細診断","diagnostics","mini")}</div>
-    ${migration?'<p class="hint">初回保存時に元の設定を退避します。未選択の登録は休止したまま保存できます。</p>':""}
+    <p class="hint">${htmlText("midi.saveHint")}</p>
+    ${!m.inputs.length && !m.outputs.length ? `<p>${icon("info")} ${htmlText("midi.empty")}</p>`:""}
+    <div class="midi-tools">${field(m,"enabled",tr("midi.enable"))}
+      ${button("ports",tr("midi.search"),"search","mini push")}
+      ${button("connections",tr("midi.refresh"),"refresh","mini")}
+      ${button("category:Diagnostics",tr("midi.diagnostics"),"diagnostics","mini")}</div>
+    ${migration?`<p class="hint">${htmlText("midi.migration")}</p>`:""}
     <div id="midi-note" role="status"></div><div id="midi-changes"></div>
-    <div class="midi-groups">${group("inputs","入力")}${group("outputs","出力")}</div>
+    <div class="midi-groups">${group("inputs",tr("midi.port.input"))}${group("outputs",tr("midi.port.output"))}</div>
     <div class="midi-default">${icon("default-output")}
-    ${field(m,"default_output_id","MIDI 既定出力",[["","未設定"],...m.outputs.map((d,i)=>[d.id,`${i+1}. ${display(d)}`])])}</div>
-    <p class="hint">自動接続は機器を検出すると接続します。接続中の機器は設定適用時も可能な限り維持します。手動接続は再起動・切断後にポートを選び直してください。</p>
+    ${field(m,"default_output_id",tr("midi.defaultOutput"),[["",tr("midi.send.unset")],...m.outputs.map((d,i)=>[d.id,`${i+1}. ${display(d)}`])])}</div>
+    <p class="hint">${htmlText("midi.connectHint")}</p>
     <div id="loopback">
       <div class="midi-head">
-        <h4>${icon("loopback")}仮想MIDIポート（Loopback）</h4>
+        <h4>${icon("loopback")}${htmlText("loopback.title")}</h4>
         <span id="pair-state" role="status"></span>
       </div>
-      <p class="hint">ChainHubとPC上の他のアプリをMIDIで接続するための仮想ポートです。物理MIDIデバイスのみを使用する場合は、作成する必要はありません。</p>
-      <div class="pair-diagram" role="img" aria-label="ChainHub側のChainHubInternalと外部アプリ側のChainHubExternalを双方向に接続">
+      <p class="hint">${htmlText("loopback.description")}</p>
+      <div class="pair-diagram" role="img" aria-label="${htmlText("loopback.diagram")}">
         <div><img src="/about.png" alt="" width="22" height="22"><strong>ChainHub</strong>ChainHubInternal</div>
         ${icon("loopback")}
-        <div>${icon("midi")}<strong>外部アプリ</strong>ChainHubExternal</div>
+        <div>${icon("midi")}<strong>${htmlText("loopback.external")}</strong>ChainHubExternal</div>
       </div>
       <div id="pair-controls" aria-live="polite"></div>
-      <p class="hint">ポートの作成・削除や管理の解除はすぐに反映されます。出力の登録と既定出力の変更は「保存・適用」で確定します。</p>
-      <p class="hint">作成後は通常起動時に条件を満たせば再作成します。外部ツールとの同時操作はできません。</p>
+      <p class="hint">${htmlText("loopback.immediate")}</p>
+      <p class="hint">${htmlText("loopback.recreate")}</p>
     </div></div>`;
 }
 
@@ -484,77 +489,77 @@ function connectionView(key,i,d,p,savedDevice,unsaved) {
   const m = draft.settings.midi, manual = d.binding.kind==="manual";
   const changed = JSON.stringify(savedDevice)!==JSON.stringify(d);
   const next = selections.get(d.id);
-  const state = p?.state ?? "";
-  const isolated = state.startsWith("隔離");
-  const waiting = ["接続準備中","確認中","接続中","停止中"].includes(state);
-  const active = state==="接続済み";
-  const occupied = state.startsWith("占有");
-  const failed = occupied || state.startsWith("接続失敗");
-  const ambiguous = state.includes("複数");
-  const label = isolated ? "隔離中" : !savedDevice ? "追加予定" : !p ? (pending ? "未適用" : "状態未取得") :
-    occupied ? "占有中" : failed ? "接続失敗" : ambiguous ? "候補が複数" : state.includes("識別情報なし") ? "未接続" : state;
+  const state = p?.state_code, known=knownMidi(state);
+  const isolated=state==="quarantined";
+  const waiting=["connecting","stopping"].includes(state);
+  const active=state==="ready";
+  const occupied=state==="occupied";
+  const failed=occupied||["failed","watch_failed","access_denied","retry_wait"].includes(state);
+  const ambiguous=state==="ambiguous";
+  const label=!savedDevice&&!isolated?tr("midi.port.pending"):!p?tr(pending?"midi.state.pending":"midi.state.unknown"):midiState(p);
   const tone = isolated || failed ? "error" : active ? "ok" : waiting ? "wait" : "off";
   const el = $(`#midi-${d.id}`);
   el.querySelector("strong").textContent = display(d);
   const badge = el.querySelector(".midi-state");
   badge.className = `midi-state ${tone}`;
-  badge.innerHTML = icon(isolated||failed?"error":active?"success":waiting?"waiting":!p?"unknown":state==="無効"?"disabled":"warning")+" "+esc(label);
+  badge.innerHTML = icon(isolated||failed?"error":active?"success":waiting?"waiting":!p?"unknown":state==="disabled"?"disabled":"warning")+" "+esc(label);
   const bindingChanged = !savedDevice || JSON.stringify(savedDevice.binding)!==JSON.stringify(d.binding);
   const instant = manual && !unsaved && !pending && !bindingChanged && (OBS.secret.action==="keep");
   const paused = d.binding.kind==="reselect";
-  el.querySelector(".midi-head small").textContent = (bindingChanged ? "適用後：" : "") + (paused ? "休止中" : manual ? "手動接続" : "自動接続");
+  const binding=paused ? tr("midi.binding.paused") : manual ? tr("midi.port.manualConnection") : tr("midi.port.automaticConnection");
+  el.querySelector(".midi-head small").textContent=bindingChanged?tr("midi.binding.afterApply",{binding}):binding;
   const matches = manual ? [] : ports?.filter(x=>x.input===(key==="inputs") &&
     x.registered===d.id) ?? [];
   const current = !bindingChanged && !pending ? p?.port : null;
-  const name = paused ? "未選択" : manual ? next?.name ?? current ?? "接続時に選択" :
-    (matches.length===1 ? matches[0].name : current ?? portNames.get(d.id) ?? "自動接続（ポート名未取得）");
+  const name = paused ? tr("midi.binding.unselected") : manual ? next?.name ?? current ?? tr("midi.binding.chooseOnConnect") :
+    (matches.length===1 ? matches[0].name : current ?? portNames.get(d.id) ?? tr("midi.binding.autoUnknown"));
   const edit = el.querySelector(".midi-binding");
-  edit.innerHTML = `<div>使用するMIDIポート：${esc(name)}</div>`;
-  if (!isolated) {
-    edit.innerHTML += `<div class="midi-line">${portPicker(key,d.id,"別のポートを選択")}
-      ${button(`choose:${key}:${i}`,"このポートを指定",null,"mini",true)}</div>
+  edit.innerHTML = `<div>${htmlText("midi.binding.port",{port:name})}</div>`;
+  if (!isolated && (!p || known)) {
+    edit.innerHTML += `<div class="midi-line">${portPicker(key,d.id,tr("midi.binding.selectOther"))}
+      ${button(`choose:${key}:${i}`,tr("midi.binding.choose"),null,"mini",true)}</div>
       <small></small>`;
     const select = edit.querySelector("select");
     select.dataset.instant = instant && (!m.enabled || waiting || !p) ? "blocked" : String(instant);
     pickerAction(select);
   }
   let help = "", actions = "";
-  if (isolated) help = `${state}。安全に解放されるまで再接続できません。しばらく待って接続状態を更新してください。`;
-  else if (pending && !unsaved) help = "保存済みの設定が未適用です。原因を解消して「保存済み設定を再適用」を押してください。";
-  else if (!m.enabled) help = "接続するにはMIDIを有効にして「保存・適用」を押してください。";
+  if (isolated) help = tr("midi.help.quarantined",{state:label});
+  else if (pending && !unsaved) help = tr("midi.help.pending");
+  else if (!m.enabled) help = tr("midi.help.disabled");
   else if (bindingChanged || (next && !instant)) {
-    help = next?.stale ? "前の選択は失効しました。「登録内容を編集」でポートを選び直してください。" :
-      "「保存・適用」すると接続を開始します。";
-  } else if (paused) help = "ポートを検索し、「登録内容を編集」で再選択してください。登録名と参照は維持されます。";
-  else if (state==="Windows の接続復帰待ち") help = "Windows のBluetoothと接続状態を確認してください。";
-  else if (state==="識別情報不足") help = "機器を識別できません。ポートを再検索してください。";
-  else if (!p) help = "接続状態を更新してください。";
-  else if (waiting) help = "処理中です。少し待ってから接続状態を更新してください。";
-  else if (state==="無効") help = "「保存・適用」でMIDIを有効にしてください。";
-  else if (state.includes("待ち") && !failed) help = "別の接続の終了を待っています。しばらくしてから接続状態を更新してください。";
+    help = next?.stale ? tr("midi.help.expired") :
+      tr("midi.help.connectAfterApply");
+  } else if (paused) help = tr("midi.help.reselect");
+  else if (state==="windows_wait") help=tr("midi.help.checkBluetooth");
+  else if (state==="identity_missing") help=tr("midi.help.searchAgain");
+  else if (!p) help = tr("midi.help.refresh");
+  else if (waiting) help = tr("midi.help.busy");
+  else if (state==="disabled") help = tr("midi.help.enable");
+  else if (!known) help=tr("midi.help.refresh");
   else if (ambiguous) {
-    help = "候補が複数あります。重複を解消して再検索するか、「登録内容を編集」で別のポートを指定してください。";
+    help = tr("midi.help.ambiguous");
   } else if (manual && !active) {
-    help = (occupied ? "他のアプリで使用中です。使用を終了してください。" : failed ? "接続できませんでした。" : "") +
-      (ports ? "再登録は不要です。このデバイスで使うポートを選んでください。" : "手動接続が必要です。上の「利用可能なポートを検索」を押してください。");
-    actions = `<div class="midi-line">${portPicker(key,`live-${d.id}`,"今回接続するポート",true)}
-      ${button(`manualPort:${key}:${i}`,instant ? "接続" : "適用後に使う","connect","mini primary",true)}</div>
-      <small>${instant ? "今回だけ接続します。保存は不要です。" : "未保存の変更があるため、指定後に「保存・適用」を押してください。"}</small>`;
+    help = (occupied ? tr("midi.help.occupied") : failed ? tr("midi.help.failed") : "") +
+      (ports ? tr("midi.help.reuse") : tr("midi.help.manual"));
+    actions = `<div class="midi-line">${portPicker(key,`live-${d.id}`,tr("midi.help.livePort"),true)}
+      ${button(`manualPort:${key}:${i}`,instant ? tr("midi.help.connect") : tr("midi.help.afterApply"),"connect","mini primary",true)}</div>
+      <small>${instant ? tr("midi.help.instant") : tr("midi.help.unsaved")}</small>`;
   } else if (!active) {
-    help = occupied ? "他のアプリで使用中です。使用を終了してから再接続してください。" :
-      failed ? "接続に失敗しました。機器の電源と接続を確認してください。" : "機器が見つかりません。電源と接続を確認してください。";
-    if (state==="接続失敗（監視）") help = p.bluetooth ?
-      "WindowsのBluetoothと接続状態を確認してください。" :
-      `この${key==="inputs" ? "入力" : "出力"}ではMIDIを利用できません。再試行してください。`;
-    if (state.includes("再試行待ち")) help += " 自動で再試行します。";
-    if (state.includes("アクセス権")) help = "Windows のアクセス権を確認して再接続してください。";
+    help = occupied ? tr("midi.help.closeOther") :
+      failed ? tr("midi.help.failedRetry") : tr("midi.help.absent");
+    if (state==="watch_failed") help = p.bluetooth ?
+      tr("midi.help.bluetoothWatch") :
+      tr("midi.help.unavailable",{direction:key==="inputs" ? tr("midi.port.input") : tr("midi.port.output")});
+    if (state==="retry_wait") help += ` ${tr("midi.help.retry")}`;
+    if (state==="access_denied") help = tr("midi.help.permission");
     if (p.retry && !unsaved && !pending && OBS.secret.action==="keep")
-      actions = `<div class="midi-line">${button(`retryPort:${key}:${i}`,"再接続を試す","reconnect","mini")}<small>すぐに実行・保存不要</small></div>`;
+      actions = `<div class="midi-line">${button(`retryPort:${key}:${i}`,tr("midi.help.reconnect"),"reconnect","mini")}<small>${htmlText("midi.help.immediate")}</small></div>`;
   }
   const body = el.querySelector(".midi-live");
-  body.innerHTML = `${active ? `<div class="midi-port">接続中のポート：${esc(p.port ?? "名称未取得")}</div>` : ""}
-    ${bindingChanged || next ? `<div class="midi-port">${next?.stale ? "前の選択" : active ? "適用後のポート" : "使用するポート"}：${esc(name)}</div>` : ""}
-    ${changed ? `<small class="midi-pending">登録内容に未保存の変更があります</small>` : ""}
+  body.innerHTML = `${active ? `<div class="midi-port">${htmlText("midi.help.activePort",{port:p.port ?? tr("midi.help.unnamed")})}</div>` : ""}
+    ${bindingChanged || next ? `<div class="midi-port">${next?.stale ? tr("midi.help.previous") : active ? tr("midi.help.next") : tr("midi.help.selected")}：${esc(name)}</div>` : ""}
+    ${changed ? `<small class="midi-pending">${htmlText("midi.help.dirty")}</small>` : ""}
     ${help ? `<p>${esc(help)}</p>` : ""}${actions}`;
   const select = body.querySelector("select");
   if (select) pickerAction(select);
@@ -567,15 +572,15 @@ function pickerAction(select) {
   if (!select.dataset.instant) return;
   if (select.dataset.instant==="blocked" && port?.binding.kind==="manual") {
     btn.disabled = true;
-    btn.textContent = "接続不可";
-    row.nextElementSibling.textContent = "MIDIが有効で、接続処理中でないときに手動で接続できます。";
+    btn.textContent = tr("midi.help.blocked");
+    row.nextElementSibling.textContent = tr("midi.help.conditions");
     return;
   }
   const immediate = select.dataset.instant==="true" && port?.binding.kind==="manual";
-  btn.innerHTML = immediate ? icon("connect")+"今回だけ接続" : icon("select-device")+"このポートを指定";
-  row.nextElementSibling.textContent = !ports ? "変更するには上の「利用可能なポートを検索」を押してください。" :
-    immediate ? "手動ポートの切り替えはすぐに実行します。保存は不要です。" :
-    "ポートを変更しても、この登録を使う設定は維持されます。";
+  btn.innerHTML = immediate ? icon("connect")+tr("midi.help.once") : icon("select-device")+tr("midi.binding.choose");
+  row.nextElementSibling.textContent = !ports ? tr("midi.help.searchFirst") :
+    immediate ? tr("midi.help.switchManual") :
+    tr("midi.help.changePort");
 }
 
 let appliedTriggers=[];
@@ -587,14 +592,14 @@ function midiStatus() {
   const unsaved = JSON.stringify(saved)!==JSON.stringify(draft);
   $("#midi-note").textContent = midiNote;
   const info = [];
-  if (snapshot?.busy) info.push("設定処理中のため接続状態は未取得です。処理後に接続状態を更新してください。");
-  else if (!live) info.push(runtime ? "適用中の設定が変わりました。"+refreshHint : "接続状態を取得できません。もう一度更新してください。");
-  if (pending) info.push("保存済み・未適用。接続状態は現在の動作を示します。");
-  if (unsaved) info.push("未保存の変更があります。追加・編集・削除・既定出力の変更は「保存・適用」で反映します。");
-  if (live?.isolated) info.push("隔離中の機器があります。解放を待って接続状態を更新してください。");
+  if (snapshot?.busy) info.push(tr("midi.status.busy"));
+  else if (!live) info.push(runtime ? tr("midi.status.changed")+refreshHint : tr("midi.status.unavailableHint"));
+  if (pending) info.push(tr("midi.status.pending"));
+  if (unsaved) info.push(tr("midi.status.dirty"));
+  if (live?.isolated) info.push(tr("midi.status.quarantined"));
   if (live && (live.trigger_lost || live.action_rejected || live.forward || live.unknown ||
       live.devices.some(p=>p.lost || p.failed || p.driver_errors)))
-    info.push("MIDI の欠落または送受信エラーの記録があります。接続先と詳細診断情報を確認してください。");
+    info.push(tr("midi.status.errors"));
   $("#midi-changes").textContent = info.join("\n");
   for (const key of ["inputs","outputs"]) m[key].forEach((d,i)=>{
     const p = live?.devices.find(x=>x.id===d.id);
@@ -609,16 +614,16 @@ function midiStatus() {
       }
     }
   });
-  $("#midi-diagnostics div").innerHTML = live ? `設定世代 ${live.generation} · 所有枠 ${live.owners} · 隔離数 ${live.isolated}<br>起動候補の最大待機 ${live.trigger_peak} · 欠落 ${live.trigger_lost} イベント / ${live.roots_lost} 起点`+
-    ` · MIDI Action 受付失敗 ${live.action_rejected} · 転送欠落 ${live.forward} · 結果不明 ${live.unknown}`+live.devices.map(p=>{
+  $("#midi-diagnostics div").innerHTML = live ? `${htmlText("midi.stats.ownership",{generation:live.generation,owners:live.owners,isolated:live.isolated})}<br>${htmlText("midi.stats.triggers",{peak:live.trigger_peak,lostEvents:live.trigger_lost,lostRoots:live.roots_lost})}`+
+    ` ${tr("midi.stats.queues",{rejected:live.action_rejected,forwardDrops:live.forward,unknown:live.unknown})}`+live.devices.map(p=>{
       const d = appliedSettings && [...appliedSettings.midi.inputs,...appliedSettings.midi.outputs].find(x=>x.id===p.id);
-      return `<p>${esc(d?.name ?? p.id)}（${esc(d?.binding.kind ?? "不明")}） · ${esc(p.state)}${p.error ? ` · WinRT ${esc(p.error)}` : ""}
-        ${p.connection ? `<br>接続世代 ${p.connection} · ${p.thru?"受信":"送信API成功"} ${p.ok} · 失敗 ${p.failed} · 欠落 ${p.lost} · 対象外 ${p.unsupported}` : ""}
-        ${p.thru ? `<br>受信予約 ${p.input_used==null?"未取得":`${p.input_used} / ${p.input_limit}`} · 最大使用数 ${p.connection?p.peak:"未取得"}` : ` · FIFO 最大 ${p.peak}`}
-        ${p.stale_input!=null?`<br>SysEx・EOX ${p.sysex} · 未定義 ${p.undefined} · 不正 ${p.invalid} · 通知エラー ${p.driver_errors} · 旧入力失効 ${p.stale_input}`:""}
-        ${p.thru?`<br>入力ID累計：一致 ${p.thru.matched} · 転送成功 ${p.thru.sent} · 意図的抑止 ${p.thru.suppressed}
-        <br>転送欠落：出力利用不可 ${p.thru.offline} · 満杯 ${p.thru.full} · 送信失敗 ${p.thru.failed} · 失効 ${p.thru.stale} · 循環 ${p.thru.cycle} · 結果不明 ${p.thru.unknown}`:""}</p>`;
-    }).join("") : snapshot?.busy ? "設定処理中のため診断情報は未取得です。" : "状態未取得";
+      return `<p>${esc(d?.name ?? p.id)}（${esc(d?.binding.kind ?? tr("common.unknown"))}） · ${esc(midiState(p))}${p.error ? ` · WinRT ${esc(p.error)}` : ""}
+        ${p.connection ? `<br>${htmlText("midi.stats.connection",{generation:p.connection,metric:p.thru?tr("midi.stats.received"):tr("midi.stats.sent"),successes:p.ok,failures:p.failed,drops:p.lost,unsupported:p.unsupported})}` : ""}
+        ${p.thru ? `<br>${htmlText("midi.stats.reservations",{reservations:p.input_used==null?tr("loopback.portUnknown"):`${p.input_used} / ${p.input_limit}`,peak:p.connection?p.peak:tr("loopback.portUnknown")})}` : ` ${tr("midi.stats.fifo",{peak:p.peak})}`}
+        ${p.stale_input!=null?`<br>${htmlText("midi.stats.invalid",{sysex:p.sysex,undefinedCount:p.undefined,invalid:p.invalid,driverErrors:p.driver_errors,stale:p.stale_input})}`:""}
+        ${p.thru?`<br>${htmlText("midi.stats.routing",{matched:p.thru.matched,sent:p.thru.sent,suppressed:p.thru.suppressed})}
+        <br>${htmlText("midi.stats.drops",{offline:p.thru.offline,full:p.thru.full,failed:p.thru.failed,stale:p.thru.stale,cycle:p.thru.cycle,unknown:p.thru.unknown})}`:""}</p>`;
+    }).join("") : snapshot?.busy ? tr("midi.status.diagnosticBusy") : tr("midi.state.unknown");
 }
 async function connectPort(id,token) {
   await api("midi/connect",JSON.stringify({format,...base,id,token}));
@@ -626,7 +631,7 @@ async function connectPort(id,token) {
 async function editMidi(action,key,index) {
   if (action==="addPort" && ports) return addPort(key);
   if (action==="ports" && (selections.size || picked.size) &&
-      !confirm("再検索すると選択中のポートが失効し、未保存の登録は再指定が必要になります。続けますか？")) return;
+      !confirm(tr("midi.search.invalidate"))) return;
   const adding=action==="addPort";
   if (adding) action="ports";
   const m = draft.settings.midi;
@@ -636,7 +641,7 @@ async function editMidi(action,key,index) {
   midiNote = "";
   try {
     if (action==="ports") {
-      $("#midi-note").textContent = "利用可能なポートを検索中…";
+      $("#midi-note").textContent = tr("midi.search.searching");
       const number = ++searchNumber;
       const ids = list=>list.map(d=>d.id);
       {
@@ -649,11 +654,12 @@ async function editMidi(action,key,index) {
       ports=found;
       picked.clear();
       for (const p of selections.values()) p.stale = true;
-      midiNote = `検索結果：入力 ${ports.filter(p=>p.input).length} 件 · 出力 ${ports.filter(p=>!p.input).length} 件`;
-      if (ports[0]?.warning) midiNote += `（一部のみ）${ports[0].warning}`;
+      const counts={inputs:ports.filter(p=>p.input).length,outputs:ports.filter(p=>!p.input).length};
+      const {warning,warning_code}=ports[0]??{};
+      midiNote = {toString:()=>tr("midi.search.results",counts)+(warning?" "+tr("midi.search.partial",{reason:discovery(warning_code,warning)}):"")};
     } else if (action==="retryPort") {
       await connectPort(d.id);
-      midiNote = "再接続を要求しました。接続状態を更新して確認してください。";
+      midiNote = {toString:()=>tr("midi.search.reconnectRequested")};
     } else if (action==="removePort") {
       if (m.default_output_id===d.id) m.default_output_id="";
       picked.delete(d.id);
@@ -661,7 +667,7 @@ async function editMidi(action,key,index) {
       portNames.delete(d.id);
       selections.delete(d.id);
       m[key].splice(index,1);
-      midiNote = `「${display(d)}」は保存・適用すると削除されます。`;
+      midiNote = {toString:()=>tr("midi.search.remove",{name:display(d)})};
     } else if (action!=="connections") {
       const pickerId = action==="manualPort" ? `live-${d.id}` : d?.id ?? key;
       const p = ports?.find(p=>p.token===picked.get(pickerId));
@@ -677,7 +683,7 @@ async function editMidi(action,key,index) {
       if (instant && p.binding.kind==="manual") {
         await connectPort(device.id,p.tokens[device.id]);
         p.usedBy=device.id;
-        midiNote="接続を要求しました。接続状態を更新して確認してください。";
+        midiNote={toString:()=>tr("midi.search.connectRequested")};
         await status();
         return;
       }
@@ -687,8 +693,10 @@ async function editMidi(action,key,index) {
       if (!d) m[key].push(device);
       selections.delete(device.id);
       selections.set(device.id,p);
-      if (!midiNote) midiNote = JSON.stringify(saved)===JSON.stringify(draft) ? "登録内容に変更はありません。" :
-        `「${p.name}」を指定しました。画面下の「保存・適用」で反映します。`;
+      if (!midiNote) {
+        const same=JSON.stringify(saved)===JSON.stringify(draft),port=p.name;
+        midiNote={toString:()=>same?tr("midi.search.unchanged"):tr("midi.search.selected",{port})};
+      }
     }
     if (["register","removePort","choose","manualPort","ports"].includes(action)) {
       const opened = [...main.querySelectorAll(".midi-edit[open]")].map(x=>x.closest("article").id);
@@ -701,7 +709,7 @@ async function editMidi(action,key,index) {
     await status();
     if (adding && m===draft.settings.midi) addPort(key);
   } catch(e) {
-    midiNote = e.message.includes("列挙中") ? "ポートの自動検索中です。少し待ってからもう一度「利用可能なポートを検索」を押してください。" : `MIDI：${e.message}`;
+    midiNote={toString:()=>tr("midi.search.error",{reason:e.message})};
     midiStatus();
   } finally {
     busy = false;
@@ -714,42 +722,50 @@ function showPair() {
   if (!panel) return;
   const v = pairView;
   const current = v && v.generation === base.generation && v.revision === base.revision;
-  const action = current && !pairTask ? v.nextAction : "";
-  const label = pairTask || (v?.tools==="missing" ? "Tools 未導入" : v?.tools==="unavailable" ? "Tools 利用不能" : v?.message ? "管理処理保留" : v && !current ? "設定変更あり・再確認してください" :
-    ({available:"作成済み・利用可能（終了後も維持）",external:"外部管理（利用のみ）",absent:"未作成",held:"管理処理保留"})[v?.availability] || "未確認");
+  const allowed=current && v.tools==="ready" && v.result==="complete" && v.managementGeneration && v.requestId;
+  const expected=allowed && (v.owned===true && v.availability==="available"?"remove":
+    v.owned===false && v.availability==="held"?"releaseAbsent":
+    v.owned===false && v.availability==="absent"?"create":null);
+  const action = expected && !pairTask && v.nextAction===expected ? expected : "";
+  const reason=describe(v?.detail,v?.reason);
+  const label = pairTask || (v?.tools==="missing" ? tr("loopback.toolsMissing") : v?.tools==="unavailable" ? tr("loopback.toolsUnavailable") : v?.message ? tr("loopback.held") : v && !current ? tr("loopback.changed") :
+    ({available:tr("loopback.available"),external:tr("loopback.externalPair"),absent:tr("loopback.absent"),held:tr("loopback.held")})[v?.availability] || tr("loopback.unknown"));
   const offer = v?.registration;
   const m = draft.settings.midi;
-  const supplement = current && !pairTask && offer && (offer.existing ? !m.default_output_id :
+  const supplement = action==="remove" && offer && (offer.existing ? !m.default_output_id :
     !m.outputs.some(d=>d.id===offer.newId || selections.get(d.id)?.standard));
   const badge=$("#pair-state");
   badge.textContent=label;
   badge.className=pairTask ? "wait" : v?.message || (v && !current) || v?.availability==="held" ||
     ["missing","unavailable"].includes(v?.tools) ? "warning" : v?.availability==="available" ? "ok" : "";
   panel.innerHTML = `<div class="midi-head">
-    ${action==="create" ? button("pair:create","仮想ポートを作成","plus") : ""}
-    ${supplement ? button("pair:register","Internal 出力を補完","plus","mini") : ""}
-    ${action==="remove" ? button("pair:remove","仮想ポートを削除…","trash","mini danger") : ""}
-    ${action==="releaseAbsent" ? button("pair:releaseAbsent","管理のみ解除…","unmanage","mini") : ""}
-    ${v && v.tools!=="ready" ? `<a href="https://github.com/microsoft/MIDI/releases" rel="noopener noreferrer" target="_blank">${icon("external-link")} Windows MIDI Services 公式配布先</a>` : ""}
-    ${button("pair:refresh","再確認","refresh","mini push",!!pairTask)}</div>
-    ${pairNote ? `<p>${esc(pairNote)}</p>` : ""}
-    ${v?.reason ? `<p>${esc(v.reason)}</p>` : ""}
-    ${v?.tools==="missing"?"<p>仮想ポートの管理にはWindows MIDI Services Toolsが必要です。通常のMIDI機器は追加できます。</p>":""}`;
-  $("#pair-detail").textContent=`管理状態：${v?.availability??"未取得"} · Tools：${v?.tools??"未取得"} ${v?.reason || ""}`;
+    ${action==="create" ? button("pair:create",tr("loopback.create"),"plus") : ""}
+    ${supplement ? button("pair:register",tr("loopback.supplement"),"plus","mini") : ""}
+    ${action==="remove" ? button("pair:remove",tr("loopback.delete"),"trash","mini danger") : ""}
+    ${action==="releaseAbsent" ? button("pair:releaseAbsent",tr("loopback.removeRecord"),"unmanage","mini") : ""}
+    ${v && v.tools!=="ready" ? `<a href="https://github.com/microsoft/MIDI/releases" rel="noopener noreferrer" target="_blank">${icon("external-link")} ${htmlText("loopback.download")}</a>` : ""}
+    ${button("pair:refresh",tr("loopback.refresh"),"refresh","mini push",!!pairTask)}</div>
+    ${pairNote ? `<p>${htmlText(pairNote)}</p>` : ""}
+    ${reason ? `<p>${esc(reason)}</p>` : ""}
+    ${v?.tools==="missing"?`<p>${htmlText("loopback.toolsRequired")}</p>`:""}`;
+  const detail=(id,choices)=>Object.hasOwn(choices,id)?tr(choices[id]):id??tr("loopback.portUnknown");
+  $("#pair-detail").textContent=tr("loopback.details",{
+    availability:detail(v?.availability,{available:"midi.status.available",external:"midi.status.external",absent:"midi.status.absent",held:"midi.status.held"}),
+    tools:detail(v?.tools,{ready:"midi.status.ready",missing:"midi.status.missing",unavailable:"midi.status.unavailable"}),reason});
 }
 function supplementPair(m,offer) {
-  if (!offer) return "出力を補完できません。登録上限と接続を確認し、再確認してください。";
+  if (!offer) return "loopback.supplementFailed";
   let d = m.outputs.find(x=>x.id===offer.existing || x.id===offer.newId || selections.get(x.id)?.standard);
   if (!d) {
     if (offer.existing || m.outputs.length>=16 || m.outputs.some(x=>x.binding.token))
-      return "出力の編集内容を確認し、保存・適用後に再確認してください。";
+      return "loopback.pending";
     d={id:offer.newId,name:offer.name,binding:{kind:"auto",token:offer.token}};
     m.outputs.push(d);
     selections.set(d.id,{standard:true,name:offer.name,newId:d.id,tokens:{[d.id]:offer.token}});
     portNames.set(d.id,d.name);
   }
   if (!m.default_output_id) m.default_output_id=d.id;
-  return "Internal 出力を補完しました。未保存の変更は「保存・適用」で確定します。";
+  return "loopback.added";
 }
 async function managePair(action) {
   if (pairTask || busy || !draft) return;
@@ -758,18 +774,18 @@ async function managePair(action) {
   const edited=()=>pending || JSON.stringify(saved)!==JSON.stringify(draft) || OBS.secret.action!=="keep";
   const run=async (path,body)=>{
     let result=await api("loopback"+path,body && JSON.stringify(body));
-    if (result.stage==="startup") {pairTask="起動時の照合・再作成中…";showPair();}
+    if (result.stage==="startup") {pairTask=tr("loopback.startup");showPair();}
     const end=performance.now()+45000;
     while (result.result==="running" && performance.now()<end) {
       await new Promise(resolve=>setTimeout(resolve,300));
       result=await api("loopback?operationId="+result.operationId);
     }
-    if (result.result==="running") throw new Error("管理処理の完了を再確認してください。");
+    if (result.result==="running") throw new Error(tr("loopback.checkLater"));
     return result;
   };
   const req=v=>({...anchor,managementGeneration:v.managementGeneration,requestId:v.requestId});
   pairNote="";
-  pairTask=action==="create"?"作成中…":action==="refresh"?"確認中…":"削除・管理解除の確認中…";
+  pairTask=action==="create"?tr("loopback.creating"):action==="refresh"?tr("loopback.checking"):tr(action==="releaseAbsent"?"loopback.checkRecordRemoval":"loopback.checkDeletion");
   showPair();
   try {
     if (action==="refresh") pairView=await run("?refresh=1");
@@ -778,47 +794,47 @@ async function managePair(action) {
       if (unchanged() && pairView.owned && pairView.revision===anchor.revision && pairView.generation===anchor.generation) {
         pairNote=supplementPair(draft.settings.midi,pairView.registration);
         render();
-      } else pairNote="画面または設定が変更されました。再確認してください。";
+      } else pairNote="loopback.changedView";
     } else {
-      if (edited()) {pairNote="変更を保存・適用または破棄してください。";return;}
+      if (edited()) {pairNote="loopback.requireClean";return;}
       const body={mode:action,dirty:false};
       const ticket=await run("/remove",{...req(pairView),...body,step:"prepare"});
       if (unchanged() && !edited() && ticket.confirmationToken &&
-          confirm(`${ticket.endpoints.join(" / ")}\n${ticket.association || "管理記録のみ"}\n${ticket.impact}\n別画面の編集・他アプリでの使用を終了しましたか？`)) {
-        pairTask="削除・管理解除中…";showPair();
+          confirm(tr(action==="releaseAbsent"?"loopback.confirmRecordRemoval":"loopback.confirmDeletion",{endpoints:ticket.endpoints.join(" / "),association:ticket.association || tr("loopback.recordOnly"),impact:tr(action==="releaseAbsent"?"loopback.reason.removeRecord":"loopback.reason.deleteImpact")}))) {
+        pairTask=tr(action==="releaseAbsent"?"loopback.removingRecord":"loopback.deleting");showPair();
         await run("/remove",{...req(ticket),...body,step:"confirm",confirmationToken:ticket.confirmationToken});
       }
       pairView=await run("?refresh=1");
     }
   } catch(e) {
-    pairView={message:e.message,reason:e.message,tools:e.tools};
+    pairView={message:e.message,reason:e.reason??e.message,detail:e.detail,tools:e.tools};
   } finally {
     pairTask="";
     showPair();
   }
 }
 let signInView, signInBusy=false, signInError="";
-const signInActions = {
-  off:["未登録","register","この exe を登録"],
-  registered:["この exe を登録済み","remove","登録を解除"],
-  moved:["別の場所または Edition を登録済み","replace","この exe に変更…"]
-};
+const signInActions = ()=>({
+  off:[tr("startup.off"),"register",tr("startup.register")],
+  registered:[tr("startup.registered"),"remove",tr("startup.unregister")],
+  moved:[tr("startup.moved"),"replace",tr("startup.replace")]
+});
 function showSignIn() {
   const panel=$("#sign-in");
   if (!panel) return;
-  const view=signInView, choice=signInActions[view?.state];
-  const text=signInBusy?"確認中…":signInError || choice?.[0] ||
-    (view ? "所有を確認できない登録があります。変更せず、Windows の登録を確認してください。" : "状態未取得");
-  panel.innerHTML=`<strong>サインイン時に起動</strong><span>${esc(text)}</span>
+  const view=signInView, actions=signInActions(), choice=Object.hasOwn(actions,view?.state)?actions[view.state]:null;
+  const text=signInBusy?tr("loopback.checking"):(signInError && signInError()) || choice?.[0] ||
+    (view ? tr("startup.unverified") : tr("midi.state.unknown"));
+  panel.innerHTML=`<strong>${htmlText("startup.signIn")}</strong><span>${esc(text)}</span>
     ${choice&&!signInBusy?button("signIn:"+choice[1],choice[2],null,"mini"):""}
-    ${button("signIn:refresh","再確認","refresh","mini",signInBusy)}
-    ${view?.state==="moved"?`<small>現在の登録：${esc(view.previous.join(" · "))}</small>`:""}`;
+    ${button("signIn:refresh",tr("loopback.refresh"),"refresh","mini",signInBusy)}
+    ${view?.state==="moved"?`<small>${htmlText("startup.current",{current:view.previous.join(" · ")})}</small>`:""}`;
 }
 async function signIn(action) {
   if (signInBusy) return;
   const view=signInView;
-  if (action!=="refresh" && signInActions[view?.state]?.[1]!==action) return;
-  if (action==="replace" && !confirm(`Windows の自動起動を変更しますか？\n現在：${view.previous.join(" · ")}\n変更後：${view.current.join(" · ")}`)) return;
+  if (action!=="refresh" && signInActions()[view?.state]?.[1]!==action) return;
+  if (action==="replace" && !confirm(tr("startup.confirm",{current:view.previous.join(" · "),proposed:view.current.join(" · ")}))) return;
   signInBusy=true;
   signInView=null;
   signInError="";
@@ -826,8 +842,8 @@ async function signIn(action) {
   try {
     signInView=await api("sign-in",action==="refresh"?undefined:JSON.stringify({action,token:view.token}));
   } catch(e) {
-    signInError=e.error==="busy"?"処理中のため未取得です。再確認してください。":
-      e.error?e.message:"登録状態を確認できません。再確認してください。";
+    signInError=()=>e.error==="busy"?tr("startup.busy"):
+      e.error?e.message:tr("startup.failed");
   } finally {
     signInBusy=false;
     showSignIn();
@@ -849,36 +865,36 @@ function settingsEditor(s) {
   return `<aside class="categories"><h2>Settings</h2>${Object.entries(categories).map(([name,id])=>
     `<button class="list-item" data-category="${name}" data-action="category:${name}">${icon(id)}<b>${name}</b></button>`).join("")}</aside>
     ${heading("General")}
-    <h3 class="rule">自動起動</h3>
+    <h3 class="rule">${htmlText("settings.startup")}</h3>
     <div id="sign-in" class="midi-line" role="status"></div>
-    <p class="hint">このユーザーの Windows にすぐに反映します。「保存・適用」は不要です。Windows の設定によっては起動が遅れるか、無効になることがあります。</p>
+    <p class="hint">${htmlText("settings.startupHint")}</p>
     </section>${heading("OSC")}<h3 class="rule">OSC Receive</h3>
-    <div class="fields">${field(s,"receive","受信インターフェース",["Local Only","All Interfaces"])}${field(s,"port","受信ポート")}</div>
-    <p class="hint">${s.receive === "Local Only" ? "このPCからのOSCのみ受信します。" : "LANを含む全IPv4インターフェースからOSCを受信します。WebUIはこのPC限定です。"}</p>
+    <div class="fields">${field(s,"receive",tr("settings.interface"),["Local Only","All Interfaces"])}${field(s,"port",tr("settings.receivePort"))}</div>
+    <p class="hint">${s.receive === "Local Only" ? tr("settings.localHint") : tr("settings.allHint")}</p>
     <h3 class="rule">OSC Destination</h3>
-    <div class="fields">${field(s,"ip","既定の送信先 IPv4")}${field(s,"destination","送信ポート")}</div>
-    <p class="hint">Destination Overrideを使用していないすべてのOSC Actionに反映されます。</p>
+    <div class="fields">${field(s,"ip",tr("settings.ip"))}${field(s,"destination",tr("settings.port"))}</div>
+    <p class="hint">${htmlText("settings.defaultHint")}</p>
     </section>${heading("OBS")}
-    ${!s.obs.enabled?`<p class="hint">${icon("info")} OBS StudioでWebSocketを有効にし、接続先を入力してテストできます。</p>`:""}
+    ${!s.obs.enabled?`<p class="hint">${icon("info")} ${htmlText("settings.obsHint")}</p>`:""}
     ${OBS.settings(s.obs,field,icon)}
     </section>${heading("MIDI")}${midiEditor(s.midi)}
     </section>${heading("Diagnostics")}
-    <div class="row rule">${button("connections","状態を更新","refresh","mini")}${button("category:MIDI","MIDIに戻る","choose","mini")}</div>
+    <div class="row rule">${button("connections",tr("settings.refresh"),"refresh","mini")}${button("category:MIDI",tr("settings.midiBack"),"choose","mini")}</div>
     <p class="diagnostics" id="runtime-detail"></p>
-    <details id="midi-diagnostics"><summary>MIDI 詳細診断</summary><div></div></details>
-    <details id="pair-diagnostics"><summary>Loopback 管理の詳細</summary><p id="pair-detail"></p></details>
+    <details id="midi-diagnostics"><summary>${htmlText("settings.midiDetails")}</summary><div></div></details>
+    <details id="pair-diagnostics"><summary>${htmlText("settings.loopbackDetails")}</summary><p id="pair-detail"></p></details>
     <h3 class="rule">${icon("keyboard")} Keyboard</h3>
-    <p class="hint">有効な登録がある場合だけ、他アプリの操作中も押下を判定します。通常入力やショートカットは止まりません。単独キーは文字入力中にも反応するため注意してください。</p>
+    <p class="hint">${htmlText("settings.keyboardHint")}</p>
     <p class="osc-hint" id="keyboard-state"></p>
-    <details class="diagnostics" id="keyboard-diagnostics"><summary>Keyboard の詳細診断</summary><div id="keyboard-detail"></div></details>
-    <p class="hint">登録済みは最後の確認結果です。Windows による監視の解除は検出できない場合があります。反応しない場合は設定を再適用してください。</p>
-    <p class="hint">Keyboard非対応版に戻す前に設定を退避し、Keyboard Trigger をすべて削除して保存してください。</p>
-    <h3 class="rule">Logging</h3><p class="hint">ログはトレイの「Open Log Folder」から確認できます。</p>${field(s,"log","ログレベル",["Normal","Debug"])}</section>`;
+    <details class="diagnostics" id="keyboard-diagnostics"><summary>${htmlText("settings.keyboardDetails")}</summary><div id="keyboard-detail"></div></details>
+    <p class="hint">${htmlText("settings.monitoring")}</p>
+    <p class="hint">${htmlText("settings.downgrade")}</p>
+    <h3 class="rule">Logging</h3><p class="hint">${htmlText("settings.logHint")}</p>${field(s,"log",tr("settings.logLevel"),["Normal","Debug"])}</section>`;
 }
 function obsStatus() {
   const keyboard=$("#keyboard-state");
   if(keyboard) {
-    $("#runtime-detail").textContent=runtime ? `OSC受信：${runtime.received}（不正：${runtime.invalid}）\n${OBS.diagnostic(runtime)}\nログ：${runtime.log_error || "正常"}・欠落 ${runtime.log_drops} 件\n設定世代：${runtime.generation ?? "未適用"}` : "状態未取得";
+    $("#runtime-detail").textContent=runtime ? tr("settings.summary",{received:runtime.received,invalid:runtime.invalid,obs:OBS.diagnostic(runtime),log:runtime.log_error || tr("settings.ok"),dropped:runtime.log_drops,generation:runtime.generation ?? tr("midi.state.pending")}) : tr("midi.state.unknown");
     keyboard.textContent=Keyboard.diagnostic(runtime?.keyboard);
     $("#keyboard-detail").textContent=Keyboard.diagnostic(runtime?.keyboard,true);
   }
@@ -894,8 +910,8 @@ function render(note) {
   bindings = [];
   $("nav").innerHTML = Object.entries(tabs).map(([id,name]) =>
     `<button data-tab="${id}" ${tab === id ? "aria-current=page" : ""}>${icon(id)}${name}</button>`).join("");
+  main.innerHTML=editorMarkup();
   if (tab === "settings") {
-    main.innerHTML = settingsEditor(draft.settings);
     selectCategory(category);
     if (settingsError) {
       const {obj,field,error}=settingsError;
@@ -904,17 +920,19 @@ function render(note) {
       if (input) markError(input,error);
     }
   }
-  else {
+  finishRender(note);
+}
+function editorMarkup(){
+    if(tab==="settings")return settingsEditor(draft.settings);
     const item = current();
-    const editor = !item ? `<h2>${icon(tab)}${tab==="chains"?"Action Chain":"Trigger"}がありません</h2><p>${
-      tab==="chains" ? "実行したいActionを順番に登録します。" :
-      draft.chains.length ? "起動のきっかけと実行するAction Chainを選びます。" :
-      "先に実行先のAction Chainを作成してください。"}</p>${
-      tab==="triggers" && !draft.chains.length ? button("chains","Action Chainsへ","chain","primary") :
-      button("new",tab==="chains"?"Action Chainを追加":"Triggerを追加","plus","primary")}` :
+    const editor = !item ? `<h2>${icon(tab)}${htmlText(tab==="chains"?"chain.empty":"trigger.empty")}</h2><p>${tab==="chains" ? tr("empty.actions") :
+      draft.chains.length ? tr("empty.triggers") :
+      tr("empty.prerequisite")}</p>${tab==="triggers" && !draft.chains.length ? button("chains",tr("empty.goChains"),"chain","primary") :
+      button("new",tab==="chains"?tr("sidebar.addChain"):tr("sidebar.addTrigger"),"plus","primary")}` :
       tab === "chains" ? chainEditor(item) : triggerEditor(item);
-    main.innerHTML = `${sidebar()}<section>${editor}</section>`;
-  }
+    return `${sidebar()}<section>${editor}</section>`;
+}
+function finishRender(note){
   obsStatus();
   showPair();
   showSignIn();
@@ -968,42 +986,43 @@ function move(from,parent,boundary) {
   };
   const usesIndex = parameters(action).some(s=>s.v.source==="Loop Index");
   if (list !== dest && usesIndex) {
-    const scope = p => p ? `Loop ${position(p)}` : "範囲外";
-    return showDialog("Loop Indexの参照範囲が変わります",
-      `移動前の位置での参照先：${scope(source)} → ${scope(parent)}\n` +
-      (parent ? "移動先のLoopの反復番号を使用します。" : "値は保持されますが、範囲外のままでは保存できません。"),"移動",apply);
+    const scope = p => p ? `Loop ${position(p)}` : tr("move.outside");
+    return showDialog(tr("move.scopeChange"),
+      `${tr("move.reference",{before:scope(source),after:scope(parent)})}
+` +
+      (parent ? tr("move.destinationIndex") : tr("move.invalid")),"move.confirm",apply);
   }
   apply();
 }
 function moveDialog(from) {
   const source = parentPath(from);
   const levels = height(at(from));
-  showDialog("移動先を選択","選択した場所の末尾に移動します。");
+  showDialog(tr("move.select"),tr("move.append"));
   const destination = (path,label) => {
     if (path === source || inside(path,from)) return;
     const option = document.createElement("button");
     option.textContent = label;
     option.disabled = !canInsert(from,path,at(path).actions.length,levels);
-    if (option.disabled) option.textContent += "（8段を超過）";
+    if (option.disabled) option.textContent += tr("move.tooDeep");
     option.onclick = () => {
       dialog.close();
       move(from,path,at(path).actions.length);
     };
     $("#description").append(option);
   };
-  destination("","Chain直下");
+  destination("",tr("move.root"));
   for (const {action,path} of walk(current())) {
     if (action.kind === "Loop") destination(path,`Loop ${position(path)} · ${summary(action)}`);
   }
 }
 function addAction(parent = "") {
-  showDialog("Actionを追加","",null);
+  showDialog(tr("chain.addAction"),"",null);
   for (const action of [osc("/",fixed()),obs(),midiAction(),wait("500"),stop(),callChain(),loop()]) {
     const option = document.createElement("button");
     option.innerHTML = icon(action.kind) + action.kind;
     if (action.kind === "Loop" && depth(parent) >= maxDepth) {
       option.disabled = true;
-      option.append("（最大8段）");
+      option.append(tr("move.maxDepth"));
     }
     option.onclick = () => {
       dialog.close();
@@ -1067,8 +1086,8 @@ main.oninput = e => {
   }
   if (e.target.closest(".midi-edit")) {
     const i = draft.settings.midi.outputs.indexOf(obj);
-    if (i>=0) $('#midi-panel [aria-label="MIDI 既定出力"]').options[i+1].text = `${i+1}. ${display(obj)}`;
-    if (i>=0) document.querySelectorAll('.route [aria-label="転送先"]').forEach(s=>s.options[i+1].text=`${i+1}. ${display(obj)}`);
+    if (i>=0) $('.midi-default select').options[i+1].text = `${i+1}. ${display(obj)}`;
+    if (i>=0) document.querySelectorAll('.route [data-key="output_id"]').forEach(s=>s.options[i+1].text=`${i+1}. ${display(obj)}`);
   }
   if (obj === draft.settings.obs || obj === OBS.secret) {
     OBS.invalidate();
@@ -1110,7 +1129,7 @@ main.onclick = e => {
     return;
   }
   if (unresolved && (action==="pair" && id!=="refresh" || ["manualPort","choose","retryPort"].includes(action))) {
-    return notice("現在の状態を確認し、設定を再取得してから操作してください。");
+    return notice(()=>tr("save.verifyFirst"));
   }
   if (action==="pair") return managePair(id);
   if (action==="signIn") return signIn(id);
@@ -1144,12 +1163,12 @@ main.onclick = e => {
           cardAt(id).querySelector(".osc-address button").focus();
         };
         if (change.replace) return confirmStructure(change,finish);
-        if (change.confirmation) showDialog("引数型と値の変更",change.confirmation,"変更する",() => finish(change.apply));
+        if (change.confirmation) showDialog(tr("osc.changeType"),change.confirmation,"osc.confirm",() => finish(change.apply));
         else finish(change.apply);
       });
     case "select": return navigate(tab,id);
     case "copyTrigger": {
-      const copy={...structuredClone(item),id:crypto.randomUUID(),name:item.name+" のコピー",enabled:false};
+      const copy={...structuredClone(item),id:crypto.randomUUID(),name:tr("name.copy",{name:item.name}),enabled:false};
       draft.triggers.push(copy);
       return navigate("triggers",copy.id);
     }
@@ -1157,9 +1176,9 @@ main.onclick = e => {
     case "target": return navigate("chains",id);
     case "caller": return navigate("chains",id,position);
     case "new": {
-      if (tab === "triggers" && !draft.chains.length) return showDialog("実行先がありません","先にChainを作成してください。");
+      if (tab === "triggers" && !draft.chains.length) return showDialog(tr("trigger.noTarget"),tr("trigger.prerequisite"));
       const key = crypto.randomUUID();
-      draft[tab].push(tab === "chains" ? chain(key,"新しいChain") : trigger(key,"新しいTrigger","/",selected.chains));
+      draft[tab].push(tab === "chains" ? chain(key,tr("name.chain")) : trigger(key,tr("name.trigger"),"/",selected.chains));
       navigate(tab,key);
       const name = $('main input[type=text],main input:not([type])');
       name.focus();
@@ -1169,12 +1188,12 @@ main.onclick = e => {
     case "delete":
       if (tab === "chains") {
         const sources = [
-          ...refs(item.id).map(t => `Trigger：${title(t,draft.triggers)}${t.enabled ? "" : "（無効）"}`),
-          ...(callReferences().get(item.id) || []).map(site => `Chain：${callSite(site)}`)
+          ...refs(item.id).map(t => tr(t.enabled?"deletion.trigger":"deletion.disabledTrigger",{name:title(t,draft.triggers)})),
+          ...(callReferences().get(item.id) || []).map(site => tr("deletion.chain",{callSite:callSite(site)}))
         ];
-        if (sources.length) return showDialog("参照中のChainです","次の参照を解除してから削除してください。\n" + sources.join("\n"));
+        if (sources.length) return showDialog(tr("deletion.inUse"),`${tr("deletion.references")}\n` + sources.join("\n"));
       }
-      return showDialog("削除の確認",`「${display(item)}」を削除しますか？`,"削除",() => {
+      return showDialog(tr("deletion.confirm"),tr("deletion.question",{name:display(item)}),"common.delete",() => {
         draft[tab] = draft[tab].filter(x => x !== item);
         selected[tab] = draft[tab][0]?.id;
         navigate(tab);
@@ -1204,7 +1223,7 @@ main.onclick = e => {
         at(expanded).actions.splice(lastIndex(id),1);
         render();
       };
-      if (at(id).actions?.length) return showDialog("Loopの削除","本体のActionと入れ子のLoopもすべて削除しますか？","削除",remove);
+      if (at(id).actions?.length) return showDialog(tr("deletion.loop"),tr("deletion.loopWarning"),"common.delete",remove);
       return remove();
     }
     case "argUp": case "argDown": {
@@ -1310,9 +1329,9 @@ main.ondragstart = e => {
     zone.className = "drop-zone";
     zone.dataset.parent = parent;
     zone.dataset.boundary = i;
-    const scope = parent ? `Loop ${position(parent)}` : "Chain直下";
-    const slot = !length ? "ここに挿入" : !i ? "先頭" : i === length ? "末尾" :
-      `${position(childPath(parent,i-1))} と ${position(path)} の間`;
+    const scope = parent ? `Loop ${position(parent)}` : tr("move.root");
+    const slot = !length ? tr("insert.here") : !i ? tr("insert.first") : i === length ? tr("insert.last") :
+      tr("insert.between",{before:position(childPath(parent,i-1)),after:position(path)});
     zone.setAttribute("aria-label",`${scope} · ${slot}`);
     zones.set(childPath(parent,i),zone);
     anchor.append(zone);
@@ -1358,56 +1377,64 @@ function resetDraft() {
   navigate(tab);
 }
 
-function notice(message = "") {
+let noticeText=()=>"";
+function notice(value = "") {
+  noticeText=typeof value==="function"?value:()=>value;
+  const message=noticeText();
   $("#notice").textContent = message;
   $("#notice").hidden = !message;
   if (message) window.scrollTo(0,0);
 }
 
-const diskLabels = new Map([
-  ["unread","未読込"],["validated","検証済み"],["saved","保存済み"],
-  ["read failed","読込失敗"],["read or validation failed","読込・検証失敗"],["save failed","保存失敗"]
+const diskLabels = ()=>new Map([
+  ["unread",tr("disk.unread")],["validated",tr("disk.validated")],["saved",tr("disk.saved")],
+  ["read failed",tr("disk.readFailed")],["read or validation failed",tr("disk.invalid")],["save failed",tr("disk.saveFailed")]
 ]);
-const refreshHint = "未保存の変更を控えてから「設定を再取得」してください。";
+let refreshHint = tr("save.copyEdits");
 let statusNumber = 0, editionRequest = 0, editionTimer, lastEdition = "", productInfo;
 $("#about").onclick=()=>{
   showDialog("ChainHub", "");
   $("#description").innerHTML=`<div class="product"><img src="/about.png" width="80" height="80" alt="">
     <div>${productInfo ? `<strong>${esc(productInfo.edition)}</strong>
-    <div>Version ${esc(productInfo.version)}</div><small>Commit ${esc(productInfo.revision)}</small>` : "版情報未取得"}
-    <a href="https://github.com/shimez/ChainHub" target="_blank" rel="noopener noreferrer">プロジェクトページを開く ${icon("external-link")}</a></div></div>`;
+    <div>${htmlText("about.version",{version:productInfo.version})}</div><small>${htmlText("about.commit",{commit:productInfo.revision})}</small>` : tr("about.unknown")}
+    <a href="https://github.com/shimez/ChainHub" target="_blank" rel="noopener noreferrer">${htmlText("about.project")} ${icon("external-link")}</a></div></div>`;
 };
 function midiSummary(m,settings) {
-  if (m?.busy) return "MIDI：設定処理中のため状態未取得。完了後に更新してください。";
-  if (!m) return "MIDI：状態未取得";
-  if (m.isolated) return "MIDI：隔離中の機器があります。Settings で接続状態を確認してください。";
-  if (!settings) return "MIDI：適用中の設定を再取得してください。";
-  if (!settings.midi.enabled) return "MIDI：無効";
-  if (!m.devices.length) return "MIDI：有効・機器未登録";
-  return m.devices.every(p=>p.state==="接続済み") ? "MIDI：接続済み" :
-    "MIDI：未接続または処理中の機器があります。Settings で確認してください。";
+  if (m?.busy) return tr("status.midi.busy");
+  if (!m) return tr("status.midi.unknown");
+  if (m.isolated) return tr("status.midi.quarantined");
+  if (!settings) return tr("status.midi.changed");
+  if (!settings.midi.enabled) return tr("status.midi.disabled");
+  if (!m.devices.length) return tr("status.midi.none");
+  return m.devices.every(p=>p.state_code==="ready") ? tr("status.midi.connected") :
+    tr("status.midi.disconnected");
 }
+let editionText=()=>{$("#edition").textContent=tr("status.editionLoading");};
 function showEdition(s, rechecked = false) {
   clearTimeout(editionTimer);
   const label = $("#edition"), note = $("#trial-note");
   note.hidden = true;
   if (!s || !["Trial Edition","Full Edition"].includes(s.edition)) {
-    label.textContent = lastEdition ? `状態取得失敗（前回：${lastEdition}）` : "Edition 未取得";
+    editionText=()=>{label.textContent = lastEdition ? tr("edition.stale",{edition:lastEdition}) : tr("edition.unknown");};
+    editionText();
     return;
   }
   lastEdition = `${s.version} · ${s.edition} · ${s.revision}`;
   productInfo = {version:s.version,edition:s.edition,revision:s.revision};
-  label.textContent = lastEdition;
+  editionText=()=>{label.textContent=lastEdition;};
+  editionText();
   if (s.edition === "Full Edition") return;
   if (s.expired === true && s.remaining_ms === 0) {
-    label.textContent += " · 残り 00:00";
-    note.textContent = (s.clock_fault ? "経過時間の異常を検出しました。" : "体験時間に到達しました。") +
-      "新規Chain起動は停止中です。実行中の処理とMIDI転送は継続します。";
+    editionText=()=>{
+      label.textContent=lastEdition+" · "+tr("trial.timeLeft");
+      note.textContent=[tr(s.clock_fault?"trial.clockFault":"trial.expired"),tr("trial.restrictions")].join(locale==="ja"?"":" ");
+    };
+    editionText();
     note.hidden = false;
     return;
   }
   if (s.expired !== false || !Number.isSafeInteger(s.remaining_ms) || s.remaining_ms <= 0) {
-    label.textContent += " · 残時間未取得";
+    editionText=()=>{label.textContent=lastEdition+" · "+tr("trial.unavailable");};editionText();
     return;
   }
   const end = performance.now() + s.remaining_ms;
@@ -1415,13 +1442,14 @@ function showEdition(s, rechecked = false) {
     if (document.hidden) return;
     const left = end - performance.now();
     if (left <= 0) {
-      if (rechecked) label.textContent = `${lastEdition} · 残時間を再取得してください`;
+      if (rechecked) {editionText=()=>{label.textContent = tr("trial.refresh",{edition:lastEdition});};editionText();}
       else syncEdition(true);
       return;
     }
     const seconds = Math.ceil(left / 1000);
     const pad = n => String(n).padStart(2,"0");
-    label.textContent = `${lastEdition} · 残り ${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)}`;
+    editionText=()=>{label.textContent = tr("trial.remaining",{edition:lastEdition,minutes:pad(Math.floor(seconds / 60)),seconds:pad(seconds % 60)});};
+    editionText();
     editionTimer = setTimeout(tick, Math.ceil(left - (seconds - 1) * 1000));
   }
   tick();
@@ -1429,7 +1457,7 @@ function showEdition(s, rechecked = false) {
 // Display only. Syncing the clock must not cancel an open status dialog request.
 async function syncEdition(rechecked = false) {
   const number = ++editionRequest;
-  $("#edition").textContent = "Edition 確認中…";
+  $("#edition").textContent = tr("status.editionLoading");
   $("#trial-note").hidden = true;
   const s = await api("status").catch(() => null);
   if (number === editionRequest) showEdition(s, rechecked);
@@ -1457,32 +1485,32 @@ async function status(details = false) {
     const address = settings && s.receiving ?
       `${settings.receive === "Local Only" ? "127.0.0.1" : "0.0.0.0"}:${settings.port}` : "";
     button.classList.toggle("fault", !s.receiving || !!s.log_error);
-    const reception = s.receiving ? "OSC受信中" : "OSC受信停止";
-    button.innerHTML = `${icon("osc")}${reception} <small>${esc(address)}</small>${icon("diagnostics")} 状態の詳細`;
-    const phase = s.phase.replace(/^Receiving(?: \| generation \d+)?(?: \| )?/,"");
+    const reception = s.receiving ? tr("status.receiving") : tr("status.stopped");
+    button.innerHTML = `${icon("osc")}${reception} <small>${esc(address)}</small>${icon("diagnostics")} ${htmlText("status.details")}`;
+    const phase=describe(s.phase_detail,s.phase);
     if (details) {
-      showDialog("動作状態", [
-      `${reception} ${address}`, s.busy ? "設定処理中" : "",
-      !s.receiving ? "受信ポートを確認し、設定を再適用してください。" : "",
-      pending ? "保存済み・未適用。設定を確認して再適用してください。" : "",
+      showDialog(tr("status.title"), [
+      `${reception} ${address}`, s.busy ? tr("status.busy") : "",
+      !s.receiving ? tr("status.receiveHelp") : "",
+      pending ? tr("status.pending") : "",
       midiSummary(s.midi,settings),
       OBS.diagnostic(s),
       Keyboard.diagnostic(s.keyboard),
-      `実行中の起点Chain：${s.active}（内部呼び出しを除く）`,
-      s.log_error || s.log_drops ? "ログにエラーまたは欠落があります。詳細を確認してください。" : "",
-      s.midi?.action_error ? "MIDI Action にエラーがあります。詳細を確認してください。" : "",
-      base && s.generation !== base.generation ? `適用中の設定が変わりました。${refreshHint}` : ""
+      tr("status.running",{count:s.active}),
+      s.log_error || s.log_drops ? tr("status.logWarning") : "",
+      s.midi?.action_error ? tr("status.midiWarning") : "",
+      base && s.generation !== base.generation ? tr("status.changed",{refreshHint}) : ""
       ].filter(Boolean).join("\n"));
       const more=document.createElement("details");
       more.className="diagnostics";
-      more.innerHTML="<summary>詳細診断情報</summary>";
+      more.innerHTML=`<summary>${htmlText("status.diagnostics")}</summary>`;
       more.append([
       phase, Keyboard.diagnostic(s.keyboard,true),
-      s.midi?.action_error ? `直近のMIDI Action診断：${s.midi.action_error}` : "",
-      `OSC受信：${s.received}（不正：${s.invalid}）`,
-      `ログ：${s.log_error || "正常"}・欠落 ${s.log_drops} 件${s.log_dropping ? "（欠落中）" : ""}`,
-      `設定ファイル：${diskLabels.get(s.disk_result) || s.disk_result}`,
-      s.generation ? `適用中の設定世代：${s.generation}（設定の適用ごとに更新）` : "適用中の設定なし",
+      s.midi?.action_error ? tr("status.midiAction",{reason:describe(s.midi.action_detail,s.midi.action_error)}) : "",
+      tr("status.received",{received:s.received,invalid:s.invalid}),
+      tr(s.log_dropping?"status.logDropping":"status.log",{state:s.log_error||tr("settings.ok"),drops:s.log_drops}),
+      tr("status.disk",{result:diskLabels().get(s.disk_result) || s.disk_result}),
+      s.generation ? tr("status.generation",{generation:s.generation}) : tr("status.inactive"),
       ].filter(Boolean).join("\n"));
       $("#description").append(more);
     }
@@ -1492,22 +1520,22 @@ async function status(details = false) {
     if (edition === editionRequest) showEdition(null);
     runtime = null;
     obsStatus();
-    button.textContent = "状態取得失敗";
+    button.textContent = tr("status.failed");
     button.classList.add("fault");
-    if (details) showDialog("状態取得失敗",e.message);
+    if (details) showDialog(tr("status.failed"),e.message);
   }
 }
 
 async function load() {
   busy = true;
   outcome="";
-  updateBar("設定を取得中…");
+  updateBar(tr("load.fetching"));
   try {
     // Never bind an older draft to a new revision on a partial decode failure.
     unsupported = true;
     const view = await api("config");
-    if (!view.config) throw new Error(`${view.disk_error}\nconfig.json を修正して再取得してください。`);
-    if (view.format !== format) throw new Error("未対応の設定形式です。");
+    if (!view.config) throw new Error(tr("load.fixFile",{reason:describe(view.disk_detail,view.disk_error)}));
+    if (view.format !== format) throw new Error(tr("load.unsupported"));
     const disk = decode(view.config);
     const applied = view.applied && decode(view.applied);
     ++searchNumber;ports=null;migration=view.migration;
@@ -1523,10 +1551,10 @@ async function load() {
     await status();
     pending = view.pending;
     resetDraft();
-    notice(pending ? "保存済み設定は未適用です。内容を確認して再適用してください。" : "");
+    notice(pending ? ()=>tr("load.pending") : "");
   } catch (e) {
-    if (!draft) main.textContent = "「設定を再取得」で再試行できます。";
-    notice(`設定取得失敗：${e.message}` + (unsupported ? "\nこの画面では編集・保存できません。設定を確認して再取得してください。" : ""));
+    if (!draft) main.textContent = tr("load.retry");
+    notice(()=>tr("load.failed",{reason:e.message}) + (unsupported ? `\n${tr("load.readOnly")}` : ""));
     await status();
   } finally {
     busy = false;
@@ -1546,48 +1574,48 @@ function clearInputError() {
 
 // Resolve the core's JSON path against the actual draft objects. Nested
 // editors can have several controls named "value", "index" or "port".
-function inputIssue(item, key, message, names) {
+function inputIssue(item, key, message, names, code) {
   const issue = (field,reason,obj = item) => ({obj,field,reason});
-  const port = "ポートには1～65,535の整数を入力してください。";
-  const ip = "送信先をIPv4形式（例：127.0.0.1）で入力してください。";
+  const port = tr("validation.port");
+  const ip = tr("validation.ipv4");
   if (item.kind === "OBS") return OBS.issue(item,key);
   if(item.kind==="MIDI" && item.values) {
     const [k,part]=key.split(".");
-    if(k==="output") return issue("output","Settings で既定出力を設定するか、登録済み出力を選んでください。");
-    if(item.values[k]) return issue(part,part==="source" ? "Loop 内で指定してください。" : part==="index" ? "1以上の引数番号を指定してください。" : `${sendLimits(k).join("～")} の整数を指定してください。`,item.values[k]);
+    if(k==="output") return issue("output",tr("validation.output"));
+    if(item.values[k]) return issue(part,part==="source" ? tr("validation.insideLoop") : part==="index" ? tr("validation.argumentNumber") : tr("validation.integer",{range:sendLimits(k).join("～")}),item.values[k]);
   }
   if(item.kind==="MIDI" && key.startsWith("match.")){
     const [,k,part]=key.split(".");
-    if(k==="input_id") return issue("input","Settingsで登録したMIDI入力を選択してください。");
+    if(k==="input_id") return issue("input",tr("validation.input"));
     const c=item.conditions[k];
-    if(c) return issue(part || (c.op==="range" ? "min" : "value"),`${limits(k).join("～")} の整数を指定してください。範囲は最小値を最大値以下にしてください。`,c);
+    if(c) return issue(part || (c.op==="range" ? "min" : "value"),tr("validation.range",{range:limits(k).join("～")}),c);
   }
   if (item === draft.settings.obs) return issue(key,key === "port" ? port : ip);
   switch (key) {
-    case "name": return issue("name","名前が空欄か空白のみです。名前を入力してください。");
+    case "name": return issue("name",tr("validation.name"));
     case "address":
-    case "match.address": return issue("address","OSC Addressは / で始め、NUL文字を含めないでください。");
+    case "match.address": return issue("address",tr("validation.address"));
     case "receive.port":
     case "destination_override.port": return issue("port",port);
     case "default_destination.port": return issue("destination",port);
     case "default_destination.ip":
     case "destination_override.ip": return issue("ip",ip);
     case "actions":
-      if (item.kind === "Loop") return issue("add","Loop本体が空です。Actionを追加してください。");
+      if (item.kind === "Loop") return issue("add",tr("validation.loop"));
       break;
     case "chain_id": {
-      if (message.startsWith("call cycle:")) return issue("target","循環参照になります。呼び出し先を変更してください。");
-      if (message.startsWith("call depth exceeds")) return issue("target","呼び出し深度が16段を超えています。呼び出し経路を短くしてください。");
-      const label = item.kind === "Call Chain" ? "呼び出し先" : "実行先";
-      return issue("target",item.target ? `${label}のChainが存在しません。選び直してください。` : `${label}のChainを選択してください。`);
+      if (code==="validation.cycle") return issue("target",tr("validation.cycle"));
+      if (code==="validation.depth") return issue("target",tr("validation.depth"));
+      const label = item.kind === "Call Chain" ? tr("validation.called") : tr("trigger.target");
+      return issue("target",item.target ? tr("validation.missingTarget",{target:label}) : tr("validation.selectTarget",{target:label}));
     }
     case "match":
       if(item.kind==="Keyboard")return {
-        ...issue("key",names.length ? `有効なホットキーが重複しています。組み合わせを変更するか、一方を無効にしてください。関連Trigger：${names.join("、")}` : message),
+        ...issue("key",names.length ? tr("validation.duplicateHotkey",{triggers:names.join("、")}) : message),
         duplicate:names.length>0
       };
-      if (message === "duplicate enabled trigger") return {
-        ...issue(item.kind==="MIDI" ? "message" : "address",`同じ条件・実行先の有効なTriggerが重複しています。条件や実行先を変更するか、一方を無効にしてください。関連Trigger：${names.join("、")}`),
+      if (code==="validation.duplicate_trigger") return {
+        ...issue(item.kind==="MIDI" ? "message" : "address",tr("validation.duplicateTrigger",{triggers:names.join("、")})),
         duplicate:true
       };
   }
@@ -1597,17 +1625,17 @@ function inputIssue(item, key, message, names) {
   if (!value) return;
   const part = (arg || source)[2];
   const problem = (field,reason) => ({...issue(field,reason,value),argument:arg && Number(arg[1])+1});
-  if (part === "index") return problem("index","Input Argumentの参照番号には1以上の整数を入力してください。");
+  if (part === "index") return problem("index",tr("validation.inputArgument"));
   if (part === "source" && value.source === "Loop Index")
-    return problem("source","Loop Indexの参照範囲外です。Loop内へ移動するか、値の指定を変更してください。");
+    return problem("source",tr("validation.loopIndex"));
   if (part !== "value" && part !== "value.value") return;
-  if (item.kind === "Wait") return problem("value","待機時間は1～3,600,000 msの整数で入力してください。");
-  if (item.kind === "Loop") return problem("value","反復回数は1～10,000の整数で入力してください。");
+  if (item.kind === "Wait") return problem("value",tr("validation.wait"));
+  if (item.kind === "Loop") return problem("value",tr("validation.count"));
   const reasons = {
-    Int32:"Int32は-2,147,483,648～2,147,483,647の整数で入力してください。",
-    Float32:"Float32で表せる有限の数値を入力してください（絶対値は約3.4×10³⁸以下）。",
-    String:"StringにNUL文字は使用できません。取り除いてください。",
-    Bool:"BoolはTrueまたはFalseを選択してください。"
+    Int32:tr("validation.int32"),
+    Float32:tr("validation.float32"),
+    String:tr("validation.string"),
+    Bool:tr("validation.bool")
   };
   if (reasons[value.type]) return problem("value",reasons[value.type]);
 }
@@ -1615,7 +1643,8 @@ function inputIssue(item, key, message, names) {
 function validationError(e) {
   clearInputError();
   const names = draft.triggers.filter(t => e.related_triggers?.includes(t.id)).map(t => title(t,draft.triggers));
-  const fallback = () => notice(`入力エラー：${e.path} — ${e.message}` + (names.length ? `\n関連Trigger：${names.join("、")}` : ""));
+  const fallback = () => notice(()=>tr("validation.error",{path:e.path,reason:e.message}) + (names.length ? `
+${tr("validation.related",{triggers:names.join("、")})}` : ""));
   const match = /^(chains|triggers)\[(\d+)\]((?:\.actions\[\d+\])*)\.(.+)$/.exec(e.path);
   if (!match && !/^(osc|obs)\./.test(e.path)) return fallback();
   const page = match ? match[1] : "settings";
@@ -1630,14 +1659,15 @@ function validationError(e) {
       (item.args ? key===`arguments[${i}]` : (item.values?.[key] || item[key] || (key==="duration_ms" && item.duration))===s.v));
     if (slot>=0) {
       navigate(page,owner.id,path);
-      notice(`Action ${position(path)} · ${e.message}`);
+      notice(()=>`Action ${position(path)} · ${e.message}`);
       const edit=cardAt(path).querySelector(`[data-action="value:${slot}"]`);
       edit.focus();
       edit.click();
       return;
     }
   }
-  const problem = inputIssue(item,match ? match[4] : e.path.slice(4),e.message,names);
+  const issue=()=>inputIssue(item,match ? match[4] : e.path.slice(4),e.message,names,e.detail?.code);
+  const problem=issue();
   if (!problem) {
     if (!match) navigate("settings",e.path.startsWith("obs.")?"OBS":"OSC");
     return fallback();
@@ -1649,14 +1679,19 @@ function validationError(e) {
   notice();
   const location = [match ? title(owner,draft[page]) : "Settings"];
   if (path) location.push(`Action ${position(path)}`);
-  if (problem.argument) location.push(`引数 ${problem.argument}`);
+  if (problem.argument) location.push(tr("action.argument",{index:problem.argument}));
   location.push(control.getAttribute("aria-label") || control.textContent);
   const error = document.createElement("p");
   error.id = "input-error";
   error.className = "call-error";
   error.setAttribute("role","alert");
   if (problem.duplicate) error.dataset.duplicate = "";
-  error.textContent = `${location.join(" · ")}：${problem.reason}`;
+  error.localize=()=>{
+    if(problem.argument)location[location.length-2]=tr("action.argument",{index:problem.argument});
+    location[location.length-1]=control.getAttribute("aria-label")||control.textContent;
+    error.textContent=location.join(" · ")+(locale==="ja"?"：":": ")+(issue()?.reason??problem.reason);
+  };
+  error.localize();
   if (!match) settingsError={...problem,error};
   markError(control,error);
   control.scrollIntoView({block:"center"});
@@ -1665,7 +1700,7 @@ function markError(control,error) {
   control.closest(".card,section").classList.add("invalid");
   control.setAttribute("aria-invalid","true");
   control.setAttribute("aria-describedby",error.id);
-  (control.closest(".args,.fields,.osc-address") || control.closest("label") || control).after(error);
+  (control.closest(".args,.fields,.osc-address,.param-grid") || control.closest("label") || control).after(error);
 }
 
 async function submit(retry) {
@@ -1673,7 +1708,7 @@ async function submit(retry) {
   outcome="";
   clearInputError();
   busy = true;
-  updateBar(retry ? "適用中" : "検証中");
+  updateBar(retry ? tr("save.applying") : tr("save.validating"));
   let sentPassword = false;
   try {
     let change;
@@ -1686,17 +1721,17 @@ async function submit(retry) {
       }
       change = {format,base,config:encode(draft)};
       await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
-      updateBar("保存・適用中");
+      updateBar(tr("save.saving"));
     }
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
       result = await (retry ? api("config/reapply",JSON.stringify({format,base})) : OBS.post("config/apply",change,api));
-      if (result.saved!==!retry || !Number.isSafeInteger(result.applied_generation)) throw new Error("応答を確認できません。");
+      if (result.error!==null || result.saved!==!retry || !Number.isSafeInteger(result.applied_generation)) throw new Error(tr("save.noResponse"));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
-        unresolved=retry ? "適用結果不明" : "保存・適用結果不明";
-        notice(`${unresolved}。自動再送していません。「現在の状態を確認」で照合してください。${refreshHint}`);
+        unresolved=retry ? "save.applyUnknown" : "save.unknown";
+        notice(()=>tr("save.noRetry",{outcome:tr(unresolved),refreshHint}));
         return;
       }
       if (e.error !== "apply") throw e;
@@ -1708,8 +1743,8 @@ async function submit(retry) {
           (result.error==="apply" && result.applied_generation!==null)) throw new Error();
       if (result.saved) published=decode(result.config);
     } catch {
-      unresolved=retry ? "適用結果不明" : "保存・適用結果不明";
-      notice(`${unresolved}。応答を確認できません。「現在の状態を確認」で照合してください。${refreshHint}`);
+      unresolved=retry ? "save.applyUnknown" : "save.unknown";
+      notice(()=>tr("save.unconfirmed",{outcome:tr(unresolved),refreshHint}));
       return;
     }
     if (result.saved) {
@@ -1728,9 +1763,9 @@ async function submit(retry) {
     midiNote = "";
     picked.clear();
     if (pending) {
-      outcome=retry ? "適用失敗・未適用" : "保存済み・適用失敗（未適用）";
+      outcome=retry ? "save.failedApply" : "save.savedApplyFailed";
       selections.clear();
-      notice(`${retry ? "再適用できませんでした。" : "保存しましたが、適用できませんでした。"}原因を解消して再適用してください。\n原因：${result.message}`);
+      notice(()=>tr("save.fixApply",{outcome:retry ? tr("save.reapplyFailed") : tr("save.partial"),reason:result.message}));
     } else {
       base.generation = result.applied_generation;
       appliedSettings = saved.settings;
@@ -1738,24 +1773,24 @@ async function submit(retry) {
       activeCredential = credential;
       notice();
       selections.clear();
-      outcome = retry ? "適用済み" : "保存済み・適用済み";
+      outcome = retry ? "save.applied" : "save.success";
     }
     render();
   } catch (e) {
     switch (e.error) {
       case "validation":
-        if (e.path?.startsWith("midi")) {navigate("settings","MIDI");notice(`${e.path}：${e.message}`);}
-        else if (e.path) validationError(e); else notice("入力エラー："+e.message);
+        if (e.path?.startsWith("midi")) {navigate("settings","MIDI");notice(()=>`${e.path}：${e.message}`);}
+        else if (e.path) validationError(e); else notice(()=>tr("save.inputError",{reason:e.message}));
         break;
-      case "conflict": unresolved="設定の競合";notice(`設定が競合したため、上書きしていません。${refreshHint}`); break;
-      case "selection": navigate("settings","MIDI");notice(e.message);break;
-      case "busy": notice("別の設定処理が進行中です。完了後に再試行してください。"); break;
-      case "save": outcome="保存失敗・適用なし";notice(`保存失敗・適用なし：${e.message}`); break;
-      case "read": notice(`再適用の読み込み失敗：${e.message}`); break;
-      default: notice(`設定処理に失敗しました。${e.message}`);
+      case "conflict": unresolved="save.conflict";notice(()=>tr("save.noOverwrite",{refreshHint})); break;
+      case "selection": navigate("settings","MIDI");notice(()=>e.message);break;
+      case "busy": notice(()=>tr("save.busy")); break;
+      case "save": outcome="save.failed";notice(()=>tr("save.failedReason",{reason:e.message})); break;
+      case "read": notice(()=>tr("save.readFailed",{reason:e.message})); break;
+      default: notice(()=>tr("save.operationFailed",{reason:e.message}));
     }
   } finally {
-    if (sentPassword && OBS.secret.action === "replace") notice(`${$("#notice").textContent}\n送信したパスワードは消去しました。再入力してください。`);
+    if (sentPassword && OBS.secret.action === "replace") {const prior=noticeText;notice(()=>tr("save.secretCleared",{notice:prior()}));}
     await status();
     busy = false;
     updateBar();
@@ -1772,33 +1807,37 @@ $("#status").onclick = async () => {
 };
 $("#inspect").onclick = async () => {
   busy=true;
-  updateBar("現在の状態を確認中");
+  updateBar(tr("save.inspecting"));
   try {
     const view=await api("config");
     if (!view.config || view.format!==format || typeof view.pending!=="boolean" ||
         typeof view.revision!=="string" || !Number.isSafeInteger(view.generation)) throw new Error();
-    showDialog("現在の状態を確認",[
-      `保存内容：${view.revision===base.revision?"編集開始時と同じ":"編集開始時から変更あり"}`,
-      `適用世代：${base.generation??"なし"} → ${view.generation??"なし"}`,
-      view.pending?"保存済み・未適用":"保存内容と適用内容が一致",
-      "直前の要求の成否は確定していません。編集内容は保持しています。",refreshHint
+    showDialog(tr("save.inspect"),[
+      tr("save.disk",{result:view.revision===base.revision?tr("save.unchanged"):tr("save.changed")}),
+      tr("save.generation",{previous:base.generation??tr("save.none"),current:view.generation??tr("save.none")}),
+      view.pending?tr("save.pending"):tr("save.matches"),
+      tr("save.unresolved"),refreshHint
     ].join("\n"));
   } catch {
-    showDialog("現在の状態を確認できません","編集内容は保持しています。接続を確認して再度照合してください。");
+    showDialog(tr("save.inspectFailed"),tr("save.preserved"));
   } finally { busy=false;updateBar(); }
 };
 $("#refresh").onclick = () => dirty || unresolved ?
-  showDialog("設定を再取得","取得に成功すると全タブの未保存の変更が失われます。","再取得",load) : load();
-$("#discard").onclick = () => showDialog("変更を破棄","全タブの変更を破棄し、編集前の状態に戻しますか？","破棄する",() => {
+  showDialog(tr("save.fetch"),tr("save.fetchWarning"),"save.fetchShort",load) : load();
+$("#discard").onclick = () => showDialog(tr("save.discard"),tr("save.discardWarning"),"common.discard",() => {
   notice();
   resetDraft();
 });
-$("#refresh").innerHTML=icon("refresh")+"設定を再取得";
-$("#save").innerHTML = icon("save") + "保存・適用";
-$("#discard").innerHTML=icon("discard")+"変更を破棄";
-$("#retry").innerHTML=icon("reapply")+"保存済み設定を再適用";
-$("#inspect").innerHTML=icon("refresh")+"現在の状態を確認";
-$("dialog [value=cancel]").innerHTML=icon("close")+"取消";
+function staticLabels(){
+  $("nav").setAttribute("aria-label",tr("header.navigation"));
+  $("#status").title=tr("header.statusHint");
+$("#refresh").innerHTML=icon("refresh")+tr("save.fetch");
+$("#save").innerHTML = icon("save") + tr("save.commit");
+$("#discard").innerHTML=icon("discard")+tr("save.discard");
+$("#retry").innerHTML=icon("reapply")+tr("save.reapplySaved");
+$("#inspect").innerHTML=icon("refresh")+tr("save.inspect");
+$("dialog [value=cancel]").innerHTML=icon("close")+tr("dialog.cancel");
+}
 new ResizeObserver(([entry])=>{
   document.documentElement.style.setProperty("--bar-height",`${entry.target.offsetHeight+16}px`);
 }).observe($("footer"));
@@ -1807,15 +1846,77 @@ function applyWarning() {
   const next=(pending && !dirty ? saved : draft).settings.midi;
   const manual = m?.enabled && ["inputs","outputs"].some(k=>m[k].some(d=>d.binding.kind==="manual" &&
     (!next.enabled || !next[k].some(x=>x.id===d.id && x.binding.kind==="manual"))));
-  return "適用すると、実行中のすべてのChainが停止します。" +
-    (manual ? "\n無効化・削除・登録変更の対象となる手動接続は解除されます。" : "");
+  return tr("save.stopWarning") +
+    (manual ? `\n${tr("save.disconnectWarning")}` : "");
 }
-$("#save").onclick = () => showDialog("全タブの設定を保存・適用",applyWarning(),"保存・適用",() => submit(false));
-$("#retry").onclick = () => showDialog("保存済み設定を再適用",applyWarning(),"再適用",() => submit(true));
+$("#save").onclick = () => showDialog(tr("save.confirm"),applyWarning(),"save.commit",() => submit(false));
+$("#retry").onclick = () => showDialog(tr("save.reapplySaved"),applyWarning(),"save.reapply",() => submit(true));
 window.addEventListener("beforeunload", e => {
   if (dirty || busy) {
     e.preventDefault();
     e.returnValue = true;
   }
 });
+// Use the same templates to compute labels, without replacing the live form,
+// serializing inputs, dispatching events or re-running navigation handlers.
+function translateTree(live,translated){
+  if(live.nodeType!==translated.nodeType||live.nodeName!==translated.nodeName)return;
+  if(live.nodeType===Node.TEXT_NODE){
+    if(live.data!==translated.data)live.data=translated.data;
+    return;
+  }
+  if(live.matches("svg,textarea,input[type=password]"))return;
+  for(const name of ["title","aria-label","placeholder","aria-description","alt"]){
+    if(translated.hasAttribute(name))live.setAttribute(name,translated.getAttribute(name));
+  }
+  if(live.matches(".route-info"))live.dataset.view=translated.dataset.view;
+  const nodes=[...live.childNodes].filter(n=>n.id!=="input-error"&&n.type!=="password");
+  translated.childNodes.forEach((child,i)=>{if(nodes[i])translateTree(nodes[i],child);});
+}
+function redraw(){
+  const anchor=[...main.querySelectorAll(".card,.settings h3,.midi-device")].find(n=>{
+    const r=n.getBoundingClientRect();
+    return r.bottom>0&&r.top<innerHeight;
+  });
+  const scroll=[...main.querySelectorAll("*")].filter(n=>n.scrollTop||n.scrollLeft).map(n=>[n,n.scrollTop,n.scrollLeft]);
+  const top=anchor?.getBoundingClientRect().top;
+  staticLabels();
+  refreshHint=tr("save.copyEdits");
+  refreshChoices();
+  editionText();
+  OBS.localizePassword();
+  $("#notice").textContent=noticeText();
+  if(runtime){
+    const status=$("#status"),address=status.querySelector("small")?.textContent||"";
+    status.innerHTML=icon("osc")+htmlText(runtime.receiving?"status.receiving":"status.stopped")+` <small>${esc(address)}</small>`+icon("diagnostics")+" "+htmlText("status.details");
+  }else $("#status").textContent=tr("status.failed");
+  if(!draft){main.textContent=tr("load.retry");updateBar();return;}
+  const target=document.createElement("main"), original=bindings;
+  try{
+    translationRoot=target;
+    bindings=[];
+    target.innerHTML=editorMarkup();
+    midiStatus();
+    showPair();
+    showSignIn();
+  }finally{translationRoot=null;bindings=original;}
+  translateTree(main,target);
+  if(tab==="settings"){
+    $("#runtime-detail").textContent=runtime?tr("settings.summary",{received:runtime.received,invalid:runtime.invalid,obs:OBS.diagnostic(runtime),log:runtime.log_error||tr("settings.ok"),dropped:runtime.log_drops,generation:runtime.generation??tr("midi.state.pending")}):tr("midi.state.unknown");
+    $("#keyboard-state").textContent=Keyboard.diagnostic(runtime?.keyboard);
+    $("#keyboard-detail").textContent=Keyboard.diagnostic(runtime?.keyboard,true);
+    OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
+  }
+  $("#input-error")?.localize?.();
+  updateBar();
+  requestAnimationFrame(()=>{
+    for(const [n,y,x] of scroll)if(n.isConnected){n.scrollTop=y;n.scrollLeft=x;}
+    if(anchor?.isConnected)window.scrollBy(0,anchor.getBoundingClientRect().top-top);
+  });
+}
+mount(icon,()=>busy||dragging||signInBusy||pairTask||OBS.probing()||Keyboard.capturing(),redraw);
+staticLabels();
+$("#status").textContent=tr("header.loading");
+$("#edition").textContent=tr("edition.unknown");
+main.textContent=tr("header.configLoading");
 load();

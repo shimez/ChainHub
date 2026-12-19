@@ -10,6 +10,194 @@ const ORIGIN: &str = "http://127.0.0.1:51020";
 const AUTH: &str = "Bearer api-test";
 
 #[tokio::test]
+async fn language_storage_and_boundary() {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let route = || {
+        routes(api::Api::new(
+            Status::new(|| {}),
+            mpsc::channel(1).0,
+            dir.clone(),
+        ))
+    };
+    let app = route();
+    let path = "/api/ui/language";
+    let file = dir.join("ui-preferences.json");
+    let change = Some(json!({"language":"ja","etag":null}).to_string());
+    for (method, content, status) in [
+        ("GET", "application/json", 413),
+        ("POST", "text/plain", 415),
+    ] {
+        let req = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::AUTHORIZATION, AUTH)
+            .header(header::CONTENT_TYPE, content)
+            .header(header::CONTENT_LENGTH, 2)
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_eq!(
+            TowerToHyperService::new(app.clone())
+                .call(req)
+                .await
+                .unwrap()
+                .status(),
+            status
+        );
+    }
+    for (auth, origin, size, want) in [
+        ("", ORIGIN, 2, 401),
+        (AUTH, "", 2, 403),
+        (AUTH, "http://localhost", 2, 403),
+        (AUTH, ORIGIN, 257, 413),
+    ] {
+        let req = Request::post(path)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, origin)
+            .header(header::AUTHORIZATION, auth)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, size)
+            .body(Body::from(" ".repeat(size)))
+            .unwrap();
+        assert_eq!(
+            TowerToHyperService::new(app.clone())
+                .call(req)
+                .await
+                .unwrap()
+                .status(),
+            want
+        );
+    }
+    assert_eq!(
+        call(&app, path, None, 200).await,
+        json!({"language":null,"etag":null})
+    );
+    for bad in [
+        r#"{"language":"ja"}"#,
+        r#"{"language":"fr","etag":null}"#,
+        r#"{"language":"ja","etag":null,"x":1}"#,
+        r#"{"language":"ja","language":"en","etag":null}"#,
+    ] {
+        call(&app, path, Some(bad.into()), 400).await;
+    }
+    assert!(!file.exists());
+    let peer = route();
+    let create = |app: Router| async move {
+        let req = Request::post(path)
+            .header(header::HOST, HOST)
+            .header(header::ORIGIN, ORIGIN)
+            .header(header::AUTHORIZATION, AUTH)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"language":"ja","etag":null}"#))
+            .unwrap();
+        TowerToHyperService::new(app)
+            .call(req)
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    };
+    let (a, b) = tokio::join!(create(app.clone()), create(peer));
+    assert!(matches!((a, b), (200, 409 | 503) | (409 | 503, 200)));
+    let first = call(&app, path, None, 200).await;
+    assert_eq!(first["language"], "ja");
+    assert_eq!(call(&route(), path, None, 200).await, first);
+    assert_eq!(
+        call(&app, path, change.clone(), 409).await["error"],
+        "conflict"
+    );
+    let update = Some(json!({"language":"en","etag":first["etag"]}).to_string());
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&file)
+        .unwrap();
+    call(&app, path, update.clone(), 503).await;
+    drop(lock);
+    assert_eq!(call(&app, path, None, 200).await, first);
+    let second = call(&route(), path, update.clone(), 200).await;
+    assert_ne!(first["etag"], second["etag"]);
+    call(&app, path, update, 409).await;
+    assert_eq!(call(&app, path, None, 200).await, second);
+    for data in [
+        "{".into(),
+        " ".repeat(1025),
+        json!({"version":2,"language":"en","etag":second["etag"]}).to_string(),
+    ] {
+        fs::write(&file, &data).unwrap();
+        call(&app, path, None, 422).await;
+        call(&app, path, change.clone(), 422).await;
+        assert_eq!(fs::read_to_string(&file).unwrap(), data);
+    }
+    assert!(!dir.join("config.json").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn language_change_during_wait_keeps_osc_execution() {
+    use std::time::Duration;
+    use tokio::{net::UdpSocket as Socket, time::timeout};
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let sink = Socket::bind("127.0.0.1:0").await.unwrap();
+    let addr = UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut cfg = json!(chainhub::config::RawConfig::default());
+    cfg["osc"]["receive"]["port"] = json!(addr.port());
+    cfg["osc"]["default_destination"] =
+        json!({"ip":"127.0.0.1","port":sink.local_addr().unwrap().port()});
+    let id = uuid::Uuid::new_v4();
+    cfg["chains"] = json!([{"id":id,"name":"language","retrigger":"ignore","actions":[
+        {"kind":"osc","address":"/start","arguments":[]},
+        {"kind":"wait","duration_ms":{"source":"fixed","value":{"type":"int32","value":500}}},
+        {"kind":"osc","address":"/end","arguments":[]}
+    ]}]);
+    cfg["triggers"] = json!([{"id":uuid::Uuid::new_v4(),"name":"input","enabled":true,"match":{"mode":"address_only","address":"/go"},"chain_id":id}]);
+    let original = cfg.to_string();
+    fs::write(dir.join("config.json"), &original).unwrap();
+    let (tx, rx) = mpsc::channel(1);
+    let status = Status::new(|| {});
+    let app = routes(api::Api::new(status.clone(), tx, dir.clone()));
+    let (exit, mut stop) = watch::channel(false);
+    let (_halt, mut halt) = mpsc::channel(1);
+    let core = crate::core::run_in(dir.clone(), &status, &mut stop, &mut halt, rx);
+    let exercise = async {
+        while status.configuration().0 == 0 {
+            tokio::task::yield_now().await;
+        }
+        let mut buf = [0; 64];
+        sink.send_to(b"/go\0,\0\0\0", addr).await.unwrap();
+        let n = sink.recv(&mut buf).await.unwrap();
+        assert!(buf[..n].starts_with(b"/start\0"));
+        call(
+            &app,
+            "/api/ui/language",
+            Some(r#"{"language":"en","etag":null}"#.into()),
+            200,
+        )
+        .await;
+        let n = sink.recv(&mut buf).await.unwrap();
+        assert!(buf[..n].starts_with(b"/end\0"));
+        assert_eq!(status.configuration().0, 1);
+        assert_eq!(
+            fs::read_to_string(dir.join("config.json")).unwrap(),
+            original
+        );
+        exit.send_replace(true);
+    };
+    timeout(Duration::from_secs(10), async {
+        let (result, ()) = tokio::join!(core, exercise);
+        result.unwrap()
+    })
+    .await
+    .unwrap();
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
 #[ignore = "requires a local browser driver; actual enumeration, MIDI disabled"]
 async fn product_browser() {
     browser(false).await
@@ -40,12 +228,85 @@ async fn c05_visible_browser() {
 #[tokio::test]
 #[ignore = "Isolated Keyboard UI; simulated workers, no global hooks"]
 async fn keyboard_browser() {
-    drive_browser(true, true).await
+    drive_browser(true, true, false).await
+}
+#[tokio::test]
+#[ignore = "Isolated language switching; no product configuration writes"]
+async fn language_browser() {
+    #[cfg(feature = "trial")]
+    crate::trial::boundary(-7_540_000_000);
+    drive_browser(true, false, true).await
+}
+#[tokio::test]
+#[ignore = "Run with the same fresh fixture UUID across isolated Full / Trial processes"]
+async fn language_shared_process() {
+    let fixture =
+        uuid::Uuid::parse_str(&std::env::var("CHAINHUB_LANGUAGE_FIXTURE").unwrap()).unwrap();
+    let dir = std::env::temp_dir()
+        .join("opencode")
+        .join(format!("chainhub-language-{fixture}"));
+    let step = std::env::var("CHAINHUB_LANGUAGE_STEP").unwrap();
+    if step == "create" {
+        fs::create_dir(&dir).unwrap();
+    }
+    assert!(dir.is_dir());
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = socket.local_addr().unwrap().to_string();
+    println!("{step} trial={} {host}", cfg!(feature = "trial"));
+    let origin = format!("http://{host}");
+    let app = router(
+        Arc::new(Session {
+            host: host.clone(),
+            origin: origin.clone(),
+            bearer: AUTH.into(),
+        }),
+        api::Api::new(Status::new(|| {}), mpsc::channel(1).0, dir.clone()),
+    );
+    let exchange = |body: Option<String>| {
+        let mut req = if body.is_some() {
+            Request::post(api::LANGUAGE)
+        } else {
+            Request::get(api::LANGUAGE)
+        };
+        req = req
+            .header(header::HOST, &host)
+            .header(header::ORIGIN, &origin)
+            .header(header::AUTHORIZATION, AUTH)
+            .header(header::CONTENT_TYPE, "application/json");
+        let service = TowerToHyperService::new(app.clone());
+        async move {
+            let res = service
+                .call(req.body(Body::from(body.unwrap_or_default())).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 200);
+            serde_json::from_slice::<Value>(&to_bytes(res.into_body(), 1024).await.unwrap())
+                .unwrap()
+        }
+    };
+    let state = exchange(None).await;
+    let (expected, next) = match step.as_str() {
+        "create" => (Value::Null, "ja"),
+        "change" => (json!("ja"), "en"),
+        "verify" => {
+            assert_eq!(state["language"], "en");
+            assert!(!dir.join("config.json").exists());
+            return;
+        }
+        _ => panic!("unexpected fixture step"),
+    };
+    assert_eq!(state["language"], expected);
+    let written = exchange(Some(
+        json!({"language":next,"etag":state["etag"]}).to_string(),
+    ))
+    .await;
+    assert_eq!(written["language"], next);
+    assert_ne!(written["etag"], state["etag"]);
 }
 async fn browser(simulate: bool) {
-    drive_browser(simulate, false).await
+    drive_browser(simulate, false, false).await
 }
-async fn drive_browser(simulate: bool, keyboard: bool) {
+async fn drive_browser(simulate: bool, keyboard: bool, language: bool) {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -114,6 +375,16 @@ async fn drive_browser(simulate: bool, keyboard: bool) {
     let (res, code) = tokio::join!(core, client);
     res.unwrap();
     assert!(code.success());
+    if language {
+        assert_eq!(status.configuration().0, 1);
+        assert_eq!(
+            fs::read_to_string(dir.join("config.json")).unwrap(),
+            original
+        );
+        assert!(dir.join("ui-preferences.json").exists());
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
     if keyboard {
         let disk: Value =
             serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();

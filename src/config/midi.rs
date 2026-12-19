@@ -31,7 +31,8 @@ impl SendAction {
             return Err(ConfigError::new(
                 format!("{p}.output"),
                 "Settingsで既定出力を設定するか、登録済み出力を選択してください",
-            ));
+            )
+            .coded("validation.output"));
         }
         for (k, min, max) in self.fields() {
             match &self.values[k] {
@@ -263,11 +264,13 @@ impl Settings {
                     return Err(ConfigError::new(
                         format!("{p}.route"),
                         "Pass Through の転送先には登録済みの出力を選択してください",
-                    ));
+                    )
+                    .coded("validation.route_output"));
                 }
                 check_name(&d.name, format!("{p}.name"))?;
                 if d.id.is_nil() || !ids.insert(d.id) {
-                    return Err(ConfigError::new(p, "invalid or duplicate MIDI UUID"));
+                    return Err(ConfigError::new(p, "invalid or duplicate MIDI UUID")
+                        .coded("validation.midi_id"));
                 }
                 let valid = |s: &str| !s.trim().is_empty() && !s.contains('\0');
                 match &d.binding {
@@ -278,13 +281,18 @@ impl Settings {
                         container_id,
                         port_key,
                     } if valid(instance_id) && valid(port_key) && !container_id.is_nil() => {}
-                    _ => return Err(ConfigError::new(p, "invalid MIDI binding")),
+                    _ => {
+                        return Err(
+                            ConfigError::new(p, "invalid MIDI binding").coded("validation.binding")
+                        );
+                    }
                 }
                 if list[..i]
                     .iter()
                     .any(|old| old.binding.identifies(&d.binding))
                 {
-                    return Err(ConfigError::new(p, "同じMIDIポートが重複しています"));
+                    return Err(ConfigError::new(p, "同じMIDIポートが重複しています")
+                        .coded("validation.duplicate_port"));
                 }
             }
         }
@@ -292,10 +300,10 @@ impl Settings {
             .default_output_id
             .is_some_and(|id| !self.outputs.iter().any(|d| d.id == id))
         {
-            return Err(ConfigError::new(
-                "midi.default_output_id",
-                "出力を選択してください",
-            ));
+            return Err(
+                ConfigError::new("midi.default_output_id", "出力を選択してください")
+                    .coded("validation.choose_output"),
+            );
         }
         Ok(())
     }

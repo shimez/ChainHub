@@ -1,5 +1,246 @@
 # ChainHub Phase 5 技術設計・調査結果
 
+v0.2.6 Approved｜正式承認日 2026年12月20日｜Phase 5-G++
+
+改訂履歴：従前の承認版にP5-24～33、S24～33、D24～33、V13-24～33を追加。既存ID・受け入れ条件を維持。
+Advisor PASS、人間のA案採用により第2段階、Q1～Q6、辞書・用語、保持API、限定応答追加、language、管理4文書と第3段階の実装・実装中検証を承認。
+審査原本：`ChainHub-Phase5-G-Plus-Plus-Stage2-i18n-Final-Draft-Advisor.zip`（SHA-256 `A33B87DF887B34D0963EC5A5FC4D5EDD2C3595A756F14929532E3017F0D24145`）。本文中のCSV・補足資料は同ZIP内。第4段階正式検証、新RC、Git反映、公開には別途承認を要する。
+
+## Phase 5-G++ WebUI国際化
+
+5-G+条件付き正式受け入れ後、5-Hの前に挿入する。基準は1.0.0-rc.2 Full／Trial、6b79d223f5a8e8128ce03651520d8e4920e5102a。従前の5-G+の承認記述は当時の範囲に限定。従来の5-H以降の条件に本工程の受け入れと別途進行承認を追加する。既存IDは維持。V12-15・V08・41I-D01 HOLD、MS-01・MS-02未確定、Trial疑似MIDI初期接続3秒の過去2件と従前の制約を継承。
+
+1. 現行調査、要求・設計、辞書、限定モック、管理4文書案と審査資料まで（Advisor PASS・人間受け入れ済み）。
+2. Q1～Q6・英語表記・V13方針を反映（正式受け入れ済み）。
+3. 着手承認済み。承認範囲の共通WebUI・辞書・必要最小限のバックエンド実装と実装中検査。
+4. 共同確認、正式V13、変更影響回帰。修正時は影響部分を再確認。
+5. 別承認後に新RC両版（1.0.0-rc.3候補）生成・照合、最終レビュー、人間の正式受け入れ。旧RCを保護。公開は別承認。
+
+### D24　初期言語
+
+地域・スクリプト付きタグを正規化。entryでは認証前用の最小辞書、認証後に保存値を解決しhtml.langとtitleも更新。
+
+### D25　言語選択
+
+通常幅はAbout右、狭幅はタイトル右。aria-expanded、選択印、フォーカス復帰、langを更新。Lucide globe.svgをWeb用languageに再利用。原本49、意味ID51、トレイPNG56、既存ID・ISC・Feather由来MIT維持。
+
+### D26　保持
+
+%LOCALAPPDATA%\ChainHub\ui-preferences.json と認証済みGET /api/ui/language・POST /api/ui/language。Host、Origin、Bearerの検査を継承。etag比較と排他置換、結果不明時のGET照合。常駐監視・汎用基盤なし。
+
+### D27　編集保護
+
+同一DOMのテキスト・属性のみ更新。処理中、モーダル、Keyboard直接登録、IME、ドラッグ、即時操作中は切替を抑止。非同期の既存処理を再発行しない。
+
+### D28　辞書
+
+平文辞書と列挙マップ、名前付き引数、one/other、欠落表示。DOM文脈に合うエスケープ。
+
+### D29　表示範囲
+
+HTML・JS・動的生成・Rustの発生点を台帳化。OSCカタログ11カテゴリ112Addressの内部カテゴリID、日英のラベル・説明と共通Addressの横断検索。型・初期値・順序・省略・注意・出典・未確認注記・ライセンス境界を維持。
+
+### D30　診断
+
+MIDIはstate_code、保存は既存saved/error等、OBS・検証・Loopbackは不足理由のみ追加。Keyboardは既知状態を使用。操作の許可条件は維持し、既存の日本語判定と表示依存セレクタを解消。response-codes.csvに変数・配置を列挙。
+
+### D31　非翻訳
+
+表示ラベルと制御値を分離し、列挙・URL・JSON・UUID・権利原文を保持。 name.chain、name.trigger、name.copyを既存の生成処理で選択する。新しい複製機能なし。
+
+### D32　レイアウトと時間
+
+ゼロ成分を省き時分秒をjaは連結、enは空白で区切る。最大3桁の小数。実高に応じて固定バー余白を確保。
+
+### D33　検査・回帰
+
+静的抽出・列挙展開・実画面と対象外台帳を突合し、影響境界に沿い既存証跡を再利用。
+
+## 技術設計｜5-G++ v0.2.6 Approved
+
+### Q1 初期表示・明示設定の永続化（P5-24～26）
+
+1. `entry.html` は英語の接続案内を最低限表示できる形にし、同梱entry.jsに共通辞書からビルド時に抽出した接続中・接続失敗・titleの2言語分だけを含める。`navigator.languages` の先頭タグ、空なら `navigator.language` を `Intl.getCanonicalLocales` で正規化し主言語がjaならja、それ以外はen。無効・取得例外はenへ。例 `JA-jp`→ja、`ja-Jpan-JP`→ja、`[fr,ja]`→en、`[en-US,ja]`→en。後順位の日本語を優先しない。ブラウザ自体が生成する接続不能画面は制御できない。
+2. 現行どおり断片を即時除去し `/session` で認証。未認証では保存値取得不可。認証後、共通辞書モジュール取得と並行して保存言語を1回取得してから初回本文を表示。初期待機上限1秒（設計値）。保存済みja/enを優先し、未選択は毎回ブラウザから決定して自動保存しない。遅延応答で操作後の画面を上書きしない。読み込み失敗時の案内はUI専用領域。title、html.lang、aria、静的HTML初期値を一緒に更新。初回失敗文は認証済み本文に依存させない。
+
+|候補|再起動・共有|制約・評価|
+|---|---|---|
+|メモリ／sessionStorage|タブ限定|閉じると消える。既存sessionとは分離。書込失敗時のメモリ退避のみ採用候補|
+|localStorage／IndexedDB|同じoriginのみ|`webui.rs:127–148` のポート0割当で再起動後に引き継げない。別アプリの同一origin再利用にも注意|
+|Cookie|ホスト単位|ポート間で混在し無関係なローカルサービスにも送信され得る。採用しない|
+|URL・断片|リンク単位|履歴・再起動・認証断片との干渉。モックの画面指定に限定|
+|config.json|同一ユーザー|設定保存・revision・再適用・バックアップに波及するため除外|
+|HKCU専用値|同一ユーザー|認証APIが必要。自動起動登録とは別の管理・削除が必要|
+|独立ファイル＋認証API（採用）|Windowsユーザーごと、Full／Trial共通、ブラウザ・ポート非依存|小規模I/Oと新規APIが必要。ポータブルな製品設定とは分離|
+
+#### 専用APIとファイル契約
+
+`startup.rs:98–105` と同じユーザーの `%LOCALAPPDATA%\ChainHub\ui-preferences.json`、隔離版は必ず隔離先。内容例 `{"version":1,"language":"ja","etag":"<uuid>"}`。未作成はlanguage=null、etag=null。ファイル上限1 KiB、UTF-8、既知版・キー・型・重複・値を厳格検査。アクセス拒否・壊れた値・未知版は原本を保持、上書きしない。実行機能やバックアップ・設定移行・世代・revisionの入力から除外。自動戻しの第3選択肢は設けない。
+
+- 新規 `GET /api/ui/language` → `{language,etag}`。`POST /api/ui/language` は同一originのJSON `{language:"ja"|"en",etag:旧値またはnull}` のみ（256 bytes、長さ不明時も実読込上限）。成功200は新状態、400/413/415は入力、409は競合、503は一時失敗。
+- 既存privateルート配下。HostとOriginの完全一致検査、POST必須Origin、単一Bearer、ローカル限定、no-store・nosniff・no-referrer・CSPを継承。`webui/api.rs:66–135` のbody許可・上限を専用経路に限定して追加し既存上限を緩和しない。CORSなし、URLに秘密なし、任意パス・任意言語ファイルの指定不可。秘密・ファイル内容をログに出さない。
+- 同一ユーザー別プロセスを含め専用の排他ファイルを共有不可で短時間取得し、再読込→etag照合→同じディレクトリの新規一時ファイルに書込・flush→置換。未作成時は上書きなし作成。失敗時は自分の一時ファイルだけを片付ける。非協調外部編集は完全排他保証外。専用の有界処理枠・待機上限、blocking I/Oを分離し設定更新枠・実行系ロックを使わない。常駐監視・定期通信なし。
+- 選択直後にタブへ反映。保存中は再選択を抑止。409ではそのタブの表示を保持し最新etagを再取得、明示再選択まで再送なし。別タブは次回起動まで自動切替なし。失敗時はタブ限定と再試行を表示。タイムアウト・応答消失は結果不明としてGET照合、無条件再送なし。製品の未保存通知とは別枠。
+
+|条件|応答とUIの扱い|
+|---|---|
+|初回・通常|GETはbodyなし。未作成は200 `{"language":null,"etag":null}`。POSTは例 `{"language":"en","etag":null}`。明示選択に限り保存し、初回は自動判定と同じ選択も受理。既存ファイルには直近GETのetagを要求。書込成功時のみ新規UUIDを持つ200を返す。etagはJSON内の比較用値で、製品revisionとは別|
+|衝突・遅延|比較不一致409 `conflict`。409後はGETで最新値を取得し、無条件に再送しない。書込の結果不明時は直列化したGETで照合。一致すれば「現在の保存値が一致」までを確認し、自分の要求成功とは断定しない。不一致、旧etag、取得不能では結果不明を保持、明示操作で再確認。遅延・別タブ応答は操作通番で破棄。取得失敗時にetag=nullで上書きしない|
+|拒否・破損|ホスト・Origin・認証不成立は既存403/401。POSTの不正キー・型・重複・ja/en以外・etag欠落は400、サイズ超過413、非JSON415。破損・未知版は422 `storage_invalid` で書込を拒否。読取・ロック・書込失敗は503 `unavailable`。置換後の結果が確認できないときは503 `outcome_unknown`。UIは失敗か不明かを区別し、修復目的の削除や初期化を行わない|
+
+エラーのJSONは `{"error":"conflict"}` 等。共通ミドルウェアの本文なし拒否にも対応。専用ルートは既存の認証配下でKeyboard capability要求から独立。`takes_body` はパス判定のため同じパスのGETで本文が通らないようメソッド別に制限。GETはTransfer-Encodingと非ゼロContent-Lengthを拒否、POSTも実際の受信量を検査。上限超過時は既存の設定用2 MiB案内を流用しない。外部リダイレクト・Cookieなし。専用枠は同時1処理、HTTP切断後も実I/O終了まで保持。UI設定の書込・照合以外に新規通信を起こさない。汎用設定基盤、常駐監視、ファイル監視、言語別の常駐タスクを設けない。
+
+### Q3 言語変更の境界（P5-27）
+
+`setLanguage` が更新するのは表示用locale、言語表示、翻訳対象テキスト・属性、UI専用保存だけ。既存 `load()`（app.js:1501）、設定のencode/decode、全体初期化、再読込、input/change発火、Chain起動停止・再接続を呼ばない。編集ロジックから保存結果の文字列比較とariaセレクタを除く。各メッセージをkey＋値で保持し、継続中のタイマーや非同期応答も描画時に現在語を参照する。
+
+|状況|保持・競合方針|
+|---|---|
+|通常編集・入力不正・未保存・保存済み未適用・競合・結果不明|同一DOMのテキストノード、label内span、optionの表示、title、aria、placeholderを更新。value、checked、selected、raw入力、入力エラー位置、bindings、draft、saved、base、pending、dirty、outcome、unresolvedを不変。OBS.secretとパスワード実ノードを保持、再格納・記録禁止|
+|Chain・Trigger・Settings|tab、カテゴリ、選択ID、Actionのパスと順序、Loop開閉・階層、details、候補検索語・選択、移動元、MIDI selections/picked・期限、OBS候補と取得世代を保持。変更時に選択期限を延長しない|
+|フォーカス・スクロール|操作前の要素・選択範囲、可視先頭要素IDと相対位置、各スクロール容器を記録。次フレームで位置補正し範囲内へ制限。キーボードで言語を操作した場合は言語ボタンに戻す。IME変換中・ドラッグ中は切替を保留せず無効化し、終了後に再選択|
+|適用・保存・破棄・再取得・直接登録・確認ダイアログ・値変換・候補モーダル|処理中やmodal中は操作不可。理由を説明。自動実行・解除・再送なし。Keyboardのlease・フォーカス喪失時の中止・約30秒の制限を維持。既存ブラウザconfirmは本文だけ翻訳|
+|MIDI検索・接続・Loopback・サインイン変更・OBSテスト|開始から応答処理完了まで切替を抑止。古い応答の無効化・requestId・世代照合と実行回数を維持。言語保存の遅延応答で編集中のDOMを再構築しない|
+|状態取得・Trial|statusNumber、editionRequest、残時間の基準時刻・再取得条件不変。切替で再問い合わせや時間リセットなし。期限切れ・時計異常時は制約と継続対象を併記|
+
+### 辞書・描画（P5-28～32）
+
+共通HTML/CSS/JSのまま、ja/en JSONを唯一の翻訳原本として同梱、ビルド生成した同一originの静的モジュールを利用。別言語用画面、外部API、CDN、フォント、追加ランタイム依存なし。ページ内のみキャッシュ。既存静的資源の生成時に辞書を取り込み、翻訳用の可変URLを導入しない。製品の常駐部で辞書解析しない。
+
+キーは `領域.意味[.用途]` の固定識別子。例 `save.stopWarning`、`wait.minutes`。原文変更で採番し直さない。同じ表記でも操作・状態・名詞を分離。`{count}` `{device}` 等の名前付き変数を使う。旧番号・p位置は対応表のみ。英語は整数1でone、0・その他はother。助数詞と単位を含む全文を選び、入力数値、Float32綴り、JSON、時刻ゼロ埋めは保持する。
+
+辞書値は平文。許可された変数のみ一回置換し再解釈しない。textContent・createTextNode・安全な属性への代入を優先。既存innerHTML境界は補間後の文字列全体を文脈別に一度だけエスケープ。URL、SVG、リンク、改行の描画、要素配置はコード所有。可変キーは列挙表で制限しObject.hasOwnで検索。未定義・変数不一致は検査失敗、実行時は明示マーカー＋安全な英語代替（両方欠落ならキー）、開発診断にキーのみ。未対応の診断は原文を保持。
+
+ヘッダー右端に地球儀・日本語／English・展開印。通常幅でAboutの右、長い版情報は同じヘッダーの次行。狭幅はタイトル右、操作列を下へ。メニューのチェックマーク✓とaria-pressed、aria-expanded、aria-controls、各言語のlang、Tab/Enter/Space/Escape・外側クリック・フォーカス復帰に対応。国旗なし。長文折返し、ボタン群改行、固定フッター実高分の余白、ダイアログ内スクロール、ズームで操作不能にしない。
+
+Waitはvalues.js:8–16の判定を維持。Fixed Valueかつ `^[1-9]\d{0,6}$`、最大3600000 ms。整数除算で時分、残りms/1000は小数最大3桁、ゼロ成分を省略。jaは連結、enは半角空白。元のms表示を残す。動的指定、0、先頭ゼロ、負数、小数、範囲外は換算なし。
+
+|固定値 ms|ja|en|
+|---:|---|---|
+|1500|1.5秒|1.5 s|
+|60000|1分|1 min|
+|61005|1分1.005秒|1 min 1.005 s|
+|3600000|1時間|1 h|
+
+### Q5｜共通アイコンの差分設計
+
+製品ファイルの変更・再生成は第3段階承認後。地球儀は選択ボタン内で装飾扱い（aria-hidden）。読み上げ名はlanguage.optionLabelと現在言語。新しい図案・国旗なし。
+
+|対象|基準 → 実装後の期待値|更新・検査|
+|---|---|---|
+|assets/icons/svg、SOURCE-MANIFEST.csv|49原本 → 49原本|globe.svgを再利用。原本全ハッシュ・由来・ライセンス列維持。二重登録しない|
+|icon-map.json|50 → 51意味ID|`"language": "globe"` のみ追加。`open-webui: globe` を含む既存50対応を同値比較|
+|ICON-MAP.csv|意味IDを1行追加|`機能・ナビゲーション,language,globe,言語,WebUIヘッダーの言語選択,svg/globe.svg`。使用箇所台帳INVENTORY-CROSSWALK.csvにもヘッダー用途を記録。原本数と意味数を分離|
+|web.js|45 → 46個のWeb用項目|scripts/prepare-icons.ps1:8–15の既存オフライン生成を利用。languageのみ差分、data-iconとaria-hidden、原本とパス一致、旧45件の不変を検査。生成JSの直接編集禁止|
+|tray/|56 → 56 PNG|native-map.jsonに追加しない。同スクリプト後半はmenu.bgraも出力するため一時コピーで生成し、全PNG・native-map.json・menu.bgraのバイト一致を確認。トレイ変更を採用しない|
+
+ISCおよびFeather由来MITの原文、帰属、配布条件を維持。`licenses/Lucide-LICENSE.txt` と台帳を照合。検査は意味IDの重複・未解決SVG・意図しない共用、未使用Web出力を検出し、globeの2用途を明示して許容する。選択印✓、展開印、アクティブ色、余白は第1段階の構成を使用。
+
+### Q6｜VRChat OSC入力補助
+
+`catalog-bilingual.json` は第1段階の組立済み112件の対訳そのもの。`catalog.json` は同じ順序で、Addressと共通の型・初期値・省略可否、カテゴリID、辞書キーを分離した参照表。両言語の実表示はja.json／en.jsonから引く。引数順は配列順、optionalは省略時説明の有無、omittedはその説明キー。nullは元の空欄、literalは共通の数値例。表示例の翻訳で実引数・送信順を変えない。共通文章は同じキーを参照し、キー中のAddressに由来する部分は固定し、実行時入力から構築しない。
+
+カテゴリID（表示順）は `basic / movement / items / camera / cameraSettings / cameraAdjustments / dolly / avatar / chat / tracking / debug`。IDは表示、保存列挙、ユーザーのOSC Addressから独立。未指定は全分類。87件の単一引数と25件の複数引数を維持。新規Addressなし。
+
+`osc-picker.js:9–20` の検索は選択IDで絞り、共通Address、jaとenの両方のラベル・説明（引数名、引数説明、任意時の扱い、例、注意事項を含む）の各文字列を検索対象とする。前後空白除去・小文字化・部分一致を維持し、同じAddressの二重表示なし。空検索は元の順。例：両言語の画面で「ジャンプ」「Jump」「/input/Jump」が同じ候補を含む。起動時に常駐索引を作らずピッカー内で扱う。モーダル中はQ3に従う。置換確認は入力値破棄とAddressのみ変更を区別し、省略引数は従来どおり初期生成しない。
+
+**権利と根拠**：既存のChainPad 8227229由来コードのMIT表記と全文、[VRChat Wiki contributors（参照版71908）](https://wiki.vrchat.com/index.php?title=OSC&oldid=71908)、[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)、日本語要約・再構成・送信手順への変更と英訳の表示を維持。Wiki由来の改変データとその翻訳の適用範囲を製品コードや他の一般UI文言と区別する。公式Docs、トラッカー、視線、2026.1.2更新情報の固定URLはosc-picker.js:104–113に従う。`picker.research` の3つの変数は所定のリンク位置で、URLと要素はコード側の許可リストから安全に生成。未確認、ChainPadでの確認、実機未検証、ChainHubの初期値とVRChat既定値の差を残す。
+
+### 用語・英文（承認済み）
+
+|日本語|English|キー|
+|---|---|---|
+|保存・適用|Save and apply|save.commit|
+|保存済み・適用済み|Saved and applied|save.success|
+|保存済み・未適用|Saved, not applied|save.pending|
+|再適用|Reapply|save.reapply|
+|設定を再取得|Fetch configuration|save.fetch|
+|変更を破棄|Discard changes|save.discard|
+|ホットキー|Hotkey|keyboard.hotkey|
+|直接登録|Capture hotkey|keyboard.capture|
+|主キー|Main key|keyboard.mainKey|
+|管理のみ解除|Remove management record|loopback.removeRecord|
+|隔離中|Quarantined|midi.state.quarantined|
+|結果不明|Outcome unknown|common.outcomeUnknown|
+|仮想MIDIポート|Virtual MIDI ports|loopback.ports|
+|取消|Cancel|dialog.cancel|
+|閉じる|Close|dialog.close|
+
+英語はsentence case。日本語の「管理のみ解除…」は確認が続く既存の省略記号を保持。ボタン文、進行状況、完了、失敗、結果不明は別キー。Action Chains、Action Chain、Action、Triggers、Trigger、Settings、Keyboard、OSC、MIDI、OBS、Loop、Call Chain、Stop All Chains、Wait、Input Argument、Fixed Value、Loop Index、Full Edition、Trial Edition、Aboutを維持する。保存操作の説明には実際のボタン名を使用。「設定を再取得」はWebUIのFetch configuration、トレイのReload Configurationは別操作。CloseとCancel、全タブのDiscard changesを区別。
+
+##### 誤操作防止の重点差分
+
+- Shortcut / Record shortcut → Hotkey / Capture hotkey。進行中はCapturing a hotkey、選択確定はFinish capture、終了処理はFinishing capture…、開始失敗はCould not start capture、監視停止はNo enabled hotkeys (monitoring stopped)。通常入力や他アプリのshortcutsと、OBSのRecordingは対象外。最大30秒のKeyboard Trigger受付停止、パスワード入力中の発火、左右修飾キーの扱い、重複制限を維持。Finish captureは編集案への反映に限定。
+- `releaseAbsent` は管理記録を解除して自動再作成を終了し、Windows上のポートには操作しない。`remove` はポートを削除し他の利用者やアプリに影響し得る。両者の準備・確認・処理中を別キーにした。結果不明時は完了表示や再発行をしない。
+- Trial：「Starting new Chain executions is disabled. Running Chains and MIDI forwarding continue.」作成や編集を制限する意味を含めない。
+- 送信APIの成功は受信側処理や発音の確認を含まない。Note OnのVelocity 0は送信と照合で意味を区別。ActionのStop All Chainsは他の実行を停止し自身の後続は継続。保存・適用前は実行中の全Chain停止、対象の手動接続解除、破棄・再取得前は全タブの未保存変更への影響を明記。
+
+##### Q4 自動命名
+
+`name.chain` は新しいChain／New Chain、`name.trigger` は新しいTrigger／New Trigger、`name.copy` は `{name} のコピー`／`Copy of {name}`。日本語の空白は現行app.js:1152に合わせた。app.js:1159–1166の新規作成と既存のTrigger複製処理で一度だけ生成。UUID、現行の採番・重複判定、Trigger複製時の無効化、入力選択、参照を維持。Chainの複製操作を追加しない。既存の名称、複製の元名、機器名、OBS対象、入力済みテキストは再翻訳しない。
+
+##### キーと合成
+
+キーを平坦な固定IDとして扱う。原文変更による再採番、表示文からの逆引き、テンプレートへのHTML差し込みは禁止。`actions.one/other` と `loop.repetitions.one/other` は英語で1のみone。0を含む残りはother、一覧の0件はsidebar.noActions。日本語は助数詞を含める。数値の隣に名詞を置かないカウントは「Matches: {matches} / {total}」の形式。`wait.hours/minutes/seconds` と時間・音量などの単位は不変化。Loopの範囲単位は日英それぞれのフィールド表示で扱う。
+
+複合表示は文単位で組む。MIDI送信はNote OnのときだけzeroVelocityをapiSuccessの前に付け、照合はrulesと該当時のzeroVelocity、Keyboardはreservedとmatching、ChainはmultipleSources・midiInputs・oscInputs、Pass Throughはfilterかforwardの後にevaluation、変換は該当する丸め方・範囲・型不一致を順に示す。空の節は区切りごと省く。OBSや状態表示はenumで各文を選択する。`sites.csv`に残るp番号と元式は旧抽出証跡に限る。
+
+## Q2 状態と診断の生成経路（P5-30）
+
+RC.2の静的調査。パスはsrc/基準。sites.csvは旧参照元と用途別キーの対応。既存の通信・保存値の意味を維持し、IDを付ける対象をresponse-codes.csvで限定する。
+
+|生成・応答|受け手と現在の利用|採用する表示入力|
+|---|---|---|
+|core.rs:219–237,610,678–690,731–790 → status|app.js:1441–1497。receiving、busy、generation、received、invalid、log_dropsは独立。phaseはReceiving接頭辞を正規表現で除去。disk_resultは既知値を引き、例外で原文表示|カウンタ・既存disk値を再利用。phaseの準備・切替・旧世代維持・復旧・失敗は順序付き理由と世代、request、外部エラーに分離。log_errorは既存フラグと翻訳済み概要＋生の詳細|
+|config/{json,検証・呼出グラフ関連}.rs、value.rs:109、value/conversion.rs → ConfigError、プレビュー → webui/api.rs:180–247、midi/winrt/managed/v6.rs:66–94|config.js:299、app.js:1501–1521,1568以降。path、related_triggers、errorとmessage。call cycle/depthの接頭辞とduplicate enabled triggerを照合。値変換は失敗理由もプレビュー|pathと編集対象で決まる案内を再利用。循環・深度・重複・型・範囲・未対応の区別にコード、min/max、index、参照経路。関連Trigger・フォーカスを保持|
+|startup.rs、core.rs、v6/runtime.rs:229以降、webui/api.rs → config/validate/apply/reapply|disk_error、request/selection/busy/conflict/validation/save/read/apply/outcome_unknown、saved、revision、applied_generation。app.js:1702以降で保存成功と反映失敗を分離|粗い区分と既存成否を主判断にする。保存前失敗、読取、移行・退避、資格情報、再適用失敗の詳細だけ理由追加。結果不明は再照合のみ|
+|midi/winrt/managed/v6/{runtime.rs:222,ports.rs:396以降} → devices[].state、error、action_error、thru、接続統計。midi/worker.rs等の送信失敗|app.js:250,345–346,485–556,590–621,1481。日本語の完全一致・前方一致・部分一致で有効操作、色、アイコン、補足を決定|既存の状態分岐にstate_codeを追加。接続済み、切断、占有、隔離、権限、再試行、BLE識別不足・複数、監視、再選択を区別。接続世代、WinRT値、欠落・抑止内訳、送信開始後結果不明を維持|
+|v6/loopback/api.rs:84以降、同cli/ → loopback|app.js:700–800。tools、availability、owned、result、messageと世代・確認チケット。外部CLI照合は英語固定|既存状態IDで選択を維持。信頼性、列挙、未送信、使用中、管理解除、削除結果不明等をコード化。Tools照合値は変更禁止|
+|obs/mod.rs:92以降、core.rs:55、webui/api/obs.rs:6–20 → status、probe、candidates|obs.js:4–19,100以降。state、credentialは既存ID。reason、Close、RequestStatus、obs_failure、obs_cancelに組立済み文やDebug表記が混在。Unknown/Unsent/ReadFailed/Rejectedをreplace|結果区分、失敗理由、Close/RequestStatus番号、retry_msを分離。候補名・外部詳細は原値。操作名のsplit依存もoperation＋paramsからの生成に変更|
+|keyboard.rs:261、webui/api.rs:283–312 → keyboard/capture、status|keyboard.js:診断・51以降。監視停止、同期、登録、解放未確認、件数、欠落、受付停止、期限切れ|既存状態・数値を辞書化。captureの複合エラーは既知の粒度を維持し推測で細分化しない|
+|webui/api/sign_in.rs:147–176、Trialのstatus|app.js:802–831,1400–1440。off/registered/moved、registry/path/unknown、expired/clock_fault/remaining_ms|既存値で表示可能。パスはそのまま。確認結果不明を成功扱いしない|
+|webui.rs:247–258,285以降、entry.js:4–27、config.jsの通信例外|認証前は接続案内、401・サイズ超過・capability・通信不能はブラウザ側にも文言|既存HTTP判定＋entry用辞書。No session等の内部例外は公開しない|
+
+未知・欠落時は既知の概要＋「原文」欄と既存の安全な詳細。自動翻訳・全文章辞書照合なし。未知状態から操作許可を推定しない。`config.js` は文字列化で捨てる前に構造を伝搬し、クライアントの例外も同じ表示境界で扱う。`app.js:116,140–143,1070–1071` の適用済み末尾、破壊的操作ラベル、aria-label検索は結果enum・操作ID・data属性で置換。制御分岐はlocale非依存。設定ファイル・midi_v6・keyboard_v1・OBS資格情報の契約は変更しない。
+
+### Q2｜応答識別子・引数と契約影響（実装前提示）
+
+Q2の方式は採用済み。`response-codes.csv` はコード名、配置、型、表示先の承認範囲。再利用行は既存の値・意味を表示に使う。任意追加行は許可する識別値の一覧で、各応答に一括追加する項目数を示していない。発生元で同じ理由を複数画面に渡すときは1つのコードを共用する。既存の経路＋HTTP＋区分＋pathで一意なら追加しない。内部診断を新たに外部公開しない。
+
+#### 追加フィールドの閉じた一覧
+
+|応答|任意追加項目|値と用途|
+|---|---|---|
+|status|`midi.devices[].state_code`|16種の既存分岐の状態ID。元のstateと同じロック下で決定|
+|midi/devices|`[0].warning_code`|部分結果で先頭要素にwarningがあるときだけ既存のdiscoveryの5区分を付記。配列は維持|
+|status|`phase_detail`|D。準備・切替・保存失敗等の基底と理由。generationとrequestを原表現の精度で表示|
+|status|`midi.action_detail`|`{chain?,reason:D}`。chainは従来のaction_errorに含まれる場合の名称。隔離・解放時等は省略可|
+|status|`obs.reason_detail`|D。接続理由。既存close_code、retry_msを再利用|
+|status|`obs_failure_detail`、`obs_cancel_detail`|`{outcome?,reason:D}`。Unknown、Unsent、ReadFailed、Rejectedの既知区分を使用。相関不成立時はoutcomeを補わない。既存の世代・実行・Request・操作・位置の詳細を原文で残す|
+|config|`disk_detail`|D。configがnullのときのdisk_error補足|
+|preview|`failure_detail`|D。HTTP 200内のfailureを説明。入力検証失敗は下記detail|
+|obs/probe|`info_detail`|D。RPC交渉成功後にinfo_errorがある場合。接続失敗と区別|
+|config、config/{validate,apply,reapply}、preview、midi/{devices,connect}、obs/{probe,candidates}、keyboard/capture、loopbackとcreate/remove|`detail`|D。区別不能な既存message・reasonを補足。Loopbackの確認impactは要求modeと既存ticketに対応。追加フィールドで操作を許可しない|
+
+Dは `{"code":"validation.depth","args":{"maxDepth":16,"path":"…"}}` 形式。引数なしはargsを省略可。`code` は固定列挙、翻訳キーの直接指定不可。例：`{"state":"隔離中","state_code":"quarantined"}`、`{"error":"obs","message":"RequestStatus 600：対象なし","detail":{"code":"obs.status","args":{"code":600}}}`（既存フィールドの抜粋）。`obs.close` は既存close_codeがなければu16、`obs.status` はu32。番号ごとの表示理由はCSV末尾で引く。
+
+`integer` は表記された範囲内の安全な整数、`decimalString` はu64等の丸めを避ける十進文字列、`hex8` は大文字8桁で0xは辞書側。`text` は既存表示範囲の平文。`detail` は同じ辞書で解決する子Dまたは公開済みの外部エラー平文。理由の入れ子は基底→子→原因までとし、不明・不正・過深は元の安全な詳細に戻す。外部の制御文字列をコードとして解釈しない。argsにパスワード、DPAPI、Bearer、選択トークン、直接登録のキー入力、OBSからの未検査の自由文を出さない。既存のサイズ制限を守れない場合は補足を省き元応答を保持する。
+
+#### 操作と表示の分離
+
+1. MIDI：`ports.rs:405–424` の実分岐と同時に決定。readyのみを接続済みとし、quarantinedは再接続不可、connecting/stoppingは待機、occupied/access_denied/retry_wait/watch_failedは別理由。manual/reselect、Windows復帰待ち、曖昧・識別不足を区別。即時操作は現行のbinding、enabled、変更有無、pending、資格情報、retry、接続世代・候補期限をすべて再確認する。状態ID単独で許可しない。旧応答で区別不能なら原文を表示し当該操作を安全側に制限。`app.js:704` の列挙中の文章検索は経路と既存errorへ移し、列挙中と断定できなければ一般エラーにする。
+2. 保存：`webui/api.rs:180–247` のHTTP、error、saved、revision、applied_generationと操作種別を優先。保存成功かつ反映成功、再適用成功、保存済み未適用、再適用失敗、未保存、競合、outcome_unknownを分離。再適用のsaved=falseは保存失敗を意味しない。null・応答断・矛盾は結果不明、再送せず既存の現在状態照合へ。バー、アイコン、破壊的ボタンは状態・操作IDから決定。
+3. OBS：既存stateとcredentialで接続を判定。失敗型をengine.rs:194–280で文字列化する前に関連付ける。読取失敗、未送信、拒否、送信後の結果不明を維持。RequestStatusとClose番号を翻訳せず表示。`obs.js:73` は警告テキストの有無に依存せず検証結果で操作可否を決める。既存の試験結果・候補名称と表示時点を保持。
+4. 検証：ConfigError生成時の型を保持し、path、related_triggers、フォーカス復帰を維持。call cycle/depth、重複、廃止設定の識別を文章検索から移す。入力検証とプレビューの値変換失敗を区別。入力側の未知フィールド拒否を緩めない。
+5. Loopback：tools、availability、result、nextAction、owned、revision、管理世代と要求種別が既存条件を満たすときのみ操作可能。管理解除はheldでreleaseAbsentが許可された経路。prepare→利用者確認→同じmodeでconfirm、所有・利用中・期限・再照合の検査を維持。管理解除の結果が不確かな場合にrecordRemovedを表示しない。
+6. Keyboard：監視状態・count・saturated、beginのgeneration、endのtoken・ended、既存lease期限、フォーカス・失効判定を維持。captureの競合・期限切れ・設定変更は現行の複合区分を使用。登録確定の翻訳と保存を分離する。
+
+#### 互換性と検査
+
+既存要求、HTTPステータス、成功判定、既存フィールドと値、保存形式、midi_v6、keyboard_v1を変更しない。追加項目は既存オブジェクトの兄弟フィールドだけ。保存対象config/applied内部、要求、ログ・トレイへ入れない。新旧組合せで、追加項目を除いたJSONの値・型・配列順・null、HTTP、操作結果を同じ入力で比較。旧WebUIの未知フィールド許容を確認。拒否が見つかれば必須互換未達として停止し契約の再判断を求める。任意追加の不足・未知値は診断の概要と既存原文を表示し、成功、許可、再送の根拠にしない。
+
+## 従前の承認内容（以下の版・工程状況は改訂前の記録）
+
 v0.2.5 Approved｜正式承認日：2026年12月19日｜5-G+ 第5段階正式受け入れ・第6段階正式検証着手承認
 
 改訂履歴：v0.2.4 Approved → v0.2.5 Approved。Advisor総合技術評価PASS（必須修正0件）と人間のA案承認に基づき、審査原本 `ChainHub-Phase5-G-Plus-Stage5-UI-Review-Advisor.zip`（SHA-256 `C1711C77D6E938377ACD89CE091D58D66C014B19CDF0E6392D49C4A94287FAC6`）の `proposal/technical-design.patch` を採用。UI-05-01（直接登録の文字・アイコン色）、UI-06-01（Wait時間換算）、UI-03-01（仮想MIDIポートの配置・説明・図解）を反映した。機能仕様・要求ID・検証ID・受け入れ条件は維持。基本仕様書・開発計画・検証計画はv0.2.4 Approved。新RC生成・Git操作・正式公開は別承認。

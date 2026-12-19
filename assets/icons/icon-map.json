@@ -48,5 +48,6 @@
   "open-log-folder": "folder-open",
   "reload-config": "refresh-cw",
   "exit": "power",
-  "external-link": "external-link"
+  "external-link": "external-link",
+  "language": "globe"
 }

@@ -151,6 +151,7 @@ struct State {
     settings: chainhub::config::midi::Settings,
     stats: HashMap<Uuid, Stats>,
     last_error: Option<String>,
+    last_detail: Option<serde_json::Value>,
     wake: Arc<tokio::sync::Notify>,
     completed: Arc<tokio::sync::Notify>,
     diagnostics: Option<tokio::sync::mpsc::Sender<String>>,

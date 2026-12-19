@@ -422,3 +422,20 @@ dialog::backdrop { background:#050a12aa }
   .summary b { font-size:12px; overflow-wrap:anywhere; min-width:0 }
   .tile { width:24px; height:28px }
 }
+
+/* Language selector and multi-line controls */
+#opts{position:absolute;right:0;top:calc(100% + 5px);z-index:20;min-width:154px;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:5px;box-shadow:0 6px 24px #0007}
+#opts button{display:flex;justify-content:space-between;width:100%;border:0;background:none}
+#opts button:hover,#opts button[aria-pressed=true]{background:#27313d}
+#opts button[aria-pressed=true]::after{content:"✓";color:var(--accent)}
+header{position:relative;z-index:4}
+header .top{gap:8px}
+button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
+.row,.bar,.midi-tools,.midi-head,.midi-group h4{flex-wrap:wrap}
+main.wrap{padding-bottom:var(--bar-height,155px)}
+#edition{order:1;flex-basis:100%}
+#language{margin-left:0}
+@media(max-width:740px){#language{margin-left:auto}}
+@media(max-width:740px){#language{order:0}#status,header .top>button{order:2}#status{margin-left:0}header .top{height:auto}#edition{order:1}#status{flex-wrap:wrap}#message{flex-basis:100%}#opts{z-index:30}}
+#language {position:relative}
+#language-note {padding-block:6px}

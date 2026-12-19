@@ -32,6 +32,17 @@ pub(super) fn availability(reason: &str) -> &'static str {
         _ => "unknown",
     }
 }
+pub(super) fn diagnostic(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        MISSING => "loopback.missing",
+        UNTRUSTED => "loopback.trust",
+        SERVICE => "loopback.unavailable",
+        FORMAT_ERROR => "loopback.invalid_response",
+        FAILED => "loopback.timeout",
+        NOT_STARTED => "loopback.not_sent",
+        _ => return None,
+    })
+}
 
 fn trusted() -> Fallible<(PathBuf, Vec<File>)> {
     // Shell resolves the machine folder independently of PATH and environment.

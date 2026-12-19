@@ -77,7 +77,8 @@ impl Disk {
         let revision = startup::revision(&bytes)?;
         // Do not reflect a parser's free-form disk error into an HTTP response.
         let model = Model::disk(&bytes).map_err(|err| match err {
-            Error::Config(e) if e.reason.contains("廃止") => Error::Config(ConfigError {
+            Error::Config(e) if e.obsolete() => Error::Config(ConfigError {
+                detail: e.detail,
                 path: e.path,
                 reason: "廃止された設定です".into(),
                 related_triggers: vec![],

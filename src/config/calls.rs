@@ -49,14 +49,20 @@ pub(super) fn validate(
                     .join(" -> ")
             };
             if visits[child].active {
-                return Err(ConfigError::new(path, format!("call cycle: {}", route())));
+                let route = route();
+                return Err(
+                    ConfigError::new(path, format!("call cycle: {route}")).with_detail(
+                        serde_json::json!({"code":"validation.cycle","args":{"path":route}}),
+                    ),
+                );
             }
             // stack.len() counts the edges up to and including this call.
             if stack.len() + visits[child].depth > MAX_DEPTH {
+                let route = route();
                 return Err(ConfigError::new(
                     path,
-                    format!("call depth exceeds {MAX_DEPTH}: {}", route()),
-                ));
+                    format!("call depth exceeds {MAX_DEPTH}: {route}"),
+                ).with_detail(serde_json::json!({"code":"validation.depth","args":{"maxDepth":MAX_DEPTH,"path":route}})));
             }
             if !visits[child].done {
                 stack.push((child, 0));

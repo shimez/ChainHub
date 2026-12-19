@@ -12,11 +12,15 @@ fn describe(e: Failure) -> String {
 }
 fn error(e: Failure) -> Response {
     let message = describe(e);
-    if e == Failure::Full {
-        failure(StatusCode::CONFLICT, "busy", message)
+    let (status, error) = if e == Failure::Full {
+        (StatusCode::CONFLICT, "busy")
     } else {
-        failure(StatusCode::BAD_GATEWAY, "obs", message)
-    }
+        (StatusCode::BAD_GATEWAY, "obs")
+    };
+    respond(
+        status,
+        json!({"saved":false,"applied_generation":null,"error":error,"message":message,"detail":e.detail()}),
+    )
 }
 
 #[derive(Deserialize)]
@@ -114,13 +118,14 @@ async fn run_probe(api: Api, body: Bytes, slot: tokio::sync::SemaphorePermit<'st
                         .filter(|kind| !names.iter().any(|n| n == **kind))
                         .collect::<Vec<_>>()
                 });
-            respond(
-                StatusCode::OK,
-                json!({
-                    "obs":version(v.obs_version),"websocket":version(v.obs_web_socket_version),
-                    "rpc":v.rpc_version,"missing":missing,"info_error":v.info_error.map(describe)
-                }),
-            )
+            let mut data = json!({
+                "obs":version(v.obs_version),"websocket":version(v.obs_web_socket_version),
+                "rpc":v.rpc_version,"missing":missing,"info_error":v.info_error.map(describe)
+            });
+            if let Some(error) = v.info_error {
+                data["info_detail"] = error.detail();
+            }
+            respond(StatusCode::OK, data)
         }
     }
 }

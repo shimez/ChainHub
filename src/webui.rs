@@ -204,7 +204,42 @@ fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
         )
         .route(
             "/entry.js",
-            get(async || script(include_str!("webui/entry.js"))),
+            get(async || {
+                script(concat!(
+                    include_str!(concat!(env!("OUT_DIR"), "/entry-dictionary.js")),
+                    include_str!("webui/entry.js")
+                ))
+            }),
+        )
+        .route(
+            "/i18n.js",
+            get(async || script(include_str!("webui/i18n.js"))),
+        )
+        .route(
+            "/language.js",
+            get(async || script(include_str!("webui/language.js"))),
+        )
+        .route(
+            "/messages.js",
+            get(async || script(include_str!("webui/messages.js"))),
+        )
+        .route(
+            "/ja.json",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    include_str!("webui/ja.json"),
+                )
+            }),
+        )
+        .route(
+            "/en.json",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
+                    include_str!("webui/en.json"),
+                )
+            }),
         )
         .route("/app.js", get(async move || script(app)))
         .route(
@@ -296,7 +331,10 @@ async fn local_only(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    if !api::takes_body(request.uri().path())
+    let language_post =
+        request.uri().path() == api::LANGUAGE && request.method() == axum::http::Method::POST;
+    if !language_post
+        && !api::takes_body(request.uri().path())
         && (headers.contains_key(header::TRANSFER_ENCODING)
             || (headers.contains_key(header::CONTENT_LENGTH)
                 && !matches_one(headers, header::CONTENT_LENGTH, "0")))

@@ -1,3 +1,4 @@
+import {tr, htmlText} from "./i18n.js";
 import {keyboardApi} from "./config.js";
 
 const series=(n,f)=>Array.from({length:n},(_,i)=>f(i));
@@ -33,29 +34,33 @@ export function candidate(e) {
 }
 
 export function diagnostic(k,details=false) {
-  const states={off:"無効",empty:"有効な登録なし（監視停止中）",synchronizing:"同期中",
-    registered:"登録済み・入力待機中",
-    registering:"登録操作中",unavailable:"利用不能（設定を再適用してください）",
-    release_unconfirmed:"解放未確認（重複起動を防止中）。しばらく待って状態を更新してください。"};
-  if (!k) return "Keyboard：状態未取得";
-  const label=`Keyboard：${states[k.state]??"不明"}`;
-  return details ? `${label} · 適用中 ${k.count} 件 · 待ち行列満杯による破棄 ${k.saturated} 件` :
-    label+(k.saturated ? " · 入力の欠落あり。入力頻度を確認してください。" : "");
+  const states={off:tr("keyboard.off"),empty:tr("keyboard.empty"),synchronizing:tr("keyboard.synchronizing"),
+    registered:tr("keyboard.registered"),
+    registering:tr("keyboard.capturing"),unavailable:tr("keyboard.unavailable"),
+    release_unconfirmed:tr("keyboard.releasePending")};
+  if (!k) return tr("keyboard.unknown");
+  const label=tr("keyboard.status",{state:states[k.state]??tr("common.unknown")});
+  return details ? tr("keyboard.details",{status:label,count:k.count,saturated:k.saturated}) :
+    label+(k.saturated ? ` ${tr("keyboard.drops")}` : "");
 }
 
 // No key data crosses this boundary. The server owns the single pause lease.
 export async function capture(generation,apply,notice){
   const box=document.createElement("dialog");
-  box.innerHTML=`<h2>ホットキーを直接登録</h2>
-    <p class="hint">登録中は Keyboard Trigger の受付だけを最大30秒間停止します。通常入力と他アプリのショートカットは有効です。</p>
-    <p tabindex="0" class="osc-hint" role="status">受付停止を確認中…</p>
-    <div class="row"><button class="primary" disabled>編集案に反映</button><button class="plain">取消</button></div>`;
+  box.innerHTML=`<h2>${htmlText("keyboard.captureTitle")}</h2>
+    <p class="hint">${htmlText("keyboard.captureWarning")}</p>
+    <p tabindex="0" class="osc-hint" role="status">${htmlText("keyboard.pausing")}</p>
+    <div class="row"><button class="primary" disabled>${htmlText("keyboard.useDraft")}</button><button class="plain">${htmlText("dialog.cancel")}</button></div>`;
   const pad=box.querySelector("[role=status]");
   const [ok,cancel]=box.querySelectorAll("button");
   const until=performance.now()+29500;
   let lease,held,choice,closed=false,aborted=false;
   const attempt=++serial;
-  const send=data=>keyboardApi("keyboard/capture",JSON.stringify(data));
+  const send=async data=>{
+    ++pendingCapture;
+    try{return await keyboardApi("keyboard/capture",JSON.stringify(data));}
+    finally{--pendingCapture;}
+  };
   const valid=()=>attempt===serial&&!aborted&&performance.now()<until&&document.hasFocus()&&!document.hidden;
   const dismiss=()=>{box.close();box.remove();};
   const abort=()=>{aborted=true;if(closed)dismiss();else finish(false);};
@@ -68,7 +73,7 @@ export async function capture(generation,apply,notice){
     closed=true;
     ok.disabled=true;
     pad.onkeydown=pad.onkeyup=null;
-    pad.textContent="登録を終了しています…";
+    pad.textContent=tr("keyboard.finishing");
     if(!confirm)dismiss();
     try {
       if(lease){
@@ -76,7 +81,7 @@ export async function capture(generation,apply,notice){
         if(confirm&&result.ended&&choice&&valid())apply(choice);
       }
     } catch {
-      notice("登録を終了しました。通信断や期限切れの場合は設定を確認してください。受付停止は最長30秒です。");
+      notice(tr("keyboard.ended"));
     } finally {
       if(confirm)dismiss();
       clearTimeout(timer);
@@ -93,16 +98,16 @@ export async function capture(generation,apply,notice){
     if(closed){await send({action:"end",token:result.token});return;}
     lease=result.token;
     if(!valid())return abort();
-    pad.textContent="修飾キーを先に押し、主キーを押して離してください。";
+    pad.textContent=tr("keyboard.instructions");
     pad.focus();
     pad.onblur=()=>{if(!choice&&!closed)abort();};
     pad.onkeydown=e=>{
       if(!valid())return abort();
       if(held||choice||e.repeat||["Shift","Control","Alt"].includes(e.key))return;
       const next=candidate(e);
-      if(!next){pad.textContent="未対応または判別できない入力です。手動選択を利用してください。";return;}
+      if(!next){pad.textContent=tr("keyboard.unsupported");return;}
       held={code:e.code,next};
-      pad.textContent="主キーを離してください。";
+      pad.textContent=tr("keyboard.release");
     };
     pad.onkeyup=e=>{
       if(!held||held.code!==e.code||!valid())return;
@@ -113,7 +118,9 @@ export async function capture(generation,apply,notice){
     };
   }catch(e){
     abort();
-    notice(`直接登録を開始できませんでした：${e.message}`);
+    notice(tr("keyboard.captureFailed",{reason:e.message}));
   }
 }
 let serial=0;
+let pendingCapture=0;
+export const capturing=()=>pendingCapture>0;

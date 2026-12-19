@@ -53,6 +53,23 @@ fn main() {
     // Deliberately missing: rerun even for ref-only commits, packed refs,
     // untracked files, dirty -> clean, and changes in Git availability.
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    // The editor dictionaries are flat JSON, one entry per line. Only the
+    // three bootstrap labels are needed before session authentication.
+    let mut labels = String::from("const entryLabels={");
+    for lang in ["ja", "en"] {
+        let dictionary = fs::read_to_string(format!("src/webui/{lang}.json")).unwrap();
+        labels.push_str(&format!("{lang}:{{"));
+        for key in ["connecting", "connectionFailed", "title"] {
+            let prefix = format!("\"entry.{key}\":");
+            let value = dictionary
+                .lines()
+                .find_map(|l| l.trim().strip_prefix(&prefix))
+                .expect("missing bootstrap label");
+            labels.push_str(&format!("{key}:{},", value.trim_end_matches(',')));
+        }
+        labels.push_str("},");
+    }
+    fs::write(out.join("entry-dictionary.js"), labels + "};\n").unwrap();
     println!(
         "cargo:rerun-if-changed={}",
         out.join("always-check-git").display()

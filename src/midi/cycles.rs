@@ -60,6 +60,9 @@ pub(super) fn check_cycles(
     for (i, d) in m.inputs.iter().enumerate() {
         if let Some(path) = cycles.get(&d.id) {
             return Err(chainhub::config::ConfigError {
+                detail: Some(Box::new(
+                    serde_json::json!({"code":"dispatch.cycle","args":{"path":path}}),
+                )),
                 path: format!("midi.inputs[{i}].route"),
                 reason: format!("Pass Through の循環：{path}。転送先を変更してください"),
                 related_triggers: vec![],

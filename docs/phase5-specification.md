@@ -1,5 +1,102 @@
 # ChainHub Phase 5 基本仕様書
 
+v0.2.6 Approved｜正式承認日 2026年12月20日｜Phase 5-G++
+
+改訂履歴：従前の承認版にP5-24～33、S24～33、D24～33、V13-24～33を追加。既存ID・受け入れ条件を維持。
+Advisor PASS、人間のA案採用により第2段階、Q1～Q6、辞書・用語、保持API、限定応答追加、language、管理4文書と第3段階の実装・実装中検証を承認。
+審査原本：`ChainHub-Phase5-G-Plus-Plus-Stage2-i18n-Final-Draft-Advisor.zip`（SHA-256 `A33B87DF887B34D0963EC5A5FC4D5EDD2C3595A756F14929532E3017F0D24145`）。本文中のCSV・補足資料は同ZIP内。第4段階正式検証、新RC、Git反映、公開には別途承認を要する。
+
+## Phase 5-G++ WebUI国際化
+
+5-G+条件付き正式受け入れ後、5-Hの前に挿入する。基準は1.0.0-rc.2 Full／Trial、6b79d223f5a8e8128ce03651520d8e4920e5102a。従前の5-G+の承認記述は当時の範囲に限定。従来の5-H以降の条件に本工程の受け入れと別途進行承認を追加する。既存IDは維持。V12-15・V08・41I-D01 HOLD、MS-01・MS-02未確定、Trial疑似MIDI初期接続3秒の過去2件と従前の制約を継承。
+
+1. 現行調査、要求・設計、辞書、限定モック、管理4文書案と審査資料まで（Advisor PASS・人間受け入れ済み）。
+2. Q1～Q6・英語表記・V13方針を反映（正式受け入れ済み）。
+3. 着手承認済み。承認範囲の共通WebUI・辞書・必要最小限のバックエンド実装と実装中検査。
+4. 共同確認、正式V13、変更影響回帰。修正時は影響部分を再確認。
+5. 別承認後に新RC両版（1.0.0-rc.3候補）生成・照合、最終レビュー、人間の正式受け入れ。旧RCを保護。公開は別承認。
+
+### S24　初期言語
+
+jaとenに対応。明示選択を優先し、未選択時はブラウザの第1優先言語の主言語がjaのとき日本語、その他・判定不能は英語。
+
+### S25　言語選択
+
+通常幅はAbout右、狭幅はタイトル右。地球儀・現在言語・展開印と選択中のチェックマークを表示。日本語／English、国旗なし。長い版情報は次行。既存共通デザインを維持。
+
+### S26　保持
+
+明示言語を独立したUI環境設定で同一WindowsユーザーのFull／Trial間に保持。動的ポート変更・再起動でも利用し、製品設定・保存適用・世代・revisionとは分離。競合・破損・失敗時に原本を保護し結果不明を照合。
+
+### S27　編集保護
+
+未保存編集、入力・エラー、カテゴリ・登録・選択、Action順・Loop階層、保存状態、OBS資格情報、MIDI候補と失効条件を保持。展開・スクロールも可能な限り保持。切替による設定再取得、自動保存・適用、破棄、Chain停止、通信・監視・Trial残時間への干渉を禁止。
+
+### S28　辞書
+
+共通画面・日英の意味キーと名前付き変数、全文と単複・単位に対応。欠落を明示。承認済み機能名と用語15件を維持し、HotkeyとCapture、管理記録解除とポート削除、Trialの新規実行開始制限を区別する。
+
+### S29　表示範囲
+
+全タブ、Action・Trigger全種、Settings、Diagnostics、About、Trial、例外・空状態・確認・入力補助・アクセシビリティ・接続前を対象とする。 OSCカタログは既存11分類・112件を両言語で検索・表示。
+
+### S30　診断
+
+既存の状態識別値を優先。表示文字列で動作を決めず、不足時だけ後方互換の識別子を追加。既存フィールド・成否・HTTP・要求形式・保存形式の意味を維持。未知値から許可・成功を推定せず、言語別概要と既存の安全な外部原文を表示する。
+
+### S31　非翻訳
+
+利用者入力、機器・対象名、固有ポート、OSC Address、外部エラー、生ログ、識別値を変更しない。トレイ英語維持、説明書は5-H。 新規・複製時の既定名のみ操作時の言語で生成。作成後は利用者データとして固定。
+
+### S32　レイアウトと時間
+
+既存デザインを保ち、長文・狭幅・拡大・言語属性に対応。Waitの範囲・精度・換算条件は現行維持。
+
+### S33　検査・回帰
+
+辞書と表示の整合、承認英語、設定互換性、安全性、動作非干渉を検証する。
+
+## 用語・英文（承認済み）
+
+|日本語|English|キー|
+|---|---|---|
+|保存・適用|Save and apply|save.commit|
+|保存済み・適用済み|Saved and applied|save.success|
+|保存済み・未適用|Saved, not applied|save.pending|
+|再適用|Reapply|save.reapply|
+|設定を再取得|Fetch configuration|save.fetch|
+|変更を破棄|Discard changes|save.discard|
+|ホットキー|Hotkey|keyboard.hotkey|
+|直接登録|Capture hotkey|keyboard.capture|
+|主キー|Main key|keyboard.mainKey|
+|管理のみ解除|Remove management record|loopback.removeRecord|
+|隔離中|Quarantined|midi.state.quarantined|
+|結果不明|Outcome unknown|common.outcomeUnknown|
+|仮想MIDIポート|Virtual MIDI ports|loopback.ports|
+|取消|Cancel|dialog.cancel|
+|閉じる|Close|dialog.close|
+
+英語はsentence case。日本語の「管理のみ解除…」は確認が続く既存の省略記号を保持。ボタン文、進行状況、完了、失敗、結果不明は別キー。Action Chains、Action Chain、Action、Triggers、Trigger、Settings、Keyboard、OSC、MIDI、OBS、Loop、Call Chain、Stop All Chains、Wait、Input Argument、Fixed Value、Loop Index、Full Edition、Trial Edition、Aboutを維持する。保存操作の説明には実際のボタン名を使用。「設定を再取得」はWebUIのFetch configuration、トレイのReload Configurationは別操作。CloseとCancel、全タブのDiscard changesを区別。
+
+#### 誤操作防止の重点差分
+
+- Shortcut / Record shortcut → Hotkey / Capture hotkey。進行中はCapturing a hotkey、選択確定はFinish capture、終了処理はFinishing capture…、開始失敗はCould not start capture、監視停止はNo enabled hotkeys (monitoring stopped)。通常入力や他アプリのshortcutsと、OBSのRecordingは対象外。最大30秒のKeyboard Trigger受付停止、パスワード入力中の発火、左右修飾キーの扱い、重複制限を維持。Finish captureは編集案への反映に限定。
+- `releaseAbsent` は管理記録を解除して自動再作成を終了し、Windows上のポートには操作しない。`remove` はポートを削除し他の利用者やアプリに影響し得る。両者の準備・確認・処理中を別キーにした。結果不明時は完了表示や再発行をしない。
+- Trial：「Starting new Chain executions is disabled. Running Chains and MIDI forwarding continue.」作成や編集を制限する意味を含めない。
+- 送信APIの成功は受信側処理や発音の確認を含まない。Note OnのVelocity 0は送信と照合で意味を区別。ActionのStop All Chainsは他の実行を停止し自身の後続は継続。保存・適用前は実行中の全Chain停止、対象の手動接続解除、破棄・再取得前は全タブの未保存変更への影響を明記。
+
+#### Q4 自動命名
+
+`name.chain` は新しいChain／New Chain、`name.trigger` は新しいTrigger／New Trigger、`name.copy` は `{name} のコピー`／`Copy of {name}`。日本語の空白は現行app.js:1152に合わせた。app.js:1159–1166の新規作成と既存のTrigger複製処理で一度だけ生成。UUID、現行の採番・重複判定、Trigger複製時の無効化、入力選択、参照を維持。Chainの複製操作を追加しない。既存の名称、複製の元名、機器名、OBS対象、入力済みテキストは再翻訳しない。
+
+#### キーと合成
+
+キーを平坦な固定IDとして扱う。原文変更による再採番、表示文からの逆引き、テンプレートへのHTML差し込みは禁止。`actions.one/other` と `loop.repetitions.one/other` は英語で1のみone。0を含む残りはother、一覧の0件はsidebar.noActions。日本語は助数詞を含める。数値の隣に名詞を置かないカウントは「Matches: {matches} / {total}」の形式。`wait.hours/minutes/seconds` と時間・音量などの単位は不変化。Loopの範囲単位は日英それぞれのフィールド表示で扱う。
+
+複合表示は文単位で組む。MIDI送信はNote OnのときだけzeroVelocityをapiSuccessの前に付け、照合はrulesと該当時のzeroVelocity、Keyboardはreservedとmatching、ChainはmultipleSources・midiInputs・oscInputs、Pass Throughはfilterかforwardの後にevaluation、変換は該当する丸め方・範囲・型不一致を順に示す。空の節は区切りごと省く。OBSや状態表示はenumで各文を選択する。`sites.csv`に残るp番号と元式は旧抽出証跡に限る。
+
+## 従前の承認内容（以下の版・工程状況は改訂前の記録）
+
 v0.2.4 Approved｜正式承認日：2026年12月19日｜5-G+ 第3段階正式完了・第4段階実装着手承認
 
 Advisor最終差分レビューPASS。人間が14要求・最終設計、共通アイコンv1.1、共通選択表示A案、Keyboard簡素化、トレイ最終デザインと本版を正式承認。審査原本 `ChainHub-Phase5-G-Plus-Draft-v0.2.4-Stage3-Keyboard-Selection-Advisor.zip`（SHA-256 `26513EA3EB839137B9C6CB36C96837D8479BD7782830C28921A80EB1714CF4B8`）。第4段階は4-A～4-Eの製品実装・実装中検証まで。第5～7段階、新RC、5-H、公開は別承認。

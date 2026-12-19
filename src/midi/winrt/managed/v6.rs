@@ -79,10 +79,7 @@ impl Error {
                 "MIDI の登録・方向・重複を確認してください。",
             ),
             Self::Config(e) => {
-                return (
-                    422,
-                    json!({"saved":false,"applied_generation":null,"error":"validation","path":e.path,"related_triggers":e.related_triggers,"message":e.reason}),
-                );
+                return (422, e.public_error());
             }
             Self::Save => (
                 500,

@@ -49,6 +49,27 @@ pub enum Failure {
 }
 
 impl Failure {
+    pub fn detail(self) -> serde_json::Value {
+        use serde_json::json;
+        let code = match self {
+            Self::InvalidEndpoint => "obs.endpoint",
+            Self::Protect => "obs.protect",
+            Self::InvalidBlob | Self::Unprotect => "obs.decrypt",
+            Self::PasswordRequired => "obs.password",
+            Self::Unsupported => "obs.protocol",
+            Self::Malformed => "obs.malformed",
+            Self::Transport => "obs.transport",
+            Self::Close(code) => return json!({"code":"obs.close","args":{"code":code}}),
+            Self::Timeout => "obs.timeout",
+            Self::TooLarge => "obs.too_large",
+            Self::NotReady => "obs.not_ready",
+            Self::Full => "obs.full",
+            Self::Cancelled => "obs.cancelled",
+            Self::Lost => "obs.lost",
+            Self::Status(code) => return json!({"code":"obs.status","args":{"code":code}}),
+        };
+        json!({"code":code})
+    }
     pub fn description(self) -> &'static str {
         match self {
             Self::InvalidEndpoint => "接続先不正",
@@ -204,6 +225,19 @@ pub enum Outcome {
     Unsent(Failure),
     ReadFailed(Failure),
     Unknown(Failure),
+}
+impl Outcome {
+    pub fn detail(self) -> serde_json::Value {
+        use serde_json::json;
+        let (outcome, failure) = match self {
+            Self::Unknown(e) => ("unknown", e),
+            Self::Unsent(e) => ("unsent", e),
+            Self::ReadFailed(e) => ("read_failed", e),
+            Self::Rejected(n) => ("rejected", Failure::Status(n)),
+            Self::Success => return json!({"reason":Failure::Malformed.detail()}),
+        };
+        json!({"outcome":outcome,"reason":failure.detail()})
+    }
 }
 
 pub struct Completion {

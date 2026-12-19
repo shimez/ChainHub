@@ -15,8 +15,16 @@
       <button id="status" class="plain push" aria-haspopup="dialog" title="最新の状態を取得して詳細を表示">状態取得中</button>
       <button id="refresh" class="mini">設定を再取得</button>
       <button id="about" class="mini" aria-haspopup="dialog">About</button>
+      <div id="language">
+        <button id="lang" class="mini" aria-expanded="false" aria-controls="opts"></button>
+        <div id="opts" hidden>
+          <button lang="ja" data-l="ja">日本語</button>
+          <button lang="en" data-l="en">English</button>
+        </div>
+      </div>
     </div>
     <div id="trial-note" class="wrap" role="status" hidden></div>
+    <div id="language-note" class="wrap" role="status" hidden><span></span> <button class="mini"></button></div>
     <nav class="wrap" aria-label="設定画面"></nav>
   </header>
   <div id="notice" class="wrap" role="alert" hidden></div>

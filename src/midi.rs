@@ -31,6 +31,22 @@ pub enum Outcome {
     Unknown,
     Cancelled,
 }
+impl Outcome {
+    pub fn diagnostic(self) -> serde_json::Value {
+        use serde_json::json;
+        let code = match self {
+            Self::Success => "dispatch.stale_success",
+            Self::Failed(n) => {
+                return json!({"code":"midi.send_failed","args":{"code":format!("{n:08X}")}});
+            }
+            Self::Disconnected => "midi.unsent",
+            Self::Expired => "midi.timeout",
+            Self::Unknown => "midi.unknown",
+            Self::Cancelled => "midi.canceled",
+        };
+        json!({"code":code})
+    }
+}
 impl std::fmt::Display for Outcome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {

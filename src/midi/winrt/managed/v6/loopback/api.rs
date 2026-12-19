@@ -82,10 +82,22 @@ impl Backend for Windows<'_> {
     }
 }
 fn error(status: u16, message: &str) -> (u16, Value) {
-    (
-        status,
-        json!({"message":message,"reason":message,"result":"held","availability":"unknown","tools":cli::availability(message),"nextAction":"refresh"}),
-    )
+    let mut data = json!({"message":message,"reason":message,"result":"held","availability":"unknown","tools":cli::availability(message),"nextAction":"refresh"});
+    let code = match message {
+        RECORD => Some("loopback.record"),
+        CONFLICT => Some("loopback.conflict"),
+        REFERENCED => Some("loopback.references"),
+        IN_USE => Some("loopback.in_use"),
+        NOT_RELEASED => Some("loopback.unconfirmed"),
+        USAGE_UNKNOWN => Some("loopback.usage_unknown"),
+        DELETE_UNKNOWN => Some("loopback.delete_unknown"),
+        _ if status == 400 => Some("loopback.request"),
+        _ => cli::diagnostic(message),
+    };
+    if let Some(code) = code {
+        data["detail"] = json!({"code":code});
+    }
+    (status, data)
 }
 fn accepted(id: Uuid) -> (u16, Value) {
     (202, json!({"operationId":id,"result":"running"}))
@@ -391,6 +403,7 @@ impl Midi {
         result["managementGeneration"] = json!(r.generation);
         result["revision"] = json!(disk.revision);
         if result.get("apply").is_some() {
+            result["detail"] = json!({"code":"loopback.reapply"});
             result["revision"] = json!(r.revision);
             result["owned"] = json!(true);
             result["availability"] = json!("available");
@@ -422,6 +435,7 @@ impl Midi {
         } else {
             result["availability"] = json!("held");
             result["reason"] = json!(CONFLICT);
+            result["detail"] = json!({"code":"loopback.conflict"});
             if removable(r, &seen, true) {
                 result["nextAction"] = json!("releaseAbsent")
             }

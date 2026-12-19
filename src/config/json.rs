@@ -78,7 +78,7 @@ impl<'a> Object<'a> {
         let raw = self
             .fields
             .remove(key)
-            .ok_or_else(|| ConfigError::new(&path, "missing field"))?;
+            .ok_or_else(|| ConfigError::new(&path, "missing field").coded("validation.required"))?;
         Ok(Node {
             text: raw.get(),
             path,
@@ -89,10 +89,10 @@ impl<'a> Object<'a> {
     }
     fn finish<T>(self, value: T) -> Result<T, ConfigError> {
         if let Some(key) = self.fields.keys().next() {
-            return Err(ConfigError::new(
-                format!("{}.{key}", self.path),
-                "unknown field",
-            ));
+            return Err(
+                ConfigError::new(format!("{}.{key}", self.path), "unknown field")
+                    .coded("validation.unknown_field"),
+            );
         }
         Ok(value)
     }
@@ -111,12 +111,19 @@ fn value(node: Node) -> Result<Value, ConfigError> {
                 .parse::<f32>()
                 .ok()
                 .and_then(FiniteF32::new)
-                .ok_or_else(|| ConfigError::new(n.path, "expected a finite Float32 number"))?;
+                .ok_or_else(|| {
+                    ConfigError::new(n.path, "expected a finite Float32 number")
+                        .coded("validation.finite_float")
+                })?;
             Value::Float32(float)
         }
         "string" => Value::String(n.read()?),
         "bool" => Value::Bool(n.read()?),
-        _ => return Err(ConfigError::new(tag.path, "unknown value type")),
+        _ => {
+            return Err(
+                ConfigError::new(tag.path, "unknown value type").coded("validation.unknown_type")
+            );
+        }
     };
     o.finish(v)
 }
@@ -130,8 +137,10 @@ fn number(o: &mut Object, key: &str, kind: Kind) -> Result<Number, ConfigError> 
             .ok()
             .and_then(FiniteF32::new)
             .map(Number::Float)
-            .ok_or_else(|| ConfigError::new(n.path, "有限の Float32 が必要です")),
-        Kind::Bool => Err(ConfigError::new(n.path, "数値型が必要です")),
+            .ok_or_else(|| {
+                ConfigError::new(n.path, "有限の Float32 が必要です").coded("validation.finite")
+            }),
+        Kind::Bool => Err(ConfigError::new(n.path, "数値型が必要です").coded("validation.numeric")),
     }
 }
 
@@ -161,11 +170,18 @@ fn conversion(node: Node, target: Target) -> Result<Conversion, ConfigError> {
                     "at_least" => Test::AtLeast {
                         threshold: number(&mut o, "threshold", from)?,
                     },
-                    _ => return Err(ConfigError::new(test.path, "unknown Bool test")),
+                    _ => {
+                        return Err(ConfigError::new(test.path, "unknown Bool test")
+                            .coded("validation.bool_test"));
+                    }
                 },
             }
         }
-        _ => return Err(ConfigError::new(tag.path, "unknown conversion")),
+        _ => {
+            return Err(
+                ConfigError::new(tag.path, "unknown conversion").coded("validation.conversion")
+            );
+        }
     };
     o.finish(
         Conversion::new(from, to, rule, target)
@@ -193,20 +209,49 @@ pub fn preview(input: &str) -> Result<serde_json::Value, ConfigError> {
             let (_, min, max) = message
                 .send_fields()
                 .find(|(name, ..)| *name == key)
-                .ok_or_else(|| ConfigError::new("field", "unknown MIDI parameter"))?;
+                .ok_or_else(|| {
+                    ConfigError::new("field", "unknown MIDI parameter")
+                        .coded("validation.midi_field")
+                })?;
             Target::Midi(min, max)
         }
-        _ => return Err(ConfigError::new("target", "unknown target")),
+        _ => return Err(ConfigError::new("target", "unknown target").coded("validation.target")),
     };
     let plan = conversion(o.take("convert")?, target)?;
     let sample = o.take("sample")?;
     o.finish(())?;
     let Ok(sample) = value(sample) else {
-        return Ok(serde_json::json!({"failure":"仮入力の型・数値を確認してください"}));
+        return Ok(
+            serde_json::json!({"failure":"仮入力の型・数値を確認してください","failure_detail":{"code":"conversion.sample"}}),
+        );
     };
     Ok(match plan.apply(&sample) {
         Ok((result, clamped)) => serde_json::json!({"result":result,"clamped":clamped}),
-        Err(reason) => serde_json::json!({"failure":reason}),
+        Err(reason) => {
+            // Conversion returns a closed set of static reasons. Keep the original
+            // failure for older editors. Never classify arbitrary input strings.
+            let code = match reason {
+                "Bool が必要です" => "conversion.bool",
+                "Bool 判定は数値から Bool への変換です" => "conversion.boolean",
+                "入力の最大値は最小値より大きくしてください" => {
+                    "conversion.bounds"
+                }
+                "Cast の型の組み合わせが不正です" => "conversion.cast",
+                "Float32 の範囲外です" => "conversion.float_range",
+                "入力型が一致しません" => "conversion.input",
+                "Int32 の範囲外です" => "conversion.int_range",
+                "Loop: Int32 1～10000" => "conversion.loop",
+                "MIDI: Int32 の許容範囲外です" => "conversion.midi",
+                "数値の出力型が必要です" => "conversion.numeric",
+                "操作に対応していない出力型です" => "conversion.output",
+                "入力範囲外です（Error）" => "conversion.outside",
+                "音量の許容範囲外です" => "conversion.volume_range",
+                "音量は Float32 が必要です" => "conversion.volume_type",
+                "Wait: Int32 1～3600000 ms" => "conversion.wait",
+                _ => return Ok(serde_json::json!({"failure":reason})),
+            };
+            serde_json::json!({"failure":reason,"failure_detail":{"code":code}})
+        }
     })
 }
 
@@ -226,7 +271,11 @@ fn source(node: Node, target: Target) -> Result<ValueSource, ConfigError> {
                 None
             },
         },
-        _ => return Err(ConfigError::new(tag.path, "unknown value source")),
+        _ => {
+            return Err(
+                ConfigError::new(tag.path, "unknown value source").coded("validation.source")
+            );
+        }
     };
     o.finish(s)
 }
@@ -254,6 +303,7 @@ fn condition(node: Node) -> Result<Match, ConfigError> {
                             &node.path,
                             "未対応のキー・予約操作、または修飾キーの重複です",
                         )
+                        .coded("validation.key")
                     })?;
             Match::Keyboard(hotkey)
         }
@@ -279,7 +329,10 @@ fn condition(node: Node) -> Result<Match, ConfigError> {
                         (v, v)
                     }
                     "range" => (c.read("min")?, c.read("max")?),
-                    _ => return Err(ConfigError::new(op.path, "unknown MIDI condition")),
+                    _ => {
+                        return Err(ConfigError::new(op.path, "unknown MIDI condition")
+                            .coded("validation.condition"));
+                    }
                 };
                 if min < lo || max > hi || min > max {
                     return Err(ConfigError::new(
@@ -301,7 +354,7 @@ fn condition(node: Node) -> Result<Match, ConfigError> {
                 conditions,
             })
         }
-        _ => return Err(ConfigError::new(tag.path, "unknown match mode")),
+        _ => return Err(ConfigError::new(tag.path, "unknown match mode").coded("validation.mode")),
     };
     o.finish(m)
 }
@@ -346,7 +399,11 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
         "call_chain" => Action::CallChain {
             chain_id: ChainId(uuid(o.take("chain_id")?)?),
         },
-        _ => return Err(ConfigError::new(tag.path, "unknown action kind")),
+        _ => {
+            return Err(
+                ConfigError::new(tag.path, "unknown action kind").coded("validation.action")
+            );
+        }
     };
     o.finish(action)
 }
@@ -359,9 +416,14 @@ fn fixed_name(node: Node) -> Result<obs::FixedName, ConfigError> {
             return Err(ConfigError::new(
                 &node.path,
                 "OBS操作対象名の入力引数指定は廃止されました。旧版等で固定名称に修正してください。",
-            ));
+            )
+            .coded("validation.dynamic_obs"));
         }
-        _ => return Err(ConfigError::new(tag.path, "expected fixed OBS name")),
+        _ => {
+            return Err(
+                ConfigError::new(tag.path, "expected fixed OBS name").coded("validation.fixed_obs")
+            );
+        }
     }
     let name = value(o.take("value")?)?;
     o.finish(
@@ -386,7 +448,10 @@ fn obs_action(o: &mut Object<'_>) -> Result<ObsAction, ConfigError> {
                         enabled: source(o.take("enabled")?, Target::State)?,
                     },
                     "toggle" => obs::Visibility::Toggle,
-                    _ => return Err(ConfigError::new(mode.path, "unknown visibility mode")),
+                    _ => {
+                        return Err(ConfigError::new(mode.path, "unknown visibility mode")
+                            .coded("validation.visibility"));
+                    }
                 },
             }
         }
@@ -429,6 +494,7 @@ fn obs_config(node: Node) -> Result<ObsConfig, ConfigError> {
             let n = o.take("password_dpapi")?;
             Some(crate::obs::Protected(n.read().map_err(|_| {
                 ConfigError::new(n.path, "expected protected string")
+                    .coded("validation.protected_string")
             })?))
         } else {
             None
@@ -503,10 +569,10 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
     .object()?;
     let schema_version = root.read("schema_version")?;
     if schema_version != 1 {
-        return Err(ConfigError::new(
-            "schema_version",
-            "unsupported schema version",
-        ));
+        return Err(
+            ConfigError::new("schema_version", "unsupported schema version")
+                .coded("validation.schema"),
+        );
     }
     let mut osc = root.take("osc")?.object()?;
     let mut rx = osc.take("receive")?.object()?;

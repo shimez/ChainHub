@@ -49,3 +49,4 @@
 タスクトレイ・その他,reload-config,refresh-cw,Reload Configuration,ディスク設定再読込（状態更新とは別）,svg/refresh-cw.svg
 タスクトレイ・その他,exit,power,Exit,アプリ終了,svg/power.svg
 タスクトレイ・その他,external-link,external-link,外部リンク,About等の固定リンク,svg/external-link.svg
+機能・ナビゲーション,language,globe,言語,WebUIヘッダーの言語選択,svg/globe.svg

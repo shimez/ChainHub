@@ -143,7 +143,8 @@ impl ObsAction {
                 ValueSource::LoopIndex => Err(ConfigError::new(
                     format!("{path}.{field}.source"),
                     "Loop Index unavailable for OBS",
-                )),
+                )
+                .coded("validation.obs_index")),
                 ValueSource::Fixed { value } => {
                     rule(value).map_err(|e| ConfigError::new(format!("{path}.{field}.value"), e))
                 }
@@ -160,13 +161,15 @@ impl ObsAction {
                     return Err(ConfigError::new(
                         format!("{path}.scene_name"),
                         "invalid container name",
-                    ));
+                    )
+                    .coded("validation.container"));
                 }
                 if *scene_item_id > 9_007_199_254_740_991 {
                     return Err(ConfigError::new(
                         format!("{path}.scene_item_id"),
                         "unsafe integer",
-                    ));
+                    )
+                    .coded("validation.unsafe_integer"));
                 }
                 if let Visibility::Set { enabled } = visibility {
                     check("enabled", enabled, &|v| boolean(v).map(drop))?;

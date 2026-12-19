@@ -1,0 +1,161 @@
+//! Per-Windows-user UI preference. Never touches configuration or the core.
+use super::*;
+use axum::http::HeaderMap;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::windows::fs::OpenOptionsExt,
+    path::Path,
+};
+use uuid::Uuid;
+
+#[derive(Deserialize, Serialize, Copy, Clone)]
+#[serde(rename_all = "lowercase")]
+enum Language {
+    Ja,
+    En,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Stored {
+    version: u8,
+    language: Language,
+    etag: Uuid,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    language: Language,
+    // Required even for the first write; only explicit null means "absent".
+    etag: serde_json::Value,
+}
+
+type Failure = (StatusCode, &'static str);
+const IO: Failure = (StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+const BAD: Failure = (StatusCode::UNPROCESSABLE_ENTITY, "storage_invalid");
+const UNKNOWN: Failure = (StatusCode::SERVICE_UNAVAILABLE, "outcome_unknown");
+const INVALID: Failure = (StatusCode::BAD_REQUEST, "request");
+fn error((status, reason): Failure) -> Response {
+    respond(status, json!({"error":reason}))
+}
+
+pub(super) async fn read(State(api): State<Api>) -> Response {
+    work(api, None).await
+}
+pub(super) async fn write(State(api): State<Api>, headers: HeaderMap, body: Bytes) -> Response {
+    let mut values = headers.get_all(header::CONTENT_TYPE).iter();
+    if !values
+        .next()
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"application/json"))
+        || values.next().is_some()
+    {
+        return error((StatusCode::UNSUPPORTED_MEDIA_TYPE, "content_type"));
+    }
+    let Ok(change) = serde_json::from_slice::<Selection>(&body) else {
+        return error(INVALID);
+    };
+    let expected = match change.etag {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) if Uuid::parse_str(&s).is_ok_and(|id| id.to_string() == s) => {
+            Some(s)
+        }
+        _ => return error(INVALID),
+    };
+    work(api, Some((change.language, expected))).await
+}
+type Change = Option<(Language, Option<String>)>;
+async fn work(api: Api, change: Change) -> Response {
+    let Ok(slot) = api.preferences.try_acquire_owned() else {
+        return error(IO);
+    };
+    let panic_result = if change.is_some() { UNKNOWN } else { IO };
+    match tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        access(&api.folder, change)
+    })
+    .await
+    .unwrap_or(Err(panic_result))
+    {
+        Ok(value) => respond(StatusCode::OK, value),
+        Err(e) => error(e),
+    }
+}
+fn load(path: &Path) -> Result<Option<Stored>, Failure> {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(IO),
+    };
+    let mut bytes = Vec::new();
+    file.take(1025).read_to_end(&mut bytes).map_err(|_| IO)?;
+    if bytes.len() > 1024 {
+        return Err(BAD);
+    }
+    let saved: Stored = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
+    if saved.version != 1 {
+        return Err(BAD);
+    }
+    Ok(Some(saved))
+}
+fn access(folder: &Path, change: Change) -> Result<serde_json::Value, Failure> {
+    let path = folder.join("ui-preferences.json");
+    if change.is_none() && !path.try_exists().map_err(|_| IO)? {
+        return Ok(json!({"language":null,"etag":null}));
+    }
+    fs::create_dir_all(folder).map_err(|_| IO)?;
+    // A nonblocking exclusive handle serializes cooperating Full/Trial processes.
+    let _lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .share_mode(0)
+        .open(folder.join("ui-preferences.lock"))
+        .map_err(|_| IO)?;
+    let mut current = load(&path)?;
+    if let Some((language, expected)) = change {
+        if current.as_ref().map(|s| s.etag.to_string()) != expected {
+            return Err((StatusCode::CONFLICT, "conflict"));
+        }
+        let next = Stored {
+            version: 1,
+            language,
+            etag: Uuid::new_v4(),
+        };
+        let temp = folder.join(format!("ui-{}.tmp", next.etag));
+        let mut file = File::create_new(&temp).map_err(|_| IO)?;
+        let written = file
+            .write_all(&serde_json::to_vec(&next).map_err(|_| IO)?)
+            .and_then(|_| file.sync_all());
+        drop(file);
+        let result = written.and_then(|_| {
+            if current.is_some() {
+                fs::rename(&temp, &path)
+            } else {
+                // MoveFileW never overwrites a concurrent first creation.
+                use std::os::windows::ffi::OsStrExt;
+                let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+                let (from, to) = (wide(&temp), wide(&path));
+                if unsafe {
+                    windows_sys::Win32::Storage::FileSystem::MoveFileW(from.as_ptr(), to.as_ptr())
+                } == 0
+                {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Ok(())
+                }
+            }
+        });
+        if let Err(e) = result {
+            let _ = fs::remove_file(temp);
+            return Err(if e.kind() == io::ErrorKind::AlreadyExists {
+                (StatusCode::CONFLICT, "conflict")
+            } else {
+                IO
+            });
+        }
+        current = Some(next);
+    }
+    Ok(json!({"language":current.as_ref().map(|s|s.language),"etag":current.map(|s|s.etag)}))
+}

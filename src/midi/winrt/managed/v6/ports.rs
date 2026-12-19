@@ -194,6 +194,7 @@ impl Editor {
                 return Err(Error::Discovery(issue));
             };
             first["warning"] = json!(issue.description().2);
+            first["warning_code"] = json!(issue.description().1);
         }
         Ok(Value::Array(list))
     }
@@ -402,26 +403,26 @@ impl Editor {
                 let ble=matches!(binding,Binding::Auto(k) if k.ble());
                 let bt=s.inventory.get(Source::Bluetooth);
                 let isolated=lane.recovery==Recovery::Unconfirmed||ble&&bt.recovery==Recovery::Unconfirmed;
-                let state=if isolated||lease.is_some_and(|l|l.quarantine.is_some()){"隔離中"}
-                    else if *binding==Binding::Reselect{"初回再選択が必要"}
-                    else if !self.active.raw.midi.enabled{"無効"}
+                let (state,state_code)=if isolated||lease.is_some_and(|l|l.quarantine.is_some()){("隔離中","quarantined")}
+                    else if *binding==Binding::Reselect{("初回再選択が必要","reselect")}
+                    else if !self.active.raw.midi.enabled{("無効","disabled")}
                     else if let Some(l)=lease{
-                        if l.invalid{"停止中"}else if self.active_stamp(s,d.id,direction(input)).is_some(){"接続済み"}else{"接続中"}
-                    }else if lane.fault.is_some()||ble&&bt.fault.is_some(){"接続失敗（監視）"}
+                        if l.invalid{("停止中","stopping")}else if self.active_stamp(s,d.id,direction(input)).is_some(){("接続済み","ready")}else{("接続中","connecting")}
+                    }else if lane.fault.is_some()||ble&&bt.fault.is_some(){("接続失敗（監視）","watch_failed")}
                     else if let Some(r)=s.retry.get(&d.id).filter(|r|r.fault.is_some()){
                         match r.fault.map(|f|f.reason){
-                            Some(super::super::Reason::Access)=>"接続失敗（アクセス権を確認）",
-                            Some(super::super::Reason::Busy)=>"占有中",
-                            _ if r.until.is_some()=>"接続失敗（再試行待ち）",
-                            _=>"接続失敗"
+                            Some(super::super::Reason::Access)=>("接続失敗（アクセス権を確認）","access_denied"),
+                            Some(super::super::Reason::Busy)=>("占有中","occupied"),
+                            _ if r.until.is_some()=>("接続失敗（再試行待ち）","retry_wait"),
+                            _=>("接続失敗","failed")
                         }
                     }
                     else if let Binding::Auto(k)=binding{match s.inventory.check(k){
-                        Some(Match::Offline)=>"Windows の接続復帰待ち",
-                        Some(Match::Ambiguous)=>"候補が複数",
-                        Some(Match::Review)=>"識別情報不足",
-                        _=>"未接続"
-                    }}else{"手動選択が必要"};
+                        Some(Match::Offline)=>("Windows の接続復帰待ち","windows_wait"),
+                        Some(Match::Ambiguous)=>("候補が複数","ambiguous"),
+                        Some(Match::Review)=>("識別情報不足","identity_missing"),
+                        _=>("未接続","disconnected")
+                    }}else{("手動選択が必要","manual")};
                 let name=lease.and_then(|l|self.port_name(s,&l.reg.key)).or_else(||match binding{
                     Binding::Auto(k) if s.inventory.check(k)==Some(Match::Available)=>self.port_name(s,k),
                     _=>None
@@ -434,7 +435,7 @@ impl Editor {
                     flow.peak=usage.map_or(0,|(_,peak)|peak);
                     flow
                 });
-                json!({"id":d.id,"state":state,"port":name,"connection":lease.map(|l|l.stamp.connection),
+                json!({"id":d.id,"state":state,"state_code":state_code,"port":name,"connection":lease.map(|l|l.stamp.connection),
                     "retry":matches!(binding,Binding::Auto(_))&&lease.is_none()&&!isolated,
                     "bluetooth":ble,
                     "input_used":usage.map(|(used,_)|used),"input_limit":input.then_some(crate::midi::CAP),
@@ -451,10 +452,12 @@ impl Editor {
                         format!("{:?} / {:?}{code}",f.stage,f.reason)
                     })})
             }).collect::<Vec<_>>();
-            json!({"devices":devices,"action_error":s.last_error,"generation":self.generation,"owners":s.leases.len(),
+            let mut status=json!({"devices":devices,"action_error":s.last_error,"generation":self.generation,"owners":s.leases.len(),
                 "trigger_peak":s.router.as_ref().map_or(0,|r|r.peak),"roots_lost":s.router.as_ref().map_or(0,|r|r.roots_lost),
                 "isolated":s.leases.values().filter(|l|l.quarantine.is_some()).count(),
-                "trigger_lost":s.drops.starts,"action_rejected":s.drops.action,"forward":s.drops.forward,"unknown":s.drops.forward_unknown})
+                "trigger_lost":s.drops.starts,"action_rejected":s.drops.action,"forward":s.drops.forward,"unknown":s.drops.forward_unknown});
+            if let Some(detail)=&s.last_detail{status["action_detail"]=detail.clone();}
+            status
         })
     }
     fn port_name<'a>(&'a self, s: &'a State, key: &Key) -> Option<&'a String> {

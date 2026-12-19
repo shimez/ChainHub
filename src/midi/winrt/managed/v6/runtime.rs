@@ -86,6 +86,7 @@ fn convert(e: Error) -> ApplyError {
         Error::Selection => ApplyError::Selection,
         Error::Request => ApplyError::Request,
         Error::Invalid => ApplyError::Invalid(ConfigError {
+            detail: Some(Box::new(json!({"code":"midi.registration"}))),
             path: "midi".into(),
             reason: "MIDI 登録を確認してください".into(),
             related_triggers: vec![],
@@ -129,8 +130,11 @@ impl Midi {
     pub fn diagnostics(&self, tx: tokio::sync::mpsc::Sender<String>) {
         self.h.edit(|s, _| s.diagnostics = Some(tx))
     }
-    pub fn diagnose(&self, message: String) {
-        self.h.edit(|s, _| s.last_error = Some(message))
+    pub fn diagnose(&self, message: String, detail: Value) {
+        self.h.edit(|s, _| {
+            s.last_error = Some(message);
+            s.last_detail = Some(detail)
+        })
     }
     pub fn submit(&self, request: Request, word: u32) -> Result<Receipt, &'static str> {
         let bytes = word.to_le_bytes();
@@ -244,13 +248,17 @@ impl Midi {
                     Err(_) => {
                         let data = fs::read(e.folder.join("config.json"))?;
                         let rev = startup::revision(&data)?;
-                        let reason = match Model::disk(&data) {
-                            Err(Error::Config(c)) if c.reason.contains("廃止") => {
-                                format!("{}: 廃止された設定です", c.path)
-                            }
-                            _ => "設定ファイルを読み込めません".into(),
+                        let (reason, detail) = match Model::disk(&data) {
+                            Err(Error::Config(c)) if c.obsolete() => (
+                                format!("{}: 廃止された設定です", c.path),
+                                json!({"code":"disk.obsolete","args":{"path":c.path}}),
+                            ),
+                            _ => (
+                                "設定ファイルを読み込めません".into(),
+                                json!({"code":"disk.read"}),
+                            ),
                         };
-                        json!({"format":FORMAT,"config":null,"applied":e.active.document(Some((&rev,e.salt))),"revision":rev,"generation":e.generation,"pending":true,"disk_error":reason})
+                        json!({"format":FORMAT,"config":null,"applied":e.active.document(Some((&rev,e.salt))),"revision":rev,"generation":e.generation,"pending":true,"disk_error":reason,"disk_detail":detail})
                     }
                 };
                 if !keyboard_v1 {
@@ -437,6 +445,7 @@ impl Midi {
             s.refresh_cycles();
             s.router = router;
             s.last_error = None;
+            s.last_detail = None;
             true
         });
         if applied {
@@ -473,6 +482,7 @@ impl Shared {
                 let report = supervisor::supervise(h.clone(), |_, _| unreachable!());
                 if !report.ports.is_empty() || !report.watchers.is_empty() {
                     h.edit(|s, _| {
+                        s.last_detail=Some(json!({"reason":{"code":"midi.release_pending","args":{"ports":format!("{:?}",report.ports),"watchers":format!("{:?}",report.watchers)}}}));
                         s.last_error = Some(format!(
                             "解放未確認: {:?} {:?}",
                             report.ports, report.watchers

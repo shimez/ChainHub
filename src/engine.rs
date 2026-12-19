@@ -101,8 +101,8 @@ pub struct Engine<'a> {
     settings: u64,
     wait_id: u64,
     pending_obs: Vec<PendingObs>,
-    pub obs_failure: Option<String>,
-    pub obs_cancel: Option<String>,
+    pub obs_failure: Option<(String, Option<serde_json::Value>)>,
+    pub obs_cancel: Option<(String, obs::Outcome)>,
 }
 
 impl<'a> Engine<'a> {
@@ -190,7 +190,13 @@ impl<'a> Engine<'a> {
         })
         .await
     }
-    fn obs_error(&mut self, run: &Run<'_>, log: &mut Log, reason: impl fmt::Display) {
+    fn obs_error(
+        &mut self,
+        run: &Run<'_>,
+        log: &mut Log,
+        outcome: Option<serde_json::Value>,
+        reason: impl fmt::Display,
+    ) {
         let Action::Obs(action) = &run.current.actions[run.current.pc] else {
             unreachable!()
         };
@@ -202,10 +208,13 @@ impl<'a> Engine<'a> {
             action.label()
         );
         self.event(log, "ERROR", run, &text);
-        self.obs_failure = Some(format!(
-            "{text} chain={:?} action={}",
-            run.current.chain,
-            fmt::from_fn(|f| run.current.position(&run.parents, f))
+        self.obs_failure = Some((
+            format!(
+                "{text} chain={:?} action={}",
+                run.current.chain,
+                fmt::from_fn(|f| run.current.position(&run.parents, f))
+            ),
+            outcome,
         ));
     }
     pub fn finish_obs(
@@ -234,7 +243,12 @@ impl<'a> Engine<'a> {
         // The ticket is one-shot. A mismatched terminal on this exact ticket
         // cannot be retried; fail closed rather than leaving a stranded run.
         if !matches {
-            self.obs_error(&run, log, "terminal correlation mismatch");
+            self.obs_error(
+                &run,
+                log,
+                Some(serde_json::json!({"reason":{"code":"obs.correlation"}})),
+                "terminal correlation mismatch",
+            );
         } else if done.outcome == obs::Outcome::Success
             && done.request.is_some_and(|(_, kind)| kind == action.label())
         {
@@ -250,6 +264,7 @@ impl<'a> Engine<'a> {
             self.obs_error(
                 &run,
                 log,
+                Some(done.outcome.detail()),
                 format_args!(
                     "connection={} wait={} request={:?} stage={:?} {:?} {}",
                     done.generation,
@@ -262,7 +277,7 @@ impl<'a> Engine<'a> {
             );
         }
     }
-    fn cancel_obs(&self, run: &Run<'_>, log: &mut Log) -> Option<String> {
+    fn cancel_obs(&self, run: &Run<'_>, log: &mut Log) -> Option<(String, obs::Outcome)> {
         if let Phase::Obs(_, key, generation, cancel) = &run.phase
             && let Some(result) = cancel.stop()
         {
@@ -281,11 +296,14 @@ impl<'a> Engine<'a> {
                 action.label()
             );
             self.event(log, "INFO", run, &text);
-            return Some(format!(
-                "{text} root={} run={} action={}",
-                key.chain,
-                key.run,
-                fmt::from_fn(|f| run.current.position(&run.parents, f))
+            return Some((
+                format!(
+                    "{text} root={} run={} action={}",
+                    key.chain,
+                    key.run,
+                    fmt::from_fn(|f| run.current.position(&run.parents, f))
+                ),
+                result,
             ));
         }
         None
@@ -314,21 +332,27 @@ impl<'a> Engine<'a> {
             .map(|k| k.0)
             .min()
     }
-    fn midi_error(&self, run: &Run<'_>, log: &mut Log, reason: impl fmt::Display) {
+    fn midi_error(
+        &self,
+        run: &Run<'_>,
+        log: &mut Log,
+        detail: serde_json::Value,
+        reason: impl fmt::Display,
+    ) {
         let message = format!(
             "MIDI · {}: {reason}",
             self.config.chain(run.current.chain).unwrap().name
         );
         self.event(log, "ERROR", run, &message);
         if let Some(m) = &self.midi {
-            m.diagnose(message)
+            m.diagnose(message,serde_json::json!({"chain":self.config.chain(run.current.chain).unwrap().name,"reason":detail}))
         }
     }
     fn cancel_midi(&self, run: &Run<'_>, log: &mut Log) {
         if let Phase::Midi(r) = &run.phase {
             let result = r.cancel();
             if !matches!(result, Outcome::Success | Outcome::Cancelled) {
-                self.midi_error(run, log, result);
+                self.midi_error(run, log, result.diagnostic(), result);
             }
         }
     }
@@ -367,6 +391,7 @@ impl<'a> Engine<'a> {
             self.midi_error(
                 &run,
                 log,
+                result.diagnostic(),
                 format_args!(
                     "{} (request={} output={} connection={})",
                     reason,
@@ -604,10 +629,15 @@ impl<'a> Engine<'a> {
             Action::Midi(action) => {
                 let word = match action.resolve(&run.input, run.current.index()) {
                     Ok(w) => w,
-                    Err(e) => return self.midi_error(&run, log, format_args!("未送信: {e}")),
+                    Err(e) => return self.midi_error(&run, log,serde_json::json!({"code":"dispatch.unsent","args":{"reason":e.to_string()}}), format_args!("未送信: {e}")),
                 };
                 let Some(m) = &self.midi else {
-                    return self.midi_error(&run, log, "MIDI無効");
+                    return self.midi_error(
+                        &run,
+                        log,
+                        serde_json::json!({"code":"dispatch.disabled"}),
+                        "MIDI無効",
+                    );
                 };
                 let output = action
                     .target(&self.config.config().midi)
@@ -629,16 +659,23 @@ impl<'a> Engine<'a> {
                         run.phase = Phase::Midi(r);
                         self.runs.insert(key.chain, run);
                     }
-                    Err(e) => self.midi_error(&run, log, format_args!("未送信: {e} ({output})")),
+                    Err(e) => self.midi_error(&run, log,serde_json::json!({"code":"dispatch.output_unsent","args":{"reason":e,"output":output.to_string()}}), format_args!("未送信: {e} ({output})")),
                 }
             }
             Action::Obs(action) => {
                 let op = match action.resolve(&run.input) {
                     Ok(op) => op,
-                    Err(e) => return self.obs_error(&run, log, format_args!("Unsent: {e}")),
+                    Err(e) => {
+                        return self.obs_error(&run, log, None, format_args!("Unsent: {e}"));
+                    }
                 };
                 let Some(client) = &self.obs else {
-                    return self.obs_error(&run, log, "Unsent: disabled");
+                    return self.obs_error(
+                        &run,
+                        log,
+                        Some(obs::Outcome::Unsent(obs::Failure::NotReady).detail()),
+                        "Unsent: disabled",
+                    );
                 };
                 let snap = client.snapshot();
                 self.wait_id = self
@@ -665,6 +702,7 @@ impl<'a> Engine<'a> {
                     Err(e) => self.obs_error(
                         &run,
                         log,
+                        Some(obs::Outcome::Unsent(e).detail()),
                         format_args!("Unsent: {e:?} {} {:?}", e.description(), snap.state),
                     ),
                 }

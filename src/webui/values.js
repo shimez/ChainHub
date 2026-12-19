@@ -1,8 +1,10 @@
+import {tr, htmlText, locale} from "./i18n.js";
+import {describe} from "./messages.js";
 import {preview} from "./config.js";
 
 export const variableIcon='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3Q-1 12 6 21M18 3Q25 12 18 21M9 9L15 15M15 9L9 15"/></svg>';
 const types={int32:"Int32",float32:"Float32",bool:"Bool"};
-const modes={cast:"Cast · 型変換",linear:"Linear · 範囲変換",bool:"Bool · 条件判定"};
+const modes=()=>({cast:tr("conversion.cast"),linear:tr("conversion.linear"),bool:tr("conversion.bool")});
 const numeric=["int32","float32"];
 
 export function waitTime({source,value}) {
@@ -12,15 +14,15 @@ export function waitTime({source,value}) {
   const hours=Math.floor(ms/3600000);
   const minutes=Math.floor(ms/60000)%60;
   const seconds=(ms%60000)/1000;
-  return (hours?`${hours}時間`:"")+(minutes?`${minutes}分`:"")+(seconds?`${seconds}秒`:"");
+  return [hours&&tr("wait.hours",{hours}),minutes&&tr("wait.minutes",{minutes}),seconds&&tr("wait.seconds",{seconds})].filter(Boolean).join(locale==="ja"?"":" ");
 }
 
 export function reference({v,unit}) {
   if (v.source==="Loop Index") return v.source;
   const f=v.convert;
-  if (!f) return `入力引数 #${v.index}`;
+  if (!f) return tr("value.argument",{index:v.index});
   const head=`#${v.index} · `;
-  if (f.kind==="linear") return head+`Linear ${f.in_min}～${f.in_max} → ${f.out_start}～${f.out_end}${unit}`;
+  if (f.kind==="linear") return head+tr("value.linear",{inMin:f.in_min,inMax:f.in_max,outStart:f.out_start,outEnd:f.out_end,unit:unit??""});
   if (f.kind==="bool") return head+"Bool "+(f.test==="nonzero"?"≠ 0":`≥ ${f.threshold}`);
   return head+`Cast ${types[f.from]} → ${types[f.to]}`;
 }
@@ -46,8 +48,8 @@ export function editValue(s,action,scope,esc,commit) {
   dialog.setAttribute("aria-labelledby","param-title");
   const q=selector=>dialog.querySelector(selector);
   const field=key=>q(`[data-fx="${key}"]`);
-  const options=[["Input Argument","入力引数"],...(scope?[["Loop Index","Loop Index"]]:[]),["Fixed Value","固定値"]];
-  const allowed=s.type==="bool" ? ["bool"] : s.type ? ["cast","linear"] : Object.keys(modes);
+  const options=[["Input Argument",tr("value.input")],...(scope?[["Loop Index","Loop Index"]]:[]),["Fixed Value",tr("value.fixed")]];
+  const allowed=s.type==="bool" ? ["bool"] : s.type ? ["cast","linear"] : Object.keys(modes());
   let source=s.v.source==="Fixed Value" ? "Input Argument" : s.v.source;
   let index=s.v.index, f=structuredClone(s.v.convert), trial, serial=0;
   function select(key,title,value,choices) {
@@ -59,39 +61,39 @@ export function editValue(s,action,scope,esc,commit) {
   }
   const box=(key,title,value)=>`<label>${title}<input aria-label="${title}" data-fx="${key}" autocomplete="off" value="${esc(value)}"></label>`;
   function settings() {
-    const mode=select("kind","値変換",f?.kind||"",[["","変換なし"],...allowed.map(k=>[k,modes[k]])]);
-    if (!f) return `<div class="conv"><div class="types">${mode}<small>引数をそのまま使用${s.type?` · ${types[s.type]} が必要`:""}</small></div></div>`;
-    let html=`<div class="types">${mode}${select("from","入力型",f.from,inputs(s,f.kind))}
-      <i>→</i>${select("to","出力型",f.to,outputs(s,f))}</div>`;
+    const mode=select("kind",tr("value.conversion"),f?.kind||"",[["",tr("value.none")],...allowed.map(k=>[k,modes()[k]])]);
+    if (!f) return `<div class="conv"><div class="types">${mode}<small>${s.type?htmlText("value.requires",{type:types[s.type]}):htmlText("value.passthrough")}</small></div></div>`;
+    let html=`<div class="types">${mode}${select("from",tr("value.from"),f.from,inputs(s,f.kind))}
+      <i>→</i>${select("to",tr("value.to"),f.to,outputs(s,f))}</div>`;
     if (f.kind==="linear") {
       html+=`<div class="range-map"><div class="pair">
-        ${box("in_min","入力の最小値",f.in_min)}<i>→</i>${box("out_start","出力の始点"+s.unit,f.out_start)}
-        ${box("in_max","入力の最大値",f.in_max)}<i>→</i>${box("out_end","出力の終点"+s.unit,f.out_end)}</div>
-        <div class="curve"><svg viewBox="0 0 140 66" aria-label="変換方向"><path d="M8 5V58H133M8 31H133M70 5V58" stroke="#385063" stroke-width="1"/><g></g></svg>
-        <button class="mini" data-swap>⇅ 出力を反転</button></div></div>
-        <div class="policy">${select("out_of_range","入力範囲外の動作",f.out_of_range||"error",[["error","Error · 失敗"],["clamp","Clamp · 端に固定"]])}
-        <small>${f.out_of_range==="clamp"?"入力を最小値・最大値に収めてから変換します。":"範囲外なら送信・実行せず、起点 Chain を終了します。"}</small></div>`;
+        ${box("in_min",tr("value.min"),f.in_min)}<i>→</i>${box("out_start",tr("value.start")+s.unit,f.out_start)}
+        ${box("in_max",tr("value.max"),f.in_max)}<i>→</i>${box("out_end",tr("value.end")+s.unit,f.out_end)}</div>
+        <div class="curve"><svg viewBox="0 0 140 66" aria-label="${htmlText("value.direction")}"><path d="M8 5V58H133M8 31H133M70 5V58" stroke="#385063" stroke-width="1"/><g></g></svg>
+        <button class="mini" data-swap>${htmlText("value.reverse")}</button></div></div>
+        <div class="policy">${select("out_of_range",tr("value.outside"),f.out_of_range||"error",[["error",tr("value.error")],["clamp",tr("value.clamp")]])}
+        <small>${f.out_of_range==="clamp"?tr("value.clampHint"):tr("value.errorHint")}</small></div>`;
     }
     if (f.kind==="bool") html+=`<div class="bool-test">
-      ${select("test","true になる条件",f.test,[["nonzero","非ゼロ · 0 以外"],["at_least","閾値以上 · ≥"]])}
-      ${f.test==="at_least"?box("threshold","閾値（同じ値を含む）",f.threshold):"<small>0 のときだけ false になります。</small>"}</div>`;
+      ${select("test",tr("value.condition"),f.test,[["nonzero",tr("value.nonzero")],["at_least",tr("value.atLeast")]])}
+      ${f.test==="at_least"?box("threshold",tr("value.threshold"),f.threshold):`<small>${htmlText("value.boolHint")}</small>`}</div>`;
     trial??=f.from==="bool"?"true":f.from==="float32"?"0.5":"64";
-    return `<div class="conv active">${html}<div class="example"><strong>プレビュー</strong>
-      ${f.from==="bool"?select("sample","仮入力",trial,["true","false"]):box("sample","仮入力",trial)}
+    return `<div class="conv active">${html}<div class="example"><strong>${htmlText("value.preview")}</strong>
+      ${f.from==="bool"?select("sample",tr("value.sample"),trial,["true","false"]):box("sample",tr("value.sample"),trial)}
       <i>→</i><output aria-live="polite"></output></div>
-      <small class="note">${f.from==="bool"?"false → 0、true → 1。":f.to==="int32"?"最も近い整数へ丸めます（±1.5 → ±2）。":f.to==="float32"?"Float32 の精度に丸めます。":""}
-      ${s.min!=null?`許容範囲：${s.min}～${s.max}${s.unit}。`:""} 入力型が異なる場合は失敗します。</small></div>`;
+      <small class="note">${f.from==="bool"?tr("value.boolean"):f.to==="int32"?tr("value.rounding"):f.to==="float32"?tr("value.float"):""}
+      ${s.min!=null?tr("value.range",{min:s.min,max:s.max,unit:s.unit}):""} ${htmlText("value.precision")}</small></div>`;
   }
   function draw(focus) {
-    dialog.innerHTML=`<div class="source-top"><h2 id="param-title">${variableIcon}${esc(action)} · ${esc(s.name)}</h2><small>値の指定</small></div>
-      <div class="pick-source"><div class="segments" role="group" aria-label="指定方法">${options.map(([id,label])=>
+    dialog.innerHTML=`<div class="source-top"><h2 id="param-title">${variableIcon}${esc(action)} · ${esc(s.name)}</h2><small>${htmlText("value.edit")}</small></div>
+      <div class="pick-source"><div class="segments" role="group" aria-label="${htmlText("value.source")}">${options.map(([id,label])=>
         `<button data-kind="${id}" aria-pressed="${id===source}">${label}</button>`).join("")}</div>
-      ${source==="Input Argument"?box("index","参照番号",index):""}</div>
+      ${source==="Input Argument"?box("index",tr("value.index"),index):""}</div>
       ${source==="Input Argument"?settings():source==="Loop Index"?
-        `<p class="hint">${scope?`Loop ${scope} の現在の反復番号を使います（1 始まり）。`:"参照範囲外です。指定方法を変更してください。"}</p>`:
-        `<p class="hint">動的指定を解除し、元の入力欄で値を直接編集します。</p>`}
+        `<p class="hint">${scope?tr("value.iteration",{path:scope}):tr("value.invalid")}</p>`:
+        `<p class="hint">${htmlText("value.clear")}</p>`}
       <div role="alert" class="fxerror" hidden></div>
-      <div class="row end"><button class="push cancel">取消</button><button class="primary commit">${source==="Fixed Value"?"固定値に戻す":"決定"}</button></div>`;
+      <div class="row end"><button class="push cancel">${htmlText("dialog.cancel")}</button><button class="primary commit">${source==="Fixed Value"?tr("value.useFixed"):tr("value.confirm")}</button></div>`;
     update();
     if (focus) q(focus)?.focus({preventScroll:true});
   }
@@ -119,18 +121,18 @@ export function editValue(s,action,scope,esc,commit) {
       error.hidden=false;
     }
     if (!/^[1-9]\d*$/.test(index)||index.length>20||BigInt(index)>18446744073709551615n)
-      return invalid("index","参照番号は 1 以上の整数で指定してください。");
+      return invalid("index",tr("value.invalidIndex"));
     if (!f) return;
     apply.disabled=true;
     try {
-      const {result,failure,clamped}=await preview(s.target,f,trial);
+      const {result,failure,failure_detail,clamped}=await preview(s.target,f,trial);
       if (serial!==request) return;
       apply.disabled=false;
       graph(!failure);
       if (failure) {
         out.className="failed";
         field("sample").setAttribute("aria-invalid","true");
-        out.textContent=failure;
+        out.textContent=describe(failure_detail,failure);
       } else {
         out.textContent=`${result.value}${s.unit}${clamped?" · Clamp":""}`;
         out.title=types[result.type];

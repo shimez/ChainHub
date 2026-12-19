@@ -37,3 +37,4 @@ Ch ICO,exe、通知領域・通知,main.rs:140-233; build.rs,既存ブランド�
 標準開閉印,診断・経路・出典・登録編集,source-sites.csvのsummary,標準維持（独自表示時はexpand / collapse）
 標準フォーム,選択矢印・チェック・検索等,field、input、select,標準維持
 サブメニュー印,Status Details,src/menu.rs:34,Windows標準維持
+language,WebUIヘッダーの言語選択,index.html／language.js,language

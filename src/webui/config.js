@@ -1,3 +1,5 @@
+import {tr} from "./i18n.js";
+import {apiMessage} from "./messages.js";
 // The editor keeps incomplete input as text. Only the core decides whether
 // a candidate is valid. Preserve integer tokens (including large OSC indices)
 // and Float32 spelling rather than rounding them through a JS Number.
@@ -17,29 +19,33 @@ export const loop = (count = fixed("Int32","2"), actions = []) => ({ kind:"Loop"
 // A choice is the fixed part of the wire shape plus its editable sources.
 // The two Boolean presets share a single stored operation.
 export const obsChoices = [];
+export function refreshChoices(){
+  obsChoices.length=0;
 function choice(label,operation,params = {},sources = {},preset) {
   obsChoices.push({label,operation,params,sources,preset});
 }
-choice("Program Scene · 切り替え","set_current_program_scene",{},{scene_name:"String"});
-for (const [container_type,title] of [["scene","シーン"],["group","グループ"]]) {
-  for (const [mode,label,preset] of [["set","表示","True"],["set","非表示","False"],["toggle","Toggle"]])
-    choice(`${title}内アイテム · ${label}`,"set_scene_item_visibility",{container_type,mode},preset ? {enabled:"Bool"} : {},preset);
+choice(tr("obs.operation.switchScene"),"set_current_program_scene",{},{scene_name:"String"});
+for (const [container_type,title] of [["scene",tr("obs.operation.scene")],["group",tr("obs.operation.group")]]) {
+  for (const [mode,label,preset] of [["set",tr("obs.operation.show"),"True"],["set",tr("obs.operation.hide"),"False"],["toggle","Toggle"]])
+    choice(tr("obs.operation.item",{container:title,operation:label}),"set_scene_item_visibility",{container_type,mode},preset ? {enabled:"Bool"} : {},preset);
 }
 const input = {input_name:"String"};
-choice("ミュート · 設定","set_input_mute",{},{...input,muted:"Bool"},"True");
-choice("ミュート · 解除","set_input_mute",{},{...input,muted:"Bool"},"False");
-choice("ミュート · Toggle","toggle_input_mute",{},input);
+choice(tr("obs.operation.mute"),"set_input_mute",{},{...input,muted:"Bool"},"True");
+choice(tr("obs.operation.unmute"),"set_input_mute",{},{...input,muted:"Bool"},"False");
+choice(tr("obs.operation.toggleMute"),"toggle_input_mute",{},input);
 for (const mode of ["absolute","relative"])
-  choice(`音量 · ${mode === "absolute" ? "絶対指定" : "相対指定"}`,"set_input_volume",{mode},{...input,volume_db:"Float32"});
+  choice(tr("obs.operation.volume",{mode:mode === "absolute" ? tr("obs.operation.absolute") : tr("obs.operation.relative")}),"set_input_volume",{mode},{...input,volume_db:"Float32"});
 for (const media_action of ["restart","stop","pause","play","next","previous"])
-  choice(`メディア · ${label(media_action)}`,"trigger_media_input_action",{media_action},input);
+  choice(tr(`obs.media.${media_action}`),"trigger_media_input_action",{media_action},input);
 for (const [key,title,verbs] of [
-  ["stream","配信",["start","stop"]],["record","録画",["start","stop","pause","resume"]],
-  ["virtual_cam","仮想カメラ",["start","stop","toggle"]],["replay_buffer","リプレイバッファ",["start","stop","toggle","save"]]
+  ["stream",tr("obs.operation.stream"),["start","stop"]],["record",tr("obs.operation.record"),["start","stop","pause","resume"]],
+  ["virtual_cam",tr("obs.operation.virtualCamera"),["start","stop","toggle"]],["replay_buffer",tr("obs.operation.replay"),["start","stop","toggle","save"]]
 ]) for (const verb of verbs) {
-  const name = {start:"開始",stop:"停止",pause:"一時停止",resume:"再開",toggle:"Toggle",save:"保存"}[verb];
-  choice(`${title} · ${name}`,`${verb}_${key}`);
+  const name = {start:tr("obs.operation.start"),stop:tr("obs.operation.stop"),pause:tr("obs.operation.pause"),resume:tr("obs.operation.resume"),toggle:"Toggle",save:tr("obs.operation.save")}[verb];
+  choice(tr("obs.operation.output",{target:title,operation:name}),`${verb}_${key}`);
 }
+}
+refreshChoices();
 export function obs(selected = "0", previous = {}) {
   const {params,sources,preset} = obsChoices[selected];
   const item = {kind:"OBS",selected};
@@ -58,12 +64,12 @@ function readObs(a) {
   const index = obsChoices.findIndex(c => c.operation === a.operation &&
     Object.entries(c.params).every(([key,v]) => a[key] === v) &&
     (!c.preset || c.preset === (state.value?.value === false ? "False" : "True")));
-  if (index < 0) throw new Error("未対応のOBS操作");
+  if (index < 0) throw new Error(tr("decode.obsOperation"));
   const item = obs(String(index));
   if (a.container_type) Object.assign(item,{scene_name:a.scene_name,scene_item_id:String(a.scene_item_id)});
   for (const key of Object.keys(obsChoices[index].sources)) {
     const v = a[key];
-    if (item[key].type === "String" && v.source !== "fixed") throw new Error("OBSの対象名は固定指定が必要です。");
+    if (item[key].type === "String" && v.source !== "fixed") throw new Error(tr("decode.fixedName"));
     item[key] = readSource(v,item[key]);
   }
   return item;
@@ -127,7 +133,7 @@ function readSource(v,initial = fixed()) {
       return source;
     }
     case "loop_index": return {...fixed(), source:"Loop Index"};
-    default: throw new Error(`未対応の値の指定：${v.source}`);
+    default: throw new Error(tr("decode.source",{source:v.source}));
   }
 }
 function readAction(a) {
@@ -149,12 +155,12 @@ function readAction(a) {
       if (dest) Object.assign(item, {override:true, ip:dest.ip, port:String(dest.port)});
       return item;
     }
-    default: throw new Error(`未対応のAction：${a.kind}`);
+    default: throw new Error(tr("decode.action",{kind:a.kind}));
   }
 }
 export function decode(config) {
   if (config.triggers.some(t=>!["midi","keyboard","exact","address_only"].includes(t.match.mode))) {
-    throw new Error("未対応のTriggerです。画面を再読み込みしてください。");
+    throw new Error(tr("decode.trigger"));
   }
   const {receive, default_destination:dest} = config.osc;
   return {
@@ -187,7 +193,7 @@ function numeric(s) {
   const n = Number(s);
   if (Number.isSafeInteger(n) && String(n) === s) return n;
   if (!Number.isInteger(n) && Number.isFinite(n)) return n;
-  throw new Error("数値を正確に保存するには最新のブラウザで開いてください。");
+  throw new Error(tr("decode.precision"));
 }
 function writeValue(arg) {
   const type = arg.type.toLowerCase();
@@ -219,7 +225,7 @@ function writeSource(arg) {
     case "Input Argument": return {source:"input_argument",index:numeric(arg.index),
       convert:arg.convert && writeConversion(arg.convert)};
     case "Fixed Value": return {source:"fixed",value:writeValue(arg)};
-    default: throw new Error(`未対応の値の指定：${arg.source}`);
+    default: throw new Error(tr("decode.source",{source:arg.source}));
   }
 }
 function writeAction(a) {
@@ -239,7 +245,7 @@ function writeAction(a) {
       kind:"osc",address:a.address,arguments:a.args.map(writeSource),
       destination_override:a.override ? {ip:a.ip,port:numeric(a.port)} : undefined
     };
-    default: throw new Error(`未対応のAction：${a.kind}`);
+    default: throw new Error(tr("decode.action",{kind:a.kind}));
   }
 }
 export const endpoint = o => ({enabled:o.enabled,ip:o.ip,port:numeric(o.port)});
@@ -280,22 +286,26 @@ export async function api(path, body, keyboard=false) {
     body, credentials:"omit", redirect:"error", cache:"no-store",keepalive:path==="keyboard/capture"
   });
   if (response.status === 401 || response.status === 403) {
-    throw new Error("認証できません。トレイの「Open WebUI」から開き直してください。");
+    throw new Error(tr("api.authentication"));
   }
-  if (response.status === 413) throw new Error("送信内容がWebUIの上限（2 MiB）を超えています。");
+  if (response.status === 413) throw new Error(tr("api.size"));
   if (keyboard && response.headers.get(capability)!=="keyboard_v1") {
-    throw new Error("Keyboard 対応を確認できません。製品と画面の版を確認して再読み込みしてください。");
+    throw new Error(tr("api.keyboardSupport"));
   }
   const result = JSON.parse(await response.text(), (key, value, context) => {
     if (key === "index" && typeof value === "number" && !Number.isSafeInteger(value)) {
-      if (!context?.source) throw new Error("大きな引数番号を扱えるブラウザで開いてください。");
+      if (!context?.source) throw new Error(tr("api.argumentSize"));
       return context.source;
     }
     return value;
   });
   if(keyboard && ((result.saved && !result.config) || [result.config,result.applied].some(c=>c && typeof c.keyboard?.enabled!=="boolean"))){
-    throw new Error("Keyboard 設定が欠落しています。再読み込みしてください。");
+    throw new Error(tr("api.keyboardMissing"));
   }
-  if (!response.ok) throw Object.assign(new Error(result.message || result.error),result);
+  if (!response.ok) {
+    const error=Object.assign(new Error(),result);
+    Object.defineProperty(error,"message",{get:()=>apiMessage(path,result)});
+    throw error;
+  }
   return result;
 }

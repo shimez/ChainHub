@@ -210,13 +210,34 @@ impl Default for RawConfig {
 
 #[derive(Debug, PartialEq)]
 pub struct ConfigError {
+    pub detail: Option<Box<serde_json::Value>>,
     pub path: String,
     pub reason: String,
     pub related_triggers: Vec<TriggerId>,
 }
 impl ConfigError {
+    pub fn obsolete(&self) -> bool {
+        self.detail
+            .as_ref()
+            .is_some_and(|v| v["code"] == "validation.dynamic_obs")
+    }
+    pub fn public_error(&self) -> serde_json::Value {
+        let mut data = serde_json::json!({"saved":false,"applied_generation":null,"error":"validation","path":self.path,"message":self.reason,"related_triggers":self.related_triggers});
+        if let Some(detail) = &self.detail {
+            data["detail"] = (**detail).clone();
+        }
+        data
+    }
+    fn with_detail(mut self, detail: serde_json::Value) -> Self {
+        self.detail = Some(Box::new(detail));
+        self
+    }
+    fn coded(self, code: &'static str) -> Self {
+        self.with_detail(serde_json::json!({"code":code}))
+    }
     pub(crate) fn new(path: impl Into<String>, reason: impl ToString) -> Self {
         Self {
+            detail: None,
             path: path.into(),
             reason: reason.to_string(),
             related_triggers: vec![],
@@ -232,26 +253,28 @@ impl std::error::Error for ConfigError {}
 
 fn check_address(address: &str, path: String) -> Result<(), ConfigError> {
     if !address.starts_with('/') || address.contains('\0') {
-        return Err(ConfigError::new(path, "expected / prefix and no NUL"));
+        return Err(
+            ConfigError::new(path, "expected / prefix and no NUL").coded("validation.address")
+        );
     }
     Ok(())
 }
 fn check_value(value: &Value, path: String) -> Result<(), ConfigError> {
     if matches!(value, Value::String(s) if s.contains('\0')) {
-        return Err(ConfigError::new(path, "OSC string contains NUL"));
+        return Err(ConfigError::new(path, "OSC string contains NUL").coded("validation.nul"));
     }
     Ok(())
 }
 fn check_name(name: &str, path: String) -> Result<(), ConfigError> {
     if name.trim().is_empty() {
-        return Err(ConfigError::new(path, "empty or blank name"));
+        return Err(ConfigError::new(path, "empty or blank name").coded("validation.name"));
     }
     Ok(())
 }
 
 fn check_loop_depth(depth: usize, path: &str) -> Result<(), ConfigError> {
     if depth >= 8 {
-        return Err(ConfigError::new(path, "Loop depth exceeds 8"));
+        return Err(ConfigError::new(path, "Loop depth exceeds 8").coded("validation.loop_depth"));
     }
     Ok(())
 }
@@ -290,6 +313,9 @@ impl RawConfig {
             .collect();
         if !related_triggers.is_empty() {
             return Err(ConfigError {
+                detail: Some(Box::new(
+                    serde_json::json!({"code":"validation.referenced","args":{"chain":id.0}}),
+                )),
                 path: "chains".into(),
                 reason: format!("referenced chain {}", id.0),
                 related_triggers,
@@ -321,21 +347,24 @@ impl RawConfig {
     pub fn validate(self) -> Result<ValidatedConfig, ConfigError> {
         self.midi.validate()?;
         if self.schema_version != 1 {
-            return Err(ConfigError::new(
-                "schema_version",
-                "unsupported schema version",
-            ));
+            return Err(
+                ConfigError::new("schema_version", "unsupported schema version")
+                    .coded("validation.schema"),
+            );
         }
         if self.obs.ip.is_unspecified() || self.obs.ip.is_multicast() || self.obs.ip.is_broadcast()
         {
-            return Err(ConfigError::new("obs.ip", "invalid OBS IPv4 address"));
+            return Err(
+                ConfigError::new("obs.ip", "invalid OBS IPv4 address").coded("validation.obs_ip")
+            );
         }
         let mut chains = HashMap::new();
         let mut edges = vec![Vec::new(); self.chains.len()];
         for (i, chain) in self.chains.iter().enumerate() {
             let p = format!("chains[{i}]");
             if chains.insert(chain.id, i).is_some() {
-                return Err(ConfigError::new(format!("{p}.id"), "duplicate chain UUID"));
+                return Err(ConfigError::new(format!("{p}.id"), "duplicate chain UUID")
+                    .coded("validation.chain_id"));
             }
             check_name(&chain.name, format!("{p}.name"))?;
             walk_actions(&chain.actions, &p, 0, &mut |action, p, depth| {
@@ -350,14 +379,16 @@ impl RawConfig {
                             return Err(ConfigError::new(
                                 format!("{p}.actions"),
                                 "empty Loop body",
-                            ));
+                            )
+                            .coded("validation.empty_loop"));
                         }
                         match count {
                             ValueSource::LoopIndex => {
                                 return Err(ConfigError::new(
                                     format!("{p}.count.source"),
                                     "Loop Index cannot specify Loop count",
-                                ));
+                                )
+                                .coded("validation.loop_count"));
                             }
                             ValueSource::Fixed { value } => {
                                 value
@@ -412,14 +443,17 @@ impl RawConfig {
         for (i, t) in self.triggers.iter().enumerate() {
             let p = format!("triggers[{i}]");
             if !ids.insert(t.id) {
-                return Err(ConfigError::new(
-                    format!("{p}.id"),
-                    "duplicate trigger UUID",
-                ));
+                return Err(
+                    ConfigError::new(format!("{p}.id"), "duplicate trigger UUID")
+                        .coded("validation.trigger_id"),
+                );
             }
             check_name(&t.name, format!("{p}.name"))?;
             if !chains.contains_key(&t.chain_id) {
                 return Err(ConfigError {
+                    detail: Some(Box::new(
+                        serde_json::json!({"code":"validation.unknown_chain","args":{"chain":t.chain_id.0}}),
+                    )),
                     path: format!("{p}.chain_id"),
                     reason: format!("unknown chain {}", t.chain_id.0),
                     related_triggers: vec![t.id],
@@ -427,12 +461,14 @@ impl RawConfig {
             }
             if let Match::Keyboard(key) = t.condition {
                 if self.keyboard.is_none() {
-                    return Err(ConfigError::new("keyboard", "Keyboard 設定が必要です"));
+                    return Err(ConfigError::new("keyboard", "Keyboard 設定が必要です")
+                        .coded("validation.keyboard"));
                 }
                 if t.enabled
                     && let Some(prior) = hotkeys.insert(key, t.id)
                 {
                     return Err(ConfigError {
+                        detail: Some(Box::new(serde_json::json!({"code":"validation.hotkey"}))),
                         path: format!("{p}.match"),
                         reason: "有効なホットキーが重複しています".into(),
                         related_triggers: vec![prior, t.id],
@@ -445,12 +481,16 @@ impl RawConfig {
                     return Err(ConfigError::new(
                         format!("{p}.match.input_id"),
                         "登録済みのMIDI入力を指定してください",
-                    ));
+                    )
+                    .coded("validation.midi_input"));
                 }
                 if t.enabled
                     && let Some(prior) = midi_seen.insert((filter, t.chain_id), t.id)
                 {
                     return Err(ConfigError {
+                        detail: Some(Box::new(
+                            serde_json::json!({"code":"validation.duplicate_trigger"}),
+                        )),
                         path: format!("{p}.match"),
                         reason: "duplicate enabled trigger".into(),
                         related_triggers: vec![prior, t.id],
@@ -471,6 +511,9 @@ impl RawConfig {
                     let prior = &self.triggers[other];
                     if prior.chain_id == t.chain_id && prior.condition == t.condition {
                         return Err(ConfigError {
+                            detail: Some(Box::new(
+                                serde_json::json!({"code":"validation.duplicate_trigger"}),
+                            )),
                             path: format!("{p}.match"),
                             reason: "duplicate enabled trigger".into(),
                             related_triggers: vec![prior.id, t.id],

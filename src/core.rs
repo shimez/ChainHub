@@ -21,9 +21,10 @@ use std::{
 use tokio::sync::{mpsc, watch};
 
 struct State {
+    phase_detail: Option<serde_json::Value>,
     obs: obs::Monitor,
-    obs_failure: Option<String>,
-    obs_cancel: Option<String>,
+    obs_failure: Option<(String, Option<serde_json::Value>)>,
+    obs_cancel: Option<(String, obs::Outcome)>,
     generation: u64,
     applied: Option<Arc<ValidatedConfig>>,
     phase: String,
@@ -35,6 +36,12 @@ struct State {
 
 #[derive(serde::Serialize)]
 pub struct Snapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase_detail: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    obs_failure_detail: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    obs_cancel_detail: Option<serde_json::Value>,
     obs: ObsStatus,
     obs_failure: Option<String>,
     obs_cancel: Option<String>,
@@ -56,6 +63,8 @@ pub struct ObsStatus {
     state: &'static str,
     generation: u64,
     reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason_detail: Option<serde_json::Value>,
     close_code: Option<u16>,
     retry_ms: Option<u128>,
     pub(super) credential_unavailable: bool,
@@ -88,6 +97,7 @@ impl ObsStatus {
             state,
             generation: snapshot.generation,
             reason: error.map(obs::Failure::description),
+            reason_detail: error.map(obs::Failure::detail),
             close_code: match error {
                 Some(obs::Failure::Close(code)) => Some(code),
                 _ => None,
@@ -132,6 +142,7 @@ impl Status {
                 generation: 0,
                 applied: None,
                 phase: "Starting".into(),
+                phase_detail: Some(serde_json::json!({"code":"phase.starting"})),
                 log_error: None,
                 last_log_error: None,
                 metrics: None,
@@ -146,7 +157,12 @@ impl Status {
         })
     }
     fn phase(&self, value: String) {
-        self.state.lock().unwrap().phase = value;
+        self.phase_with(value, None);
+    }
+    fn phase_with(&self, value: String, detail: Option<serde_json::Value>) {
+        let mut state = self.state.lock().unwrap();
+        state.phase = value;
+        state.phase_detail = detail;
         self.changed();
     }
     fn log_error(&self, e: Option<io::Error>) {
@@ -225,9 +241,12 @@ impl Status {
             .unwrap_or_default();
         Snapshot {
             obs: ObsStatus::from_client(&state.obs),
-            obs_failure: state.obs_failure.clone(),
-            obs_cancel: state.obs_cancel.clone(),
+            obs_failure: state.obs_failure.as_ref().map(|v| v.0.clone()),
+            obs_cancel: state.obs_cancel.as_ref().map(|v| v.0.clone()),
+            obs_failure_detail: state.obs_failure.as_ref().and_then(|v| v.1.clone()),
+            obs_cancel_detail: state.obs_cancel.as_ref().map(|v| v.1.detail()),
             phase: state.phase.clone(),
+            phase_detail: state.phase_detail.clone(),
             receiving: state.phase.starts_with("Receiving"),
             generation: state.generation,
             busy: self.config_busy(),
@@ -348,7 +367,7 @@ pub fn start(
                     rt.block_on(async {
                         let result = run(&status, &mut stop, &mut halt, reload).await;
                         if let Err(e) = result {
-                            status.phase(format!("Error: {e}"));
+                            status.phase_with(format!("Error: {e}"),Some(serde_json::json!({"code":"phase.error","args":{"reason":e.to_string()}})));
                             if !*stop.borrow() {
                                 let _ = stop.changed().await;
                             }
@@ -357,7 +376,7 @@ pub fn start(
                     // A timed-out native DPAPI call must not extend the Exit budget.
                     rt.shutdown_background();
                 }
-                Err(e) => status.phase(format!("Runtime startup failed: {e}")),
+                Err(e) => status.phase_with(format!("Runtime startup failed: {e}"),Some(serde_json::json!({"code":"phase.startup_failed","args":{"reason":e.to_string()}}))),
             }
         })?;
     Ok((exit, worker))
@@ -444,7 +463,10 @@ pub(super) async fn run_in(
             }
         }
     }
-    status.phase("Exiting".into());
+    status.phase_with(
+        "Exiting".into(),
+        Some(serde_json::json!({"code":"phase.exiting"})),
+    );
     let midi_deadline = Instant::now() + Duration::from_secs(2);
     let deadline = Instant::now() + Duration::from_secs(1);
     drop(sockets);
@@ -607,7 +629,7 @@ impl Lifecycle {
         let midi = status.midi.clone();
         let keyboard = status.keyboard.clone();
         let tx = self.tx.clone();
-        status.phase(format!("{} | preparing request {request}", self.phase));
+        status.phase_with(format!("{} | preparing request {request}", self.phase),Some(serde_json::json!({"code":"phase.preparing","args":{"phase":self.phase,"request":request.to_string()}})));
         let (end, done) = std::sync::mpsc::channel();
         self.done = done;
         match thread::Builder::new()
@@ -687,7 +709,21 @@ impl Lifecycle {
                 format!("Error: {error} | retained generation {}", self.generation)
             }
         };
-        status.phase(self.phase.clone());
+        let mut args = serde_json::json!({"reason":error.to_string()});
+        if running || self.generation != 0 {
+            args["generation"] = self.generation.to_string().into();
+        }
+        let code = if running {
+            "phase.receiving_reload"
+        } else if self.generation == 0 {
+            "phase.inactive_error"
+        } else {
+            "phase.retained"
+        };
+        status.phase_with(
+            self.phase.clone(),
+            Some(serde_json::json!({"code":code,"args":args})),
+        );
         if self.worker.is_none()
             && let Some(reply) = self.reply.take()
         {
@@ -743,7 +779,10 @@ impl Lifecycle {
                     }
                 }
                 status.state.lock().unwrap().disk_result = "validated";
-                status.phase(format!("{} | switching", self.phase));
+                status.phase_with(
+                    format!("{} | switching", self.phase),
+                    Some(serde_json::json!({"code":"phase.switching","args":{"phase":self.phase}})),
+                );
                 Some(c)
             }
             Err(e) => {
@@ -770,7 +809,7 @@ impl Lifecycle {
                     status.config_busy.store(false, Ordering::Release);
                     status.state.lock().unwrap().disk_result = "save failed";
                     log.record("ERROR", "config", format_args!("save failed: {e}"));
-                    status.phase(format!("{} | save failed: {e}", self.phase));
+                    status.phase_with(format!("{} | save failed: {e}", self.phase),Some(serde_json::json!({"code":"phase.phase_save_failed","args":{"phase":self.phase,"reason":e.to_string()}})));
                 } else {
                     status.state.lock().unwrap().disk_result = "read or validation failed";
                     self.failure(running, e, status, log);
@@ -806,6 +845,9 @@ impl Lifecycle {
             state.applied = Some(config.clone());
             status.keyboard.publish(self.generation);
             state.phase = self.phase.clone();
+            state.phase_detail = Some(
+                serde_json::json!({"code":"phase.receiving","args":{"generation":self.generation.to_string()}}),
+            );
             status.config_busy.store(false, Ordering::Release);
         }
         status.changed();
