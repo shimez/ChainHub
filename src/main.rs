@@ -15,6 +15,7 @@ use std::{
     mem::size_of,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     ptr,
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 use windows_sys::{
@@ -135,15 +136,101 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     }
 }
 
-unsafe fn add_icon(hwnd: HWND) -> bool {
-    unsafe {
-        let mut data = icon_data(hwnd);
-        data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
-        data.uCallbackMessage = TRAY_EVENT;
-        data.hIcon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
-        tooltip(&mut data);
-        !data.hIcon.is_null() && Shell_NotifyIconW(NIM_ADD, &data) != 0
+// The tray exists before APP is installed and outlives APP during shutdown.
+thread_local! {static TRAY: RefCell<Option<Rc<TrayIcon>>> = const { RefCell::new(None) };}
+
+struct TrayIcon(HICON);
+
+impl Drop for TrayIcon {
+    fn drop(&mut self) {
+        unsafe { DestroyIcon(self.0) };
     }
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetDpiForWindow(hwnd: HWND) -> u32;
+    fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
+}
+
+fn tray_icon(dpi: u32) -> Option<Rc<TrayIcon>> {
+    unsafe {
+        // The hidden message window need not have the taskbar's DPI.
+        let dpi = if dpi == 0 {
+            GetDpiForWindow(FindWindowW(w!("Shell_TrayWnd"), ptr::null()))
+        } else {
+            dpi
+        };
+        let metric = |index| {
+            if dpi == 0 {
+                GetSystemMetrics(index)
+            } else {
+                GetSystemMetricsForDpi(index, dpi)
+            }
+        };
+        let (cx, cy) = (metric(SM_CXSMICON), metric(SM_CYSMICON));
+        if cx <= 0 || cy <= 0 {
+            return None;
+        }
+        // LR_SHARED caches by resource name, not by requested dimensions.
+        let icon = LoadImageW(
+            GetModuleHandleW(ptr::null()),
+            101 as *const u16,
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR,
+        );
+        (!icon.is_null()).then(|| Rc::new(TrayIcon(icon)))
+    }
+}
+
+fn current_icon() -> Option<Rc<TrayIcon>> {
+    TRAY.with_borrow(Clone::clone)
+}
+
+fn set_icon(
+    hwnd: HWND,
+    add: bool,
+    next: Option<Rc<TrayIcon>>,
+    send: impl FnOnce(u32, &NOTIFYICONDATAW) -> bool,
+) -> bool {
+    // Only re-registration needs a fallback: a failed refresh leaves the tray alone.
+    let Some(icon) = next.or_else(|| if add { current_icon() } else { None }) else {
+        return false;
+    };
+    let mut data = icon_data(hwnd);
+    data.uFlags = NIF_ICON;
+    data.hIcon = icon.0;
+    if add {
+        data.uFlags |= NIF_MESSAGE | NIF_TIP;
+        data.uCallbackMessage = TRAY_EVENT;
+        tooltip(&mut data);
+    }
+    if !send(if add { NIM_ADD } else { NIM_MODIFY }, &data) {
+        return false;
+    }
+    TRAY.set(Some(icon));
+    true
+}
+
+fn update_icon(hwnd: HWND, add: bool, dpi: u32) -> bool {
+    set_icon(hwnd, add, tray_icon(dpi), |op, data| unsafe {
+        Shell_NotifyIconW(op, data) != 0
+    })
+}
+
+fn notify_balloon(mut data: NOTIFYICONDATAW, fallback: u32) {
+    // Pin the active image across the Shell call, including reentrant refreshes.
+    let icon = current_icon();
+    data.uFlags = NIF_INFO;
+    data.dwInfoFlags = if let Some(icon) = &icon {
+        data.hBalloonIcon = icon.0;
+        NIIF_USER
+    } else {
+        fallback
+    };
+    unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
 }
 
 unsafe fn show_menu(hwnd: HWND) {
@@ -222,15 +309,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                 });
                 let mut data = icon_data(hwnd);
-                data.uFlags = NIF_INFO;
-                data.dwInfoFlags = NIIF_ERROR;
                 for (dst, src) in data.szInfoTitle.iter_mut().zip("ChainHub".encode_utf16()) {
                     *dst = src;
                 }
                 for (dst, src) in data.szInfo.iter_mut().zip(error.encode_utf16()) {
                     *dst = src;
                 }
-                Shell_NotifyIconW(NIM_MODIFY, &data);
+                notify_balloon(data, NIIF_ERROR);
                 0
             }
             WM_CLOSE => {
@@ -264,6 +349,15 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 }
                 0
             }
+            WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+                let dpi = if msg == WM_DPICHANGED {
+                    (wp & 0xffff) as u32
+                } else {
+                    0
+                };
+                update_icon(hwnd, false, dpi);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_DESTROY => {
                 APP.with_borrow(|a| {
                     if let Some(a) = a {
@@ -271,12 +365,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                     }
                 });
                 Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
+                TRAY.set(None);
                 PostQuitMessage(0);
                 0
             }
             // Explorer broadcasts this registered message after rebuilding the tray.
             id if id >= 0xc000 && id as isize == GetWindowLongPtrW(hwnd, GWLP_USERDATA) => {
-                add_icon(hwnd);
+                update_icon(hwnd, true, 0);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -315,7 +410,7 @@ unsafe fn run() -> io::Result<()> {
         }
         let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, taskbar_created as isize);
-        if !add_icon(hwnd) {
+        if !update_icon(hwnd, true, 0) {
             DestroyWindow(hwnd);
             return Err(io::Error::other("ChainHub tray icon registration failed"));
         }
@@ -433,6 +528,80 @@ fn main() -> io::Result<()> {
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    fn icon_size(icon: HICON) -> Option<(i32, i32)> {
+        use windows_sys::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW};
+        unsafe {
+            let mut info = ICONINFO::default();
+            if GetIconInfo(icon, &mut info) == 0 {
+                return None;
+            }
+            let mut bitmap = BITMAP::default();
+            let bytes = size_of::<BITMAP>() as i32;
+            let read = GetObjectW(info.hbmColor, bytes, (&raw mut bitmap).cast());
+            DeleteObject(info.hbmColor);
+            DeleteObject(info.hbmMask);
+            assert_eq!(read, bytes);
+            Some((bitmap.bmWidth, bitmap.bmHeight))
+        }
+    }
+
+    #[test]
+    fn tray_icon_sizes_and_lifetime() {
+        let hwnd = ptr::null_mut();
+        let initial = tray_icon(0).unwrap();
+        eprintln!("taskbar metrics: {:?}", icon_size(initial.0).unwrap());
+        assert!(set_icon(hwnd, true, Some(initial), |op, data| {
+            assert_eq!(op, NIM_ADD);
+            assert_eq!(data.uCallbackMessage, TRAY_EVENT);
+            true
+        }));
+        let active = current_icon().unwrap().0;
+        assert!(!set_icon(hwnd, false, None, |_, _| panic!("no image")));
+        let rejected = tray_icon(144).unwrap();
+        let failed = rejected.0;
+        assert!(!set_icon(hwnd, false, Some(rejected), |_, _| false));
+        assert_eq!(icon_size(failed), None);
+        assert_eq!(current_icon().unwrap().0, active);
+        assert!(set_icon(hwnd, true, None, |op, data| {
+            assert_eq!(op, NIM_ADD);
+            assert_eq!(data.hIcon, active);
+            icon_size(active).is_some()
+        }));
+
+        for i in 0..64 {
+            let dpi = [96, 120, 144, 192][i % 4];
+            let old = current_icon().unwrap().0;
+            let next = tray_icon(dpi).unwrap();
+            let size = icon_size(next.0).unwrap();
+            if i < 4 {
+                eprintln!("dpi={dpi} bitmap={size:?}");
+            }
+            assert_eq!(size, unsafe {
+                (
+                    GetSystemMetricsForDpi(SM_CXSMICON, dpi),
+                    GetSystemMetricsForDpi(SM_CYSMICON, dpi),
+                )
+            });
+            assert_ne!(next.0, old);
+            assert!(set_icon(hwnd, false, Some(next), |op, _| {
+                assert_eq!(op, NIM_MODIFY);
+                icon_size(old).is_some()
+            }));
+            assert_eq!(icon_size(old), None);
+        }
+        // Simulate a notification in progress while the tray is re-registered.
+        let pinned = current_icon().unwrap();
+        let old = pinned.0;
+        assert!(set_icon(hwnd, true, tray_icon(96), |op, _| op == NIM_ADD));
+        assert!(icon_size(old).is_some());
+        drop(pinned);
+        assert_eq!(icon_size(old), None);
+        let last = current_icon().unwrap().0;
+        TRAY.set(None);
+        assert_eq!(icon_size(last), None);
+    }
+
     #[test]
     fn failed_post_wakes_gui_next_change_and_late_worker() {
         let target = Notifications::new(ptr::null_mut()).unwrap();

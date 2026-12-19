@@ -352,8 +352,13 @@ impl InputSlots {
             .ok()?;
         Some(Reservation(self.clone()))
     }
+    fn usage(&self) -> (usize, usize) {
+        let state = self.state.load(Ordering::Relaxed);
+        (state & Self::MASK, state >> Self::SHIFT)
+    }
+    #[cfg(test)]
     fn peak(&self) -> usize {
-        self.state.load(Ordering::Relaxed) >> Self::SHIFT
+        self.usage().1
     }
     #[cfg(test)]
     fn available_permits(&self) -> usize {

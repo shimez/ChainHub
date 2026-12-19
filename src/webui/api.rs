@@ -20,7 +20,9 @@ const VALIDATE: &str = "/api/config/validate";
 const APPLY: &str = "/api/config/apply";
 const REAPPLY: &str = "/api/config/reapply";
 const CAPTURE: &str = "/api/keyboard/capture";
+const SIGN_IN: &str = "/api/sign-in";
 mod obs;
+mod sign_in;
 const PROBE: &str = "/api/obs/probe";
 const LIST: &str = "/api/obs/candidates";
 const DEVICES: &str = "/api/midi/devices";
@@ -66,6 +68,7 @@ pub(super) fn takes_body(path: &str) -> bool {
             | APPLY
             | REAPPLY
             | CAPTURE
+            | SIGN_IN
             | PROBE
             | LIST
             | DEVICES
@@ -83,6 +86,7 @@ pub(super) struct Api {
     folder: PathBuf,
     readers: Arc<Semaphore>,
     updates: Arc<Semaphore>,
+    sign_in: Arc<sign_in::Registration>,
 }
 
 impl Api {
@@ -97,6 +101,7 @@ impl Api {
             folder,
             readers: Arc::new(Semaphore::new(2)),
             updates: Arc::new(Semaphore::new(1)),
+            sign_in: Arc::default(),
         }
     }
 
@@ -113,6 +118,12 @@ impl Api {
             .route(REAPPLY, post(reapply))
             .route(CAPTURE, post(capture).layer(DefaultBodyLimit::max(512)))
             .route_layer(axum::middleware::from_fn(capability))
+            .route(
+                SIGN_IN,
+                get(sign_in::read)
+                    .post(sign_in::change)
+                    .layer(DefaultBodyLimit::max(512)),
+            )
             .route(PROBE, post(obs::probe))
             .route(LIST, post(obs::candidates))
             .route(DEVICES, post(devices))

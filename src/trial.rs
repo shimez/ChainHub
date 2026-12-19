@@ -77,8 +77,6 @@ pub fn wait(notified: &mut bool, send: impl FnOnce()) -> u32 {
 }
 pub fn notify(hwnd: HWND) {
     let mut data = icon_data(hwnd);
-    data.uFlags = NIF_INFO;
-    data.dwInfoFlags = NIIF_INFO;
     for (dst, src) in data
         .szInfoTitle
         .iter_mut()
@@ -92,9 +90,7 @@ pub fn notify(hwnd: HWND) {
     ) {
         *dst = src;
     }
-    unsafe {
-        Shell_NotifyIconW(NIM_MODIFY, &data);
-    }
+    notify_balloon(data, NIIF_INFO);
 }
 
 #[test]

@@ -32,11 +32,15 @@ export function candidate(e) {
   if(keys.includes(main)&&!reserved(main,mods)) return {key:main,modifiers:mods};
 }
 
-export function diagnostic(k) {
-  const states={off:"Off",empty:"有効登録なし",synchronizing:"同期中",registered:"登録済み",
+export function diagnostic(k,details=false) {
+  const states={off:"無効",empty:"有効な登録なし（監視停止中）",synchronizing:"同期中",
+    registered:"登録済み・入力待機中",
     registering:"登録操作中",unavailable:"利用不能（設定を再適用してください）",
-    release_unconfirmed:"解放未確認（重複起動を停止中）"};
-  return k ? `Keyboard：${states[k.state]??"不明"} · 適用中 ${k.count} 件 · 待ち行列満杯による破棄 ${k.saturated} 件` : "Keyboard：状態未取得";
+    release_unconfirmed:"解放未確認（重複起動を防止中）。しばらく待って状態を更新してください。"};
+  if (!k) return "Keyboard：状態未取得";
+  const label=`Keyboard：${states[k.state]??"不明"}`;
+  return details ? `${label} · 適用中 ${k.count} 件 · 待ち行列満杯による破棄 ${k.saturated} 件` :
+    label+(k.saturated ? " · 入力の欠落あり。入力頻度を確認してください。" : "");
 }
 
 // No key data crosses this boundary. The server owns the single pause lease.

@@ -184,6 +184,24 @@ fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
     let public = Router::new()
         .route("/", get(async || Html(include_str!("webui/entry.html"))))
         .route(
+            "/favicon.png",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "image/png")],
+                    include_bytes!("../assets/brand/favicon.png").as_slice(),
+                )
+            }),
+        )
+        .route(
+            "/about.png",
+            get(async || {
+                (
+                    [(header::CONTENT_TYPE, "image/png")],
+                    include_bytes!("../assets/brand/about.png").as_slice(),
+                )
+            }),
+        )
+        .route(
             "/entry.js",
             get(async || script(include_str!("webui/entry.js"))),
         )

@@ -1,7 +1,17 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {keys, candidate, reserved, capture} from "../src/webui/keyboard.js";
+import {keys, candidate, reserved, capture, diagnostic} from "../src/webui/keyboard.js";
 import {api,keyboardApi} from "../src/webui/config.js";
+
+test("keyboard status keeps warnings visible without exposing counters by default",()=>{
+  const live={state:"registered",count:7,saturated:0};
+  assert.match(diagnostic(live),/待機/);
+  assert.doesNotMatch(diagnostic(live),/\d/);
+  assert.match(diagnostic({...live,saturated:12}),/欠落/);
+  assert.match(diagnostic({...live,saturated:12},true),/7 件.*12 件/);
+  assert.match(diagnostic({...live,state:"release_unconfirmed"}),/解放未確認/);
+  assert.match(diagnostic(null,true),/未取得/);
+});
 
 test("keyboard manual table and direct registration ambiguity",()=>{
   assert.equal(new Set(keys).size,89);

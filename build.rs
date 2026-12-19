@@ -95,6 +95,7 @@ fn main() {
         &rc,
         format!(
             r#"
+101 ICON "assets/brand/chainhub.ico"
 1 VERSIONINFO
  FILEVERSION {major},{minor},{patch},0
  PRODUCTVERSION {major},{minor},{patch},0
@@ -130,6 +131,6 @@ END
         .arg(rc)
         .status()
         .expect("Windows SDK rc.exe required");
-    assert!(status.success(), "VERSIONINFO compilation failed");
+    assert!(status.success(), "Windows resource compilation failed");
     println!("cargo:rustc-link-arg-bin=chainhub={}", res.display());
 }

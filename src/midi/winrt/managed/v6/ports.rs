@@ -428,14 +428,16 @@ impl Editor {
                 });
                 let stats=s.stats.get(&d.id);
                 // Like input loss, reservation peaks belong to the live connection.
+                let usage=lease.and_then(|l|l.input_slots.as_ref()).map(|slots|slots.usage());
                 let thru=input.then(||{
                     let mut flow=stats.cloned().unwrap_or_default();
-                    flow.peak=lease.and_then(|l|l.input_slots.as_ref()).map_or(0,|slots|slots.peak());
+                    flow.peak=usage.map_or(0,|(_,peak)|peak);
                     flow
                 });
                 json!({"id":d.id,"state":state,"port":name,"connection":lease.map(|l|l.stamp.connection),
                     "retry":matches!(binding,Binding::Auto(_))&&lease.is_none()&&!isolated,
                     "bluetooth":ble,
+                    "input_used":usage.map(|(used,_)|used),"input_limit":input.then_some(crate::midi::CAP),
                     "cycle":s.cycles.get(&d.id),
                     "sysex":stats.map_or(0,|x|x.sysex),"undefined":stats.map_or(0,|x|x.undefined),
                     "invalid":stats.map_or(0,|x|x.invalid),"driver_errors":stats.map_or(0,|x|x.driver_errors),

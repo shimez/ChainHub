@@ -13,6 +13,14 @@ header,footer { background:#141c27; border-bottom:1px solid var(--line) }
   display:flex; align-items:center; gap:10px;
 }
 .top { height:74px }
+.product { display:flex; align-items:center; gap:14px; white-space:normal }
+.product a { display:block; color:var(--accent); margin-top:8px }
+.diagnostics { margin:12px 0; font-size:13px; color:var(--muted) }
+.diagnostics summary { cursor:pointer; margin-bottom:6px }
+#sign-in { overflow-wrap:anywhere }
+#sign-in small { flex-basis:100% }
+header .top { min-height:54px; height:auto; padding-block:12px; flex-wrap:wrap }
+header .top button { flex-shrink:0 }
 #edition { color:var(--muted); font-size:13px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere }
 #trial-note { color:#ffce98; padding-bottom:4px }
 @media(max-width:960px) {
@@ -21,7 +29,6 @@ header,footer { background:#141c27; border-bottom:1px solid var(--line) }
 }
 h1,h2,h3 { margin:0; line-height:1.35 }
 h1 { font-size:24px; letter-spacing:-.7px }
-h1 svg { width:36px; height:36px; color:var(--accent) }
 h2 { font-size:18px }
 h3 { font-size:16px }
 .count { color:var(--muted); font-size:11px; background:var(--soft); border-radius:5px; padding:3px 7px; font-weight:600 }

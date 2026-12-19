@@ -4,7 +4,7 @@ use std::time::Duration;
 
 impl Midi {
     // Drive the production reservation and snapshot paths with simulated I/O.
-    pub(crate) fn fill_test_input(&self) {
+    pub(crate) fn fill_test_input(&self) -> impl FnOnce() + use<> {
         use crate::midi::winrt::{Sink, short};
         let (mut sink, rx) = Sink::new();
         self.h.edit(|s, _| {
@@ -19,7 +19,7 @@ impl Midi {
         for _ in 0..=crate::midi::CAP {
             sink.capture(|| short(&[0xf8]));
         }
-        drop(rx);
+        move || drop(rx)
     }
 
     pub(crate) fn hold_test_editor(&self) -> impl Drop + '_ {

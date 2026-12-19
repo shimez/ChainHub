@@ -132,7 +132,7 @@ function updateBar(note) {
   $("#retry").hidden = !(pending || stopped || appliedSettings?.keyboard.enabled) || dirty || !saved;
   $("#discard").disabled = $("#save").disabled = busy || unsupported || !dirty;
   $("#retry").disabled = busy || unsupported;
-  $("#refresh").disabled = $("#status").disabled = busy;
+  $("#refresh").disabled = $("#status").disabled = $("#about").disabled = busy;
   main.inert = $("nav").inert = busy || unsupported;
 }
 function showDialog(heading, text, confirmLabel, onConfirm) {
@@ -555,7 +555,10 @@ function midiStatus() {
   else if (!live) info.push(runtime ? "適用中の設定が変わりました。"+refreshHint : "接続状態を取得できません。もう一度更新してください。");
   if (pending) info.push("保存済み・未適用。接続状態は現在の動作を示します。");
   if (unsaved) info.push("未保存の変更があります。追加・編集・削除・既定出力の変更は「保存・適用」で反映します。");
-  if (live?.isolated) info.push("応答のない機器があります。詳細診断情報を確認してください。");
+  if (live?.isolated) info.push("隔離中の機器があります。解放を待って接続状態を更新してください。");
+  if (live && (live.trigger_lost || live.action_rejected || live.forward || live.unknown ||
+      live.devices.some(p=>p.lost || p.failed || p.driver_errors)))
+    info.push("MIDI の欠落または送受信エラーの記録があります。接続先と詳細診断情報を確認してください。");
   $("#midi-changes").textContent = info.join("\n");
   for (const key of ["inputs","outputs"]) m[key].forEach((d,i)=>{
     const p = live?.devices.find(x=>x.id===d.id);
@@ -574,7 +577,8 @@ function midiStatus() {
     ` · MIDI Action 受付失敗 ${live.action_rejected} · 転送欠落 ${live.forward} · 結果不明 ${live.unknown}`+live.devices.map(p=>{
       const d = appliedSettings && [...appliedSettings.midi.inputs,...appliedSettings.midi.outputs].find(x=>x.id===p.id);
       return `<p>${esc(d?.name ?? p.id)}（${esc(d?.binding.kind ?? "不明")}） · ${esc(p.state)}${p.error ? ` · WinRT ${esc(p.error)}` : ""}
-        ${p.connection ? `<br>接続世代 ${p.connection} · ${p.thru?"受信":"送信API成功"} ${p.ok} · 失敗 ${p.failed} · 欠落 ${p.lost} · 対象外 ${p.unsupported} · キュー最大 ${p.peak}` : ""}
+        ${p.connection ? `<br>接続世代 ${p.connection} · ${p.thru?"受信":"送信API成功"} ${p.ok} · 失敗 ${p.failed} · 欠落 ${p.lost} · 対象外 ${p.unsupported}` : ""}
+        ${p.thru ? `<br>受信予約 ${p.input_used==null?"未取得":`${p.input_used} / ${p.input_limit}`} · 最大使用数 ${p.connection?p.peak:"未取得"}` : ` · FIFO 最大 ${p.peak}`}
         ${p.stale_input!=null?`<br>SysEx・EOX ${p.sysex} · 未定義 ${p.undefined} · 不正 ${p.invalid} · 通知エラー ${p.driver_errors} · 旧入力失効 ${p.stale_input}`:""}
         ${p.thru?`<br>入力ID累計：一致 ${p.thru.matched} · 転送成功 ${p.thru.sent} · 意図的抑止 ${p.thru.suppressed}
         <br>転送欠落：出力利用不可 ${p.thru.offline} · 満杯 ${p.thru.full} · 送信失敗 ${p.thru.failed} · 失効 ${p.thru.stale} · 循環 ${p.thru.cycle} · 結果不明 ${p.thru.unknown}`:""}</p>`;
@@ -683,7 +687,9 @@ function showPair() {
     ${action==="remove" ? button("pair:remove","削除…","trash","mini danger") : ""}
     ${action==="releaseAbsent" ? button("pair:releaseAbsent","管理のみ解除…","close","mini") : ""}
     ${v?.tools!=="ready" ? '<a href="https://github.com/microsoft/MIDI/releases" rel="noopener noreferrer" target="_blank">Windows MIDI Services 公式配布先</a>' : ""}</div>
-    <small>${esc(pairNote || v?.reason || "作成後は通常起動時に条件を満たせば再作成します。外部ツールとの同時操作はできません。")}</small>`;
+    <small>${esc(pairNote || v?.reason || "作成後は通常起動時に条件を満たせば再作成します。外部ツールとの同時操作はできません。")}</small>
+    ${v?`<details><summary>Loopback 管理の詳細</summary>管理状態：${esc(v.availability??"未取得")} · Tools：${esc(v.tools??"未取得")}
+    ${v.reason?`<br>${esc(v.reason)}`:""}</details>`:""}`;
 }
 function supplementPair(m,offer) {
   if (!offer) return "出力を補完できません。登録上限と接続を確認し、再確認してください。";
@@ -745,8 +751,47 @@ async function managePair(action) {
     showPair();
   }
 }
+let signInView, signInBusy=false, signInError="";
+const signInActions = {
+  off:["未登録","register","この exe を登録"],
+  registered:["この exe を登録済み","remove","登録を解除"],
+  moved:["別の場所または Edition を登録済み","replace","この exe に変更…"]
+};
+function showSignIn() {
+  const panel=$("#sign-in");
+  if (!panel) return;
+  const view=signInView, choice=signInActions[view?.state];
+  const text=signInBusy?"確認中…":signInError || choice?.[0] ||
+    (view ? "所有を確認できない登録があります。変更せず、Windows の登録を確認してください。" : "状態未取得");
+  panel.innerHTML=`<strong>サインイン時に起動</strong><span>${esc(text)}</span>
+    ${choice&&!signInBusy?button("signIn:"+choice[1],choice[2],null,"mini"):""}
+    ${button("signIn:refresh","再確認","refresh","mini",signInBusy)}
+    ${view?.state==="moved"?`<small>現在の登録：${esc(view.previous.join(" · "))}</small>`:""}`;
+}
+async function signIn(action) {
+  if (signInBusy) return;
+  const view=signInView;
+  if (action!=="refresh" && signInActions[view?.state]?.[1]!==action) return;
+  if (action==="replace" && !confirm(`Windows の自動起動を変更しますか？\n現在：${view.previous.join(" · ")}\n変更後：${view.current.join(" · ")}`)) return;
+  signInBusy=true;
+  signInView=null;
+  signInError="";
+  showSignIn();
+  try {
+    signInView=await api("sign-in",action==="refresh"?undefined:JSON.stringify({action,token:view.token}));
+  } catch(e) {
+    signInError=e.error==="busy"?"処理中のため未取得です。再確認してください。":
+      e.error?e.message:"登録状態を確認できません。再確認してください。";
+  } finally {
+    signInBusy=false;
+    showSignIn();
+  }
+}
 function settingsEditor(s) {
   return `<section class="settings"><h2>Settings</h2>
+    <h3 class="rule">自動起動</h3>
+    <div id="sign-in" class="midi-line" role="status"></div>
+    <p class="hint">このユーザーの Windows にすぐに反映します。「保存・適用」は不要です。Windows の設定によっては起動が遅れるか、無効になることがあります。</p>
     <h3 class="rule">OSC Receive</h3>
     <div class="fields">${field(s,"receive","受信インターフェース",["Local Only","All Interfaces"])}${field(s,"port","受信ポート")}</div>
     <p class="hint">${s.receive === "Local Only" ? "このPCからのOSCのみ受信します。" : "LANを含む全IPv4インターフェースからOSCを受信します。WebUIはこのPC限定です。"}</p>
@@ -758,13 +803,17 @@ function settingsEditor(s) {
     <h3 class="rule">Keyboard</h3>${field(s.keyboard,"enabled","Keyboard Trigger を有効にする")}
     <p class="hint">有効な登録がある場合だけ、他アプリの操作中も押下を判定します。通常入力やショートカットは止まりません。単独キーは文字入力中にも反応するため注意してください。</p>
     <p class="osc-hint" id="keyboard-state"></p>
+    <details class="diagnostics"><summary>Keyboard の詳細診断</summary><div id="keyboard-detail"></div></details>
     <p class="hint">登録済みは最後の確認結果です。Windows による監視の解除は検出できない場合があります。反応しない場合は設定を再適用してください。</p>
     <p class="hint">旧版に戻す前に設定を退避し、Keyboard を無効にして Keyboard Trigger をすべて削除し、保存してください。</p>
     <h3 class="rule">Logging</h3>${field(s,"log","ログレベル",["Normal","Debug"])}</section>`;
 }
 function obsStatus() {
   const keyboard=$("#keyboard-state");
-  if(keyboard) keyboard.textContent=Keyboard.diagnostic(runtime?.keyboard);
+  if(keyboard) {
+    keyboard.textContent=Keyboard.diagnostic(runtime?.keyboard);
+    $("#keyboard-detail").textContent=Keyboard.diagnostic(runtime?.keyboard,true);
+  }
   midiStatus();
   if (tab === "settings" && draft) OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
 }
@@ -782,6 +831,7 @@ function render(note) {
   }
   obsStatus();
   showPair();
+  showSignIn();
   updateBar(note);
 }
 function navigate(page,id,path = "") {
@@ -790,6 +840,7 @@ function navigate(page,id,path = "") {
   expanded = path;
   render();
   if (page==="settings" && !pairView) managePair("refresh");
+  if (page==="settings") signIn("refresh");
   if (expanded) cardAt(expanded).querySelector(".card-head").scrollIntoView({block:"center"});
   else window.scrollTo(0,0);
 }
@@ -958,6 +1009,7 @@ main.onclick = e => {
   if (!target) return;
   const [action,id,position] = target.dataset.action.split(":");
   if (action==="pair") return managePair(id);
+  if (action==="signIn") return signIn(id);
   const i = Number(id), item = tab === "settings" ? null : current();
   if (["ports","connections","register","choose","manualPort","removePort","retryPort"].includes(action)) return editMidi(action,id,position);
   switch (action) {
@@ -1210,7 +1262,24 @@ const diskLabels = new Map([
   ["read failed","読込失敗"],["read or validation failed","読込・検証失敗"],["save failed","保存失敗"]
 ]);
 const refreshHint = "未保存の変更を控えてから「設定を再取得」してください。";
-let statusNumber = 0, editionRequest = 0, editionTimer, lastEdition = "";
+let statusNumber = 0, editionRequest = 0, editionTimer, lastEdition = "", productInfo;
+$("#about").onclick=()=>{
+  showDialog("ChainHub", "");
+  $("#description").innerHTML=`<div class="product"><img src="/about.png" width="80" height="80" alt="">
+    <div>${productInfo ? `<strong>${esc(productInfo.edition)}</strong>
+    <div>Version ${esc(productInfo.version)}</div><small>Commit ${esc(productInfo.revision)}</small>` : "版情報未取得"}
+    <a href="https://github.com/shimez/ChainHub" target="_blank" rel="noopener noreferrer">プロジェクトページを開く ↗</a></div></div>`;
+};
+function midiSummary(m,settings) {
+  if (m?.busy) return "MIDI：設定処理中のため状態未取得。完了後に更新してください。";
+  if (!m) return "MIDI：状態未取得";
+  if (m.isolated) return "MIDI：隔離中の機器があります。Settings で接続状態を確認してください。";
+  if (!settings) return "MIDI：適用中の設定を再取得してください。";
+  if (!settings.midi.enabled) return "MIDI：無効";
+  if (!m.devices.length) return "MIDI：有効・機器未登録";
+  return m.devices.every(p=>p.state==="接続済み") ? "MIDI：接続済み" :
+    "MIDI：未接続または処理中の機器があります。Settings で確認してください。";
+}
 function showEdition(s, rechecked = false) {
   clearTimeout(editionTimer);
   const label = $("#edition"), note = $("#trial-note");
@@ -1220,6 +1289,7 @@ function showEdition(s, rechecked = false) {
     return;
   }
   lastEdition = `${s.version} · ${s.edition} · ${s.revision}`;
+  productInfo = {version:s.version,edition:s.edition,revision:s.revision};
   label.textContent = lastEdition;
   if (s.edition === "Full Edition") return;
   if (s.expired === true && s.remaining_ms === 0) {
@@ -1283,18 +1353,32 @@ async function status(details = false) {
     const reception = s.receiving ? "OSC受信中" : "OSC受信停止";
     button.innerHTML = `${reception} <small>${esc(address)}</small>${icon("down")}`;
     const phase = s.phase.replace(/^Receiving(?: \| generation \d+)?(?: \| )?/,"");
-    if (details) showDialog("動作状態", [
-      `${reception} ${address}`, phase, s.busy ? "設定処理中" : "",
+    if (details) {
+      showDialog("動作状態", [
+      `${reception} ${address}`, s.busy ? "設定処理中" : "",
+      !s.receiving ? "受信ポートを確認し、設定を再適用してください。" : "",
+      pending ? "保存済み・未適用。設定を確認して再適用してください。" : "",
+      midiSummary(s.midi,settings),
       OBS.diagnostic(s),
       Keyboard.diagnostic(s.keyboard),
-      s.midi?.action_error ? `直近のMIDI Action診断：${s.midi.action_error}` : "",
       `実行中の起点Chain：${s.active}（内部呼び出しを除く）`,
+      s.log_error || s.log_drops ? "ログにエラーまたは欠落があります。詳細を確認してください。" : "",
+      s.midi?.action_error ? "MIDI Action にエラーがあります。詳細を確認してください。" : "",
+      base && s.generation !== base.generation ? `適用中の設定が変わりました。${refreshHint}` : ""
+      ].filter(Boolean).join("\n"));
+      const more=document.createElement("details");
+      more.className="diagnostics";
+      more.innerHTML="<summary>詳細診断情報</summary>";
+      more.append([
+      phase, Keyboard.diagnostic(s.keyboard,true),
+      s.midi?.action_error ? `直近のMIDI Action診断：${s.midi.action_error}` : "",
       `OSC受信：${s.received}（不正：${s.invalid}）`,
       `ログ：${s.log_error || "正常"}・欠落 ${s.log_drops} 件${s.log_dropping ? "（欠落中）" : ""}`,
       `設定ファイル：${diskLabels.get(s.disk_result) || s.disk_result}`,
       s.generation ? `適用中の設定世代：${s.generation}（設定の適用ごとに更新）` : "適用中の設定なし",
-      base && s.generation !== base.generation ? `適用中の設定が変わりました。${refreshHint}` : ""
-    ].filter(Boolean).join("\n"));
+      ].filter(Boolean).join("\n"));
+      $("#description").append(more);
+    }
     return s;
   } catch (e) {
     if (number !== statusNumber) return;

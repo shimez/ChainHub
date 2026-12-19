@@ -252,10 +252,13 @@ async fn input_peak_status_and_busy_recovery() {
         .await
         .unwrap();
         assert_eq!(initial["midi"]["devices"][0]["peak"], 0);
-        midi.fill_test_input();
+        let drain = midi.fill_test_input();
         let normal = get().await;
         let devices = &normal["midi"]["devices"];
         assert_eq!(devices[0]["peak"], 256);
+        assert_eq!(devices[0]["input_used"], 256);
+        assert_eq!(devices[0]["input_limit"], 256);
+        assert!(devices[1]["input_used"].is_null());
         assert_eq!(devices[0]["thru"]["peak"], 256);
         assert_eq!(devices[0]["lost"], 1);
         assert_eq!(devices[1]["peak"], 0);
@@ -266,6 +269,10 @@ async fn input_peak_status_and_busy_recovery() {
         assert!(busy["midi"].get("trigger_peak").is_none());
         let recovered = get().await;
         assert_eq!(normal["midi"], recovered["midi"]);
+        drain();
+        let drained = get().await;
+        assert_eq!(drained["midi"]["devices"][0]["input_used"], 0);
+        assert_eq!(drained["midi"]["devices"][0]["peak"], 256);
         println!(
             "MIDI_STATUS {}",
             json!({"initial":initial,"normal":normal,"busy":busy,"recovered":recovered})
@@ -279,12 +286,29 @@ async fn input_peak_status_and_busy_recovery() {
 }
 
 #[tokio::test]
+async fn sign_in_fixed_actions_and_one_use_ticket() {
+    let (tx, _rx) = mpsc::channel(1);
+    let app = routes(api::Api::new(Status::new(|| {}), tx, std::env::temp_dir()));
+    let path = "/api/sign-in";
+    let off = call(&app, path, None, 200).await;
+    assert_eq!(off["state"], "off");
+    let mut request = json!({"token":off["token"],"action":"register","path":"other.exe"});
+    call(&app, path, Some(request.to_string()), 400).await;
+    request.as_object_mut().unwrap().remove("path");
+    let registered = call(&app, path, Some(request.to_string()), 200).await;
+    assert_eq!(registered["state"], "registered");
+    call(&app, path, Some(request.to_string()), 409).await;
+    assert_eq!(call(&app, path, None, 200).await["state"], "registered");
+}
+
+#[tokio::test]
 async fn api_rejects_unauthenticated_reads_and_writes() {
     let (tx, mut rx) = mpsc::channel(1);
     let app = routes(api::Api::new(Status::new(|| {}), tx, std::env::temp_dir()));
     for path in [
         "/api/config",
         "/api/status",
+        "/api/sign-in",
         "/api/config/apply",
         "/api/config/validate",
         "/api/preview",

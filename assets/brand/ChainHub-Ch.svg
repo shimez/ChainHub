@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>ChainHub — Ch</title>
+  <rect x="10" y="10" width="108" height="108" rx="24" fill="#142C46"/>
+  <path d="M57 37 H44 C14 37 14 91 44 91 H57" fill="none" stroke="#41CBE9" stroke-width="11" stroke-linecap="round"/>
+  <path d="M74 31 V91 M74 65 C74 45 100 45 100 65 V91" fill="none" stroke="#D0F4FF" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M52 64 H74" fill="none" stroke="#41CBE9" stroke-width="8" stroke-linecap="round"/>
+</svg>
