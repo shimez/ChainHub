@@ -5,6 +5,9 @@
 param()
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+$checker = Join-Path $PSScriptRoot 'build-privacy.ps1'
+$checkerHash = (Get-FileHash -LiteralPath $checker).Hash
+. $checker
 
 function GitText([string[]]$Arguments) {
     $lines = & git --no-optional-locks @Arguments
@@ -41,7 +44,7 @@ function CheckImage($File, $Edition, $Version, $Head, $Dumpbin, $Log) {
 
 function Tool($File) {
     $f = Get-Item -LiteralPath $File
-    return @{ path=$f.FullName; version=$f.VersionInfo.FileVersion; sha256=(Get-FileHash $f.FullName).Hash }
+    return @{ name=$f.Name; version=$f.VersionInfo.FileVersion; sha256=(Get-FileHash $f.FullName).Hash }
 }
 
 Push-Location (Split-Path $PSScriptRoot -Parent)
@@ -50,6 +53,8 @@ try {
     $target = 'x86_64-pc-windows-msvc'
     $crt = 'dynamic'
     $flag = '-crt-static'
+    $roots = Get-PrivacyRoots $PWD.Path
+    $rustflags = @("-Ctarget-feature=$flag") + @(Get-RemapFlags $roots)
     $meta = cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json
     if ($LASTEXITCODE -or $meta.packages.Count -ne 1) { throw 'Cannot identify product version' }
     $version = $meta.packages[0].version
@@ -95,7 +100,7 @@ try {
         foreach ($key in 'RUSTFLAGS','RUSTC_WRAPPER','RUSTC_WORKSPACE_WRAPPER','LINK','_LINK_') {
             $null = $start.Environment.Remove($key)
         }
-        $start.Environment['CARGO_ENCODED_RUSTFLAGS'] = "-Ctarget-feature=$flag"
+        $start.Environment['CARGO_ENCODED_RUSTFLAGS'] = $rustflags -join [char]31
         $start.Environment['CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER'] = "$bin\link.exe"
         $start.Environment['CHAINHUB_RC'] = $rc
         $start.Environment['LIB'] = "$msvc\lib\x64;$kits\Lib\$sdk\ucrt\x64;$kits\Lib\$sdk\um\x64"
@@ -121,11 +126,22 @@ try {
         }
         $fingerprints = @(Get-ChildItem "$dir\$target\release\.fingerprint\chainhub-*\bin-chainhub.json")
         if ($fingerprints.Count -ne 1) { throw 'Ambiguous feature provenance' }
-        $actual = (Get-Content $fingerprints[0] -Raw | ConvertFrom-Json).features
+        $fingerprint = Get-Content $fingerprints[0] -Raw | ConvertFrom-Json
+        $actual = $fingerprint.features
         if ($actual -cne (ConvertTo-Json -InputObject $features -Compress)) { throw 'Feature mismatch' }
+        if (($fingerprint.rustflags -join [char]31) -cne ($rustflags -join [char]31)) {
+            throw 'Build privacy: target rustflags mismatch'
+        }
+        $imageHash = (Get-FileHash $exe.FullName).Hash
+        $scan = Test-PrivatePaths $exe.FullName $roots $imageHash
         [ordered]@{
             head=$head; short=$head.Substring(0,12); version=$version; edition=$edition
-            target=$target; features=$features; crt=$crt; targetFeature=$flag; arguments=$opts
+            target=$target; features=$features; crt=$crt; targetFeature=$flag
+            arguments=@($opts | ForEach-Object { $_.Replace($dir,'<edition-output>') })
+            privacy=[ordered]@{
+                policy='chainhub-paths-v1'; method='rustc --remap-path-prefix'; verified=$true
+                checkerSHA256=$checkerHash; scan=$scan
+            }
             purpose='distribution-candidate'; runtime='Microsoft Visual C++ v14 Redistributable (x64)'
             runtimeBundled=$false; runtimeImport='VCRUNTIME140.dll'
             rustc=$rust; cargo=$cargo; visualStudio=$vs[0].installationVersion; product=$vs[0].productId
@@ -133,7 +149,7 @@ try {
             lockSHA256=$lock; scriptSHA256=(Get-FileHash $PSCommandPath).Hash
             resourceScriptSHA256=(Get-FileHash build.rs).Hash
             startedUtc=$utc; finishedUtc=[datetime]::UtcNow; bytes=$exe.Length
-            sha256=(Get-FileHash $exe.FullName).Hash; linkInputsSHA256=(Get-FileHash "$dir\link.rsp").Hash
+            sha256=$imageHash; linkInputsSHA256=(Get-FileHash "$dir\link.rsp").Hash
             mapSHA256=(Get-FileHash "$dir\link.map").Hash; peSHA256=(Get-FileHash "$dir\pe.txt").Hash
         }
     }
@@ -142,6 +158,7 @@ try {
         if ((Get-FileHash $image).Hash -ne $record.sha256) { throw 'Image changed during build' }
     }
     if ((CleanHead) -cne $head) { throw 'HEAD changed' }
+    if ((Get-FileHash -LiteralPath $checker).Hash -cne $checkerHash) { throw 'Build privacy: checker changed' }
     $records | ConvertTo-Json -Depth 5 | Set-Content "$root\builds.json"
 } finally {
     Pop-Location

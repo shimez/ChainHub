@@ -19,6 +19,10 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+$checker = Join-Path $PSScriptRoot 'build-privacy.ps1'
+$checkerHash = (Get-FileHash -LiteralPath $checker).Hash
+. $checker
+$roots = Get-PrivacyRoots $repo
 $editions = 'Full','Trial'
 $files = @(
     'chainhub.exe','Quick-Start.md','Quick-Start.ja.md','LICENSE','THIRD-PARTY-NOTICES.md'
@@ -70,6 +74,7 @@ function Assert-Tree([string]$Root, [string[]]$Allowed) {
 }
 
 function Assert-Image($Build, [string]$Path, [string]$Edition) {
+    Assert-PrivacyRecord $Build $checkerHash
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($Path)
     $short = $Head.Substring(0,12)
     if ($info.ProductName -cne 'ChainHub' -or $info.FileDescription -cne "ChainHub $Edition Edition $short" -or
@@ -112,6 +117,7 @@ function Expand-Checked([string]$Archive, [string]$Destination, $Expected) {
             $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
             [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$path,$false)
             if ((Digest $path) -ne $Expected[$entry.FullName].sha256) { throw "ZIP hash mismatch: $($entry.FullName)" }
+            $null = Test-PrivatePaths $path $roots $Expected[$entry.FullName].sha256
         }
         Assert-Tree $Destination $files
     } finally { $zip.Dispose() }
@@ -172,10 +178,15 @@ try {
         $build = $builds | Where-Object edition -CEQ $ed
         [ordered]@{
             edition=$ed; archive=$file; bytes=(Get-Item -LiteralPath $archive).Length; sha256=Digest $archive
+            privacy=[ordered]@{
+                policy='chainhub-paths-v1'; checkerSHA256=$checkerHash; verified=$true
+                checkedUtc=[datetime]::UtcNow.ToString('o'); inspected=$files.Count; hits=0
+            }
             files=$inputs[$ed]; build=$build | Select-Object target,features,crt,targetFeature,tools,sdk,visualStudio,rustc,cargo,lockSHA256,scriptSHA256,resourceScriptSHA256,linkInputsSHA256,mapSHA256,peSHA256,bytes,sha256
         }
     }
     Assert-Source
+    if ((Digest $checker) -cne $checkerHash) { throw 'Build privacy: checker changed' }
     if ((Digest $BuildLedger) -ne $LedgerSHA256 -or (Digest $ApprovalCsv) -ne $ApprovalSHA256) { throw 'Ledger changed' }
     $record = [ordered]@{
         head=$Head; version=$Version; verificationOnly=[bool]$VerificationOnly; checkedExisting=[bool]$CheckArchives
