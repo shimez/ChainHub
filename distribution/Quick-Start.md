@@ -1,25 +1,198 @@
-# ChainHub · Quick Start
+# ChainHub — Quick Start
 
 [日本語](Quick-Start.ja.md)
 
-**Windows 11 x64** · Both editions dynamically link the CRT. Before launch, check for [Microsoft Visual C++ Redistributable v14 X64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) at least as recent as the MSVC build tools (current reference: 14.51.36231). If compatible, skip installation. Otherwise install or update to Microsoft's latest supported X64 package. A missing runtime can prevent startup before the tray appears. Installation may ask for administrator rights; normal use needs neither elevation nor developer tools. ChainHub neither bundles nor installs the runtime.
+## 1. System Requirements and Prerequisites
 
-[Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases) are optional, only for managing the standard loopback pair.
+- Windows 11 (64-bit, x64)
+- Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-Candidate baseline: supported Windows 11 24H2 or later, 25H2 or later for pair management. Minimum builds are not yet confirmed. MIDI requires Windows.Devices.Midi endpoints; management also checks available service and tool capabilities.
+Before launching ChainHub, download and install the following file:
 
-## Try a 15-second chain
+**[vc_redist.x64.exe (Official Microsoft Download)](https://aka.ms/vc14/vc_redist.x64.exe)**
 
-1. Extract the entire ZIP to a stable folder. Run `chainhub.exe`. Right-click Ch in the notification area (check hidden icons) → **Open WebUI**. The editor runs on this PC and uses Japanese labels.
-2. **Action Chains → Chainを追加** (add chain). Name it `Pause`. Add **Actionを追加 → Wait**, enter `15000` ms and click **編集完了**. This only waits; it sends nothing.
-3. **Triggers → Triggerを追加** (add trigger). Name it `Test`, check **有効**, select **Keyboard** under **Trigger種別**, choose Ctrl + Shift + F8 manually and set **実行先 → Action Chain** to `Pause`. Pick another unused shortcut if necessary: the foreground app receives it too.
-4. **Settings → Keyboard → Keyboard Trigger を有効にする** (enable). Click **保存・適用** (save and apply) and confirm. This applies all tabs and stops running chains. Check for errors.
-5. With no other chains running, press and release the shortcut once. Immediately open the tray menu → **Status Details**. Look for `active: 1`. Reopen after 15 seconds: `active: 0`. To end early use **Stop All Chains**. Disable the test trigger and save; switch Keyboard off if unused. **Exit** quits the app; closing the tab only closes the editor.
+ChainHub requires the x64 version. You do not need to install the x86 or ARM64 versions in addition.
 
-**Trial** accepts new OSC, MIDI and Keyboard starts for the first 60 minutes of each run. From exactly 60:00 it rejects new external starts, including Restart requests. Accepted runs continue, as do MIDI forwarding, editing and saving. Filtered still suppresses matches. The WebUI shows remaining time. Sleep counts; restarting the process resets the timer. Each start is judged at acceptance, not receipt. **Full** has no time limit. Settings are shared; neither edition needs online activation.
+If a compatible version is already installed, you can skip this step.
 
-## Manual update
+Installing the runtime may require administrator privileges, but ChainHub itself runs with standard user permissions.
 
-Before updating, use **Open Configuration Folder**, then **Exit**. Keep the old executable and a private backup of `%LOCALAPPDATA%\ChainHub` together. Extract the new ZIP separately, run one edition at a time and check settings and startup registration. To roll back, exit first and restore the matching old configuration and executable. Never overwrite live loopback ownership records with stale backups.
+If the runtime is missing or outdated, ChainHub may fail to start.
 
-`LICENSE` · `THIRD-PARTY-NOTICES.md` · `licenses/`
+Windows MIDI Services Tools are required only for managing virtual MIDI ports. You do not need them for normal use.
+
+The initial release of `chainhub.exe` will be unsigned.
+
+## 2. Launch ChainHub
+
+1. Extract the downloaded ZIP file to a folder of your choice.
+2. Double-click `chainhub.exe`.
+3. The ChainHub icon will appear in the Windows system tray.
+4. Right-click the ChainHub icon and select **Open WebUI**.
+
+The ChainHub configuration interface will open in your browser.
+
+If you cannot find the ChainHub icon, check the hidden icons in the system tray.
+
+## 3. Select Your Language
+
+Use the globe icon in the upper-right corner of the WebUI to switch between Japanese and English.
+
+Your language preference is retained for future sessions.
+
+The following instructions assume that English is selected.
+
+## 4. Create Your First Action Chain
+
+Let's create an Action Chain that waits for 15 seconds without requiring any external devices or applications.
+
+1. Open the **Action Chains** tab.
+2. Click **Add Action Chain**.
+3. Name the chain `Pause`.
+4. Click **Add Action** and select **Wait**.
+5. Enter `15000` as the wait time.
+6. Confirm that the displayed duration is 15 seconds, then click **Done editing**.
+
+You have created an Action Chain that waits for 15 seconds.
+
+You can also combine multiple actions in a single Action Chain.
+
+## 5. Add a Keyboard Trigger
+
+Configure a keyboard shortcut to start your Action Chain.
+
+1. Open the **Triggers** tab.
+2. Click **Add Trigger**.
+3. Name the trigger `Test`.
+4. Select **Keyboard** as the trigger type.
+5. Set the main key to `F8`, then select `Ctrl` and `Shift`.
+6. Select `Pause` as the target Action Chain.
+7. Check **Enable this Trigger**.
+
+In this example, Ctrl + Shift + F8 will start the Action Chain.
+
+Keyboard shortcuts are also passed to other applications. Choose a key combination that does not conflict with your usual shortcuts.
+
+## 6. Save and Apply Your Configuration
+
+1. Click **Save and apply** at the bottom of the page.
+2. Review the confirmation dialog and click **Save and apply**.
+3. Confirm that **Saved and applied** is displayed.
+
+Saving and applying affects changes across all tabs.
+
+Applying a configuration stops any running Action Chains.
+
+## 7. Run Your Action Chain
+
+Make sure no other Action Chains are running before trying this example.
+
+1. Press and release Ctrl + Shift + F8.
+2. Right-click the ChainHub icon in the system tray.
+3. Open **Status Details**.
+4. Confirm that `active: 1` is displayed.
+5. After 15 seconds, reopen Status Details and confirm that it has returned to `active: 0`.
+
+You have successfully started an Action Chain using a keyboard shortcut.
+
+This example only waits. It does not send OSC or MIDI messages or control other applications.
+
+When you have finished testing, disable the test trigger, then save and apply your changes.
+
+## 8. Try VRChat Integration
+
+If you use VRChat, try combining several actions to make your avatar jump.
+
+### Before You Begin
+
+- Launch VRChat and enable OSC.
+- Enter a world where jumping is permitted.
+- Set ChainHub's OSC destination to `127.0.0.1:9000` (when VRChat runs on the same PC with its default OSC settings).
+
+### Create an Action Chain
+
+1. Create an Action Chain named `VRChat Jump`.
+2. Add an OSC action.
+3. Click **Choose from list** in the OSC Address field.
+4. Search for `Jump`, then select `/input/Jump` and apply the suggestion.
+5. Set the argument type to Int32 and its value to `1`.
+6. Add a Wait action and set its duration to `500` ms.
+7. Add another OSC action and select `/input/Jump` in the same way.
+8. Set the argument type to Int32 and its value to `0`.
+
+Your Action Chain should look like this:
+
+| Order | Action | Settings |
+|---|---|---|
+| 1 | OSC | `/input/Jump`, Int32, 1 |
+| 2 | Wait | 500 ms (0.5 s) |
+| 3 | OSC | `/input/Jump`, Int32, 0 |
+
+This simulates pressing the jump button, waiting for half a second, and releasing it.
+
+ChainHub includes a built-in OSC address catalog for VRChat. Use **Choose from list** to search by operation name without having to remember OSC addresses.
+
+### Add a Trigger
+
+Add a Keyboard trigger and assign an available hotkey to `VRChat Jump`. Use the chain's Ignore (keep running) retrigger setting.
+
+Enable the trigger, then save and apply your changes.
+
+Press the hotkey in VRChat and check that your avatar jumps.
+
+This is how ChainHub lets you combine several actions and execute them from a single input.
+
+*Note: If the chain is stopped midway, the final 0 may not be sent. If this happens, send 0 to `/input/Jump` to release the input.*
+
+## 9. Stop or Exit ChainHub
+
+Right-click the ChainHub system tray icon to access the following options:
+
+| Menu | Function |
+|---|---|
+| Open WebUI | Open the configuration interface |
+| Status Details | View the current operating status |
+| Stop All Chains | Stop all running Action Chains |
+| Exit | Quit ChainHub |
+
+ChainHub continues running even after you close your browser.
+
+To exit ChainHub, select **Exit** from the system tray menu.
+
+## 10. About the Trial Edition
+
+The Trial Edition provides access to all features for the first 60 minutes after launch.
+
+After 60 minutes, starting new Action Chains from triggers is restricted.
+
+The following remain available:
+
+- Action Chains that are already running
+- MIDI Pass Through
+- Configuration editing and saving
+
+Time spent in sleep mode counts toward the time limit. Exiting and restarting ChainHub resets the timer.
+
+The Full Edition has no time limit.
+
+Both editions share the same configuration and require no online activation.
+
+## 11. Update ChainHub
+
+1. Select **Open Configuration Folder** from the system tray menu.
+2. Select **Exit** to quit ChainHub.
+3. Back up your current executable and configuration folder.
+4. Extract the new ZIP file to a separate folder.
+5. Launch the new `chainhub.exe` and check your configuration and connection status.
+
+Your configuration is stored in:
+
+`%LOCALAPPDATA%\ChainHub`
+
+If ChainHub is configured to start automatically at Windows sign-in, check the registered executable path after updating.
+
+Refer to the User Guide for information about rolling back to an earlier version or restoring virtual MIDI port management records.
+
+---
+
+For license information, see the included `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `licenses/` folder.

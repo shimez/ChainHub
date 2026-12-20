@@ -4,54 +4,137 @@
 
 [English](README.md) · [はじめに](distribution/Quick-Start.ja.md) · [利用ガイド](docs/user-guide.ja.md) · [変更履歴](CHANGELOG.md)
 
-**ひとつの入力で、一連の操作を実行。** ChainHubはWindowsの通知領域に常駐します。MIDIパッド、OSCメッセージ、ホットキーから同じAction Chainを呼び出せるので、処理の変更は一か所で済みます。
+**ひとつの入力で、一連の操作を実行。**
 
-![OSC, MIDI and Keyboard → Triggers → Action Chain → OSC, OBS and MIDI; independent MIDI Pass Through](docs/assets/flow.svg)
+ChainHubは、OSC・MIDI・キーボードを入力として、さまざまな操作を組み合わせて実行できるWindows常駐アプリケーションです。
+
+OSC送信、MIDI送信、OBSの操作などを「Action Chain」として自由に組み立て、ひとつの入力から実行できます。
+
+配信操作の自動化、VRChatとの連携、MIDIコントローラーの活用など、複数のアプリケーションやデバイスをつなぐハブとして利用できます。
+
+## 主な特徴
+
+- **Action Chain** — 複数の操作を自由に組み合わせて実行
+- **Triggers** — OSC・MIDI・グローバルホットキーからAction Chainを起動
+- **OBS WebSocket** — シーン切替、音量調整、配信・録画などを制御
+- **MIDI Pass Through** — Action Chainとは独立したMIDIメッセージの転送
+- **柔軟な実行制御** — Wait、Loop、Call Chain、入力値の変換に対応
+- **軽量な常駐動作** — Windowsの通知領域に常駐
+- **WebUI** — ブラウザーから設定・編集が可能
+- **日本語・英語対応** — WebUIの表示言語を切り替え可能
+- **VRChat向けOSC Addressカタログ** — 11カテゴリ・112件の候補から検索して設定
+
+## システム構成
+
+![ChainHubのシステム構成](docs/assets/flow.svg)
+
+複数のTriggerから同じAction Chainを呼び出せます。
+
+操作方法を追加・変更しても、共通の処理を作り直す必要はありません。
 
 ## こんな使い方ができます
 
-- MIDIフェーダーでOBSの音量を調整。CC 7の0～127を−60～0 dBに変換します。
-- ホットキーから複数のOSCを送信。Waitを挟むことでタイミングの調整も可能です。
-- OSCの合図でMIDIのプログラムを変更。VRChat用OSCとOBSのシーン切替も組み合わせられます。
-- 特定の操作だけをChainで処理し、残りは別アプリへ。MIDI Pass ThroughはChainの実行とは独立して動きます。
+### MIDIコントローラーでOBSを操作
 
-同じPCのWebUIで手順を並べ、**Loop** で反復し、**Call Chain** で共通処理を呼び出します。実行中の再入力で続行するか、最初からやり直すかも選べます。
+MIDIフェーダーの入力値をOBSの音量に変換したり、MIDIパッドからシーンを切り替えたりできます。
 
-![Action Chains · Wait · 1.0.0-dev.1](docs/assets/chains.png)
+### ホットキーで複数の操作を実行
 
-開発版の実画面です。[利用ガイド](docs/user-guide.ja.md) にはTriggers、Settings、MIDI Devices、Loopbackの画面も掲載しています。
+ひとつのホットキーから複数のOSCメッセージを送信できます。Waitを組み合わせることで、操作のタイミングも調整できます。
 
-## 導入と設定
+### VRChatと外部アプリケーションを連携
 
-**Windows 11 x64**。両版とも動的CRTを使います。起動前に、採用MSVCビルドツール（現時点の基準は14.51.36231）と同等以上の [Microsoft Visual C++ Redistributable v14 X64](https://learn.microsoft.com/ja-jp/cpp/windows/latest-supported-vc-redist) が必要です。対応版があれば追加導入は不要です。未導入・旧版ならMicrosoft公式の最新サポート版X64を導入・更新してください。不足時はトレイが出る前に起動できないことがあります。導入時は管理者権限を求められることがありますが、通常利用に昇格や開発環境は不要です。同梱・自動導入はしません。
+OSCをきっかけにMIDIを送信したり、VRChatへのOSC送信とOBSのシーン切替をひとつのAction Chainにまとめたりできます。
 
-[Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases) は標準Loopbackペアの管理にだけ使う任意ツールです。
+### MIDIコントローラーを複数の用途で活用
 
-基本機能はサポート期間内の24H2以降、ペア管理は25H2以降が候補で、最低対応版は未確定です。MIDIはWindows.Devices.Midiで利用可能な端点が必要です。管理にはサービスとツールの機能確認も必要です。
+特定のMIDIメッセージをAction Chainの起動に使用し、それ以外のメッセージを別のアプリケーションへ転送できます。
 
-初回正式版は準備中です。GitHubはソース用で、配布バイナリは掲載しません。入手した版のZIPを展開し、`chainhub.exe` を起動してトレイの **Open WebUI** を選びます。Chainを作り、Triggersで実行先に指定し、**保存・適用** で全タブを反映します。外部機器なしで[15秒のタイマー](distribution/Quick-Start.ja.md)を試せます。
+## WebUI
 
-### Trial / Full
+ChainHubは専用の編集アプリを必要とせず、普段使用しているブラウザーから設定できます。
 
-**Trial** は起動から60分間、全機能を使えます。ちょうど60分からOSC・MIDI・Keyboardによる新規起動だけを拒否します。Restart要求でも受付済みの実行は止まりません。MIDI転送・設定編集・保存は継続し、Filteredの一致抑止も有効です。残り時間はWebUIで確認できます。スリープも時間に含み、プロセス再起動でリセットします。受信時ではなく各起点の受付時に判定します。**Full** は無期限です。設定は共通でオンライン認証はありません。
+- **Action Chains** — 実行する操作の作成・編集
+- **Triggers** — Action Chainを起動する条件の設定
+- **Settings** — OSC、MIDI、OBSなどの設定・接続状態の確認
 
-### 手動更新
+日本語と英語の表示を切り替えられます。
 
-更新前に **Open Configuration Folder** で場所を開き、**Exit** で終了します。旧exeと `%LOCALAPPDATA%\ChainHub` の控えを一組で安全に保管します。新ZIPは別フォルダーに展開し、一方の版だけを起動して設定と自動起動登録を確認します。戻すときは終了後に対応する旧設定と旧exeを復元します。現行のLoopback管理記録を古い控えで上書きしないでください。
+## 動作環境・事前準備
 
-## 自己ビルド
+- Windows 11（64ビット・x64）
+- Microsoft Visual C++ 再頒布可能パッケージ v14（最新版・x64）
 
-Git、Rust stable（x64 MSVC）、Visual Studio C++ツール、Windows SDK、PowerShell 7.2以上を用意し、変更のないチェックアウトのルートで実行します。
+必要なランタイムは、以下のMicrosoft公式リンクから入手できます。
+
+**[vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe)**
+
+すでに対応するバージョンがインストールされている場合は、追加インストールは不要です。
+
+ChainHubで仮想MIDIポートを管理する場合のみ、対応するWindows MIDI Servicesと、別途導入するWindows MIDI Services Toolsが必要です。
+
+## 使い始める
+
+Full Edition（有償）とTrial Edition（無償）は、それぞれ日本語・英語のQuick Startを含む別々のZIPで配布する予定です。配布先の第一候補はBOOTHです。初回正式版の `chainhub.exe` にコード署名はありません。
+
+1. ダウンロードしたZIPファイルを展開します。
+2. `chainhub.exe` を起動します。
+3. Windowsの通知領域に表示されたChainHubアイコンを右クリックします。
+4. **Open WebUI** を選択します。
+
+詳細な手順は[はじめに（Quick Start）](distribution/Quick-Start.ja.md)を参照してください。
+
+## Full Edition / Trial Edition
+
+| 項目 | Full | Trial |
+|---|---|---|
+| Action Chain | 対応 | 対応 |
+| OSC・MIDI・Keyboard Trigger | 対応 | 対応 |
+| OBS WebSocket | 対応 | 対応 |
+| MIDI Pass Through | 対応 | 対応 |
+| 日本語・英語WebUI | 対応 | 対応 |
+| 新規Chain起動の時間制限 | なし | 起動から60分 |
+| オンライン認証 | 不要 | 不要 |
+
+Trial Editionでは、起動から60分経過するとTriggerによる新たなAction Chainの起動が制限されます。
+
+実行中のAction Chain、MIDI Pass Through、設定の編集・保存は引き続き利用できます。再起動すると利用時間がリセットされます。
+
+Full EditionとTrial Editionでは設定を共有できます。
+
+## パフォーマンス
+
+ChainHubは、他のアプリケーションと併用することを前提に、軽量な常駐動作を重視して設計されています。
+
+## ドキュメント
+
+- [はじめに（Quick Start）](distribution/Quick-Start.ja.md)
+- [利用ガイド](docs/user-guide.ja.md)
+- [変更履歴](CHANGELOG.md)
+
+## ソースコードからのビルド
+
+必要な環境：
+
+- Git
+- Rust stable（x64 MSVC）
+- Visual Studio C++ Build Tools
+- Windows SDK
+- PowerShell 7.2以降
+
+作業ツリーに未追跡ファイルを含む変更がない状態で、リポジトリのルートから実行します。
 
 ```powershell
 ./scripts/build-editions.ps1
 ```
 
-`target/editions/` 以下の実行別フォルダーに `builds.json` と両版の出力があります。標準のFullは時間制限なし、Trialは `trial` feature付きです。両方とも上記ランタイムが必要です。
+`target/editions/` 以下にFull EditionとTrial Editionのビルド結果が生成されます。
 
-## ライセンスと測定
+## ライセンス
 
-自作部分は[MIT](LICENSE)です。依存ライブラリとCC BY-SA 4.0の翻案データは[第三者表示](THIRD-PARTY-NOTICES.md)を参照してください。正式版のサイズ・メモリ・CPU・遅延の実測値は未確定です。
+ChainHubの自作部分は[MIT License](LICENSE)です。GitHubで公開しているソースコードから、Full Editionを購入せずに自分でビルドできます。
+
+使用している外部ライブラリ、アイコン、カタログデータなどのライセンスについては、[第三者ライセンス表示](THIRD-PARTY-NOTICES.md)を参照してください。
 
 ### Phase 4の測定結果
 

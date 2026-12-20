@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased — 1.0.0
+## 1.0.0 — Unreleased / 未公開
 
 First release in preparation. / 初回正式版に向けた公開前の機能一覧です。
 
 - Start reusable Action Chains from OSC, MIDI or global keyboard shortcuts. / OSC・MIDI・グローバルホットキーから共通のAction Chainを起動できます。
 - Send OSC and MIDI, control OBS over WebSocket, and map input values to action parameters. / OSC・MIDI送信とOBS操作を組み合わせ、入力値を変換して利用できます。
-- Sequence actions with waits, finite loops, calls, retrigger rules and stop controls. / 待機・有限ループ・呼び出し・再起動ルール・停止で実行を制御できます。
-- Connect USB, Bluetooth LE and loopback MIDI ports, forward messages independently and manage a temporary standard pair. / USB・BLE・LoopbackのMIDI接続、独立した転送、一時標準ペアの管理に対応します。
+- Use Wait, Loop, Call Chain and Stop All Chains to control execution. Choose Ignore or Restart for repeated input. / Wait・Loop・Call Chain・Stop All Chainsで実行を制御し、再入力時の動作をIgnoreまたはRestartから選べます。
+- Connect USB, Bluetooth LE and loopback MIDI ports, manage a temporary virtual MIDI port pair and forward messages independently with MIDI Pass Through. / USB・BLE・LoopbackのMIDI接続、仮想MIDIポートの一時ペアの管理、Chainの実行から独立したMIDI Pass Throughに対応します。
 - Edit chains and triggers, enable individual keyboard shortcuts, and review save and connection status in the local WebUI. / 同一PCのWebUIでChainやTriggerを編集し、キーボードショートカットを個別に有効化できます。保存状態や機器の接続状況も確認できます。
 - Switch the WebUI between Japanese and English without losing unsaved edits. Full and Trial remember the same language choice. / 未保存の編集を保ったまま、WebUIを日本語と英語で切り替えられます。選択した言語はFullとTrialで共有されます。
-- Use the tray menu to open the WebUI, check diagnostics or stop all chains. You can also opt into startup at Windows sign-in. / トレイメニューからWebUIを開き、診断情報の確認や全Chainの停止ができます。Windowsサインイン時の自動起動も設定できます。
-- Use the same settings in Trial and Full. Trial limits new starts after 60 minutes. / 両版で設定を共有でき、Trialでは60分経過後に新規起動を制限します。
+- ChainHub runs in the background on Windows. Open the WebUI, check diagnostics or stop all chains from the system tray. Startup at sign-in is optional. / Windowsに常駐し、タスクトレイからWebUIを開いたり、診断情報を確認したり、全Chainを停止したりできます。サインイン時の自動起動も設定できます。
+- Full Edition and Trial Edition share settings. Full has no time limit. After 60 minutes, Trial restricts new starts from triggers while running chains and MIDI Pass Through continue. / Full EditionとTrial Editionで設定を共有できます。Fullは時間制限なし、Trialは起動から60分後にTriggerによる新規起動を制限します。実行中のChainとMIDI Pass Throughは継続します。

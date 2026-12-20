@@ -2,56 +2,139 @@
 
 # ChainHub
 
-[日本語](README.ja.md) · [Quick Start](distribution/Quick-Start.md) · [User guide](docs/user-guide.md) · [Changelog](CHANGELOG.md)
+[日本語](README.ja.md) · [Quick Start](distribution/Quick-Start.md) · [User Guide](docs/user-guide.md) · [Changelog](CHANGELOG.md)
 
-**Run a sequence of actions from a single input.** ChainHub lives in the Windows tray. A MIDI pad, an OSC message or a keyboard shortcut can start the same Action Chain, so you can change the sequence once for every trigger.
+**One input. A sequence of actions.**
 
-![OSC, MIDI and Keyboard → Triggers → Action Chain → OSC, OBS and MIDI; independent MIDI Pass Through](docs/assets/flow.svg)
+ChainHub is a Windows system tray application that connects OSC, MIDI, and keyboard inputs to customizable sequences of actions.
 
-## What you can do
+Build your own Action Chains by combining OSC messages, MIDI messages, OBS controls, and more, then trigger them from a single input.
 
-- Move a MIDI fader to adjust OBS volume. Convert CC 7 from 0–127 to −60–0 dB.
-- Press a shortcut to send several OSC messages, with a Wait between cues.
-- Turn an OSC cue into a MIDI Program Change, or combine a VRChat OSC action with an OBS scene switch.
-- Reserve one controller for a chain and forward the rest to another app. MIDI Pass Through runs independently of chain execution.
+Automate streaming workflows, integrate with VRChat, and connect MIDI controllers with your favorite applications.
 
-Arrange steps in the local WebUI. Repeat a group with **Loop**, reuse a sequence with **Call Chain**, and choose whether a repeated trigger keeps or restarts the current run.
+## Key Features
 
-![Action Chains · Wait · 1.0.0-dev.1](docs/assets/chains.png)
+- **Action Chains** — Combine multiple actions into reusable sequences.
+- **Triggers** — Start Action Chains from OSC, MIDI, or global keyboard shortcuts.
+- **OBS WebSocket** — Control scenes, audio levels, streaming, recording, and more.
+- **MIDI Pass Through** — Forward MIDI messages independently of Action Chain execution.
+- **Flexible Execution** — Use Wait, Loop, Call Chain, and input value conversions.
+- **Lightweight Operation** — Runs in the Windows system tray.
+- **WebUI** — Configure and edit settings from your browser.
+- **Japanese and English** — Switch between both WebUI languages.
+- **VRChat OSC Address Catalog** — Search and select from 112 entries across 11 categories.
 
-Development screen, Japanese UI. The guide also shows [Triggers, Settings, MIDI Devices and Loopback](docs/user-guide.md).
+## System Overview
 
-## Get started
+![ChainHub system overview](docs/assets/flow.svg)
 
-**Windows 11 x64** · Both editions dynamically link the CRT. Before launch, check for [Microsoft Visual C++ Redistributable v14 X64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) at least as recent as the MSVC build tools (current reference: 14.51.36231). If compatible, skip installation. Otherwise install or update to Microsoft's latest supported X64 package. A missing runtime can prevent startup before the tray appears. Installation may ask for administrator rights; normal use needs neither elevation nor developer tools. ChainHub neither bundles nor installs the runtime.
+Multiple triggers can start the same Action Chain.
 
-[Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases) are optional, only for managing the standard loopback pair.
+Add or change input methods without rebuilding the underlying sequence of actions.
 
-Candidate baseline: supported Windows 11 24H2 or later, 25H2 or later for pair management. Minimum builds are not yet confirmed. MIDI requires Windows.Devices.Midi endpoints; management also checks available service and tool capabilities.
+## Use Cases
 
-The first release is in preparation. GitHub is for source, not binary downloads. Once you have an edition ZIP, extract it, run `chainhub.exe` and choose **Open WebUI** from the tray. Create a chain, select it in Triggers, then click **保存・適用** to apply all tabs. Try the [15-second timer](distribution/Quick-Start.md) without external hardware.
+### Control OBS with a MIDI Controller
 
-### Trial / Full
+Map MIDI fader values to OBS audio levels or switch scenes using MIDI pads.
 
-**Trial** accepts new OSC, MIDI and Keyboard starts for the first 60 minutes of each run. From exactly 60:00 it rejects new external starts, including Restart requests. Accepted runs continue, as do MIDI forwarding, editing and saving. Filtered still suppresses matches. The WebUI shows remaining time. Sleep counts; restarting the process resets the timer. Each start is judged at acceptance, not receipt. **Full** has no time limit. Settings are shared; neither edition needs online activation.
+### Run Multiple Actions with a Keyboard Shortcut
 
-### Manual update
+Send multiple OSC messages from a single keyboard shortcut. Use Wait actions to control the timing between messages.
 
-Before updating, use **Open Configuration Folder**, then **Exit**. Keep the old executable and a private backup of `%LOCALAPPDATA%\ChainHub` together. Extract the new ZIP separately, run one edition at a time and check settings and startup registration. To roll back, exit first and restore the matching old configuration and executable. Never overwrite live loopback ownership records with stale backups.
+### Connect VRChat with External Applications
 
-## Build from source
+Send MIDI messages in response to OSC input, or combine VRChat OSC commands and OBS scene changes in one Action Chain.
 
-Use a clean checkout with Git, stable Rust for x64 MSVC, Visual Studio C++ tools, Windows SDK and PowerShell 7.2+. From the repository root run:
+### Use a MIDI Controller for Multiple Applications
+
+Use selected MIDI messages to trigger Action Chains while forwarding other messages to another application.
+
+## WebUI
+
+Configure ChainHub directly from your web browser without installing a separate editor.
+
+- **Action Chains** — Create and edit sequences of actions.
+- **Triggers** — Configure the conditions that start Action Chains.
+- **Settings** — Configure OSC, MIDI, OBS, and review connection status.
+
+The WebUI supports both Japanese and English.
+
+## System Requirements and Prerequisites
+
+- Windows 11 (64-bit, x64)
+- Microsoft Visual C++ Redistributable v14 (latest version, x64)
+
+Download the required runtime from Microsoft's official download link:
+
+**[vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe)**
+
+If a compatible version is already installed, no additional installation is required.
+
+Only virtual MIDI port management in ChainHub requires compatible Windows MIDI Services and the separately installed Windows MIDI Services Tools.
+
+## Getting Started
+
+We plan to distribute Full Edition (paid) and Trial Edition (free) as separate ZIP files, each with the Quick Start in English and Japanese. BOOTH is our first choice for distribution. The initial release of `chainhub.exe` will be unsigned.
+
+1. Extract the downloaded ZIP file.
+2. Run `chainhub.exe`.
+3. Right-click the ChainHub icon in the Windows system tray.
+4. Select **Open WebUI**.
+
+See the [Quick Start](distribution/Quick-Start.md) for detailed instructions.
+
+## Full Edition / Trial Edition
+
+| Feature | Full | Trial |
+|---|---|---|
+| Action Chains | Yes | Yes |
+| OSC, MIDI, and Keyboard Triggers | Yes | Yes |
+| OBS WebSocket | Yes | Yes |
+| MIDI Pass Through | Yes | Yes |
+| Japanese and English WebUI | Yes | Yes |
+| Time limit for starting new chains | None | 60 minutes per session |
+| Online activation | Not required | Not required |
+
+After 60 minutes, the Trial Edition restricts new Action Chain starts from triggers.
+
+Running Action Chains, MIDI Pass Through, and configuration editing and saving remain available. Restarting ChainHub resets the timer.
+
+The Full and Trial Editions share the same configuration.
+
+## Performance
+
+ChainHub is designed for lightweight background operation alongside other applications.
+
+## Documentation
+
+- [Quick Start](distribution/Quick-Start.md)
+- [User Guide](docs/user-guide.md)
+- [Changelog](CHANGELOG.md)
+
+## Building from Source
+
+Required tools:
+
+- Git
+- Rust stable (x64 MSVC)
+- Visual Studio C++ Build Tools
+- Windows SDK
+- PowerShell 7.2 or later
+
+Run the following command from the repository root with a clean working tree, including no untracked files:
 
 ```powershell
 ./scripts/build-editions.ps1
 ```
 
-Look under `target/editions/` for the run’s `builds.json` and separate Full and Trial outputs. Full is the unrestricted default; Trial enables the `trial` feature. Both require the runtime above.
+The Full and Trial Edition builds are generated under `target/editions/`.
 
-## License and measurements
+## License
 
-Original work is [MIT](LICENSE). See [third-party notices](THIRD-PARTY-NOTICES.md) for dependencies and the CC BY-SA 4.0 catalog adaptations. Release size, memory, CPU and latency measurements are pending.
+ChainHub's original work is licensed under the [MIT License](LICENSE). You can build ChainHub from the source code on GitHub without purchasing Full Edition.
+
+See the [Third-Party Notices](THIRD-PARTY-NOTICES.md) for license information covering external libraries, icons, catalog data, and other third-party resources.
 
 ### Phase 4の測定結果
 

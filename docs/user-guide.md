@@ -1,129 +1,676 @@
-# ChainHub · User guide
+# ChainHub — User Guide
 
-[日本語](user-guide.ja.md) · [Overview](../README.md)
+[日本語](user-guide.ja.md) · [Overview](../README.md) · [Quick Start](../distribution/Quick-Start.md)
 
-## 1. Before you start
+ChainHub is a Windows system tray application that executes a sequence of actions in response to OSC, MIDI, or keyboard input.
 
-**Windows 11 x64** · Both editions dynamically link the CRT. Before launch, check for [Microsoft Visual C++ Redistributable v14 X64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) at least as recent as the MSVC build tools (current reference: 14.51.36231). If compatible, skip installation. Otherwise install or update to Microsoft's latest supported X64 package. A missing runtime can prevent startup before the tray appears. Installation may ask for administrator rights; normal use needs neither elevation nor developer tools. ChainHub neither bundles nor installs the runtime.
+If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-Start.md). This guide explains how to configure and use each feature and what to check if something goes wrong.
 
-[Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases) are optional, only for managing the standard loopback pair.
+## Contents
 
-Candidate baseline: supported Windows 11 24H2 or later, 25H2 or later for pair management. Minimum builds are not yet confirmed. MIDI requires Windows.Devices.Midi endpoints; management also checks available service and tool capabilities.
+1. [System Requirements and Setup](#1-system-requirements-and-setup)
+2. [Basic Operation](#2-basic-operation)
+3. [Action Chains](#3-action-chains)
+4. [Keyboard](#4-keyboard)
+5. [OSC](#5-osc)
+6. [MIDI](#6-midi)
+7. [Virtual MIDI Ports (Loopback)](#7-virtual-midi-ports-loopback)
+8. [OBS WebSocket](#8-obs-websocket)
+9. [Value Settings and Examples](#9-value-settings-and-examples)
+10. [Configuration Management and Troubleshooting](#10-configuration-management-and-troubleshooting)
 
-**Trial** accepts new OSC, MIDI and Keyboard starts for the first 60 minutes of each run. From exactly 60:00 it rejects new external starts, including Restart requests. Accepted runs continue, as do MIDI forwarding, editing and saving. Filtered still suppresses matches. The WebUI shows remaining time. Sleep counts; restarting the process resets the timer. Each start is judged at acceptance, not receipt. **Full** has no time limit. Settings are shared; neither edition needs online activation.
+## 1. System Requirements and Setup
 
-## 2. First run: a timer without hardware
+### 1.1 System Requirements
 
-1. Extract the entire ZIP to a stable folder. Run `chainhub.exe`. Right-click Ch in the notification area (check hidden icons) → **Open WebUI**. The editor runs on this PC and uses Japanese labels.
-2. **Action Chains → Chainを追加** (add chain). Name it `Pause`. Add **Actionを追加 → Wait**, enter `15000` ms and click **編集完了**. This only waits; it sends nothing.
-3. **Triggers → Triggerを追加** (add trigger). Name it `Test`, check **有効**, select **Keyboard** under **Trigger種別**, choose Ctrl + Shift + F8 manually and set **実行先 → Action Chain** to `Pause`. Pick another unused shortcut if necessary: the foreground app receives it too.
-4. **Settings → Keyboard → Keyboard Trigger を有効にする** (enable). Click **保存・適用** (save and apply) and confirm. This applies all tabs and stops running chains. Check for errors.
-5. With no other chains running, press and release the shortcut once. Immediately open the tray menu → **Status Details**. Look for `active: 1`. Reopen after 15 seconds: `active: 0`. To end early use **Stop All Chains**. Disable the test trigger and save; switch Keyboard off if unused. **Exit** quits the app; closing the tab only closes the editor.
+- Windows 11 (64-bit, x64)
+- Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-![Action Chains · Wait](assets/chains.png)
+The initial release of `chainhub.exe` will be unsigned.
 
-Screens show the Japanese development WebUI (1.0.0-dev.1), with sample settings. The example above uses 15000 instead of the pictured 750 so you have time to check the tray. Use your own ports.
+Before launching ChainHub, download and install the required runtime:
 
-## 3. Build a sequence
+**[vc_redist.x64.exe (Official Microsoft Download)](https://aka.ms/vc14/vc_redist.x64.exe)**
 
-Triggers decide **when**; Action Chains decide **what happens**. Point several triggers to one chain. Drag actions into order or use the arrows. Duplicate a step or a whole loop to reuse its values. Remove references, including disabled triggers and calls, before deleting a chain.
+You do not need to install the x86 or ARM64 versions in addition. If a compatible version is already installed, you can skip this step. If the runtime is missing or outdated, ChainHub may fail to start before its system tray icon appears.
 
-| Action | Effect |
+Installing the runtime may require administrator privileges, but ChainHub itself runs with standard user permissions. No development environment is required. ChainHub neither bundles nor automatically installs the runtime.
+
+Reference: [Official Microsoft runtime information](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+
+### 1.2 Optional Tools
+
+[Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases) are required when creating or deleting virtual MIDI ports (Loopback) managed by ChainHub. You do not need to install them specifically for ChainHub if you only use physical MIDI devices or existing MIDI ports.
+
+Virtual port management requires compatible Windows MIDI Services and tools to be available. See section 7 for details.
+
+### 1.3 Starting and Exiting ChainHub
+
+1. Extract the entire distribution ZIP file to a folder you intend to keep using.
+2. Run `chainhub.exe`.
+3. Right-click the Ch icon in the Windows system tray and select **Open WebUI**.
+
+The configuration interface opens in a browser on the same PC. If you cannot find the icon, check the hidden icons in the system tray.
+
+Closing your browser does not quit ChainHub. It continues to run in the background, monitor triggers, and execute Action Chains. To quit, select **Exit** from the system tray menu.
+
+### 1.4 Full Edition and Trial Edition
+
+| Feature | Full Edition | Trial Edition |
+|---|---|---|
+| Available features | All features | All features |
+| Starting new Action Chains | No time limit | First 60 minutes after launch |
+| Online activation | Not required | Not required |
+
+After 60 minutes, the Trial Edition restricts new Action Chain starts from OSC, MIDI, and Keyboard triggers. Actions that are already running continue, and MIDI Pass Through, configuration editing and saving, diagnostics, and stop controls remain available. After the time limit expires, an input that would normally restart a running chain will not stop that chain.
+
+You can check the remaining time in the WebUI. Time spent in sleep or hibernation counts toward the time limit. Exiting and restarting ChainHub resets the timer.
+
+Both editions share the same configuration and language preference for the same Windows user. Do not run both editions at the same time. Exit the currently running edition before switching.
+
+## 2. Basic Operation
+
+### 2.1 WebUI Layout
+
+| Tab | Purpose |
 |---|---|
-| Wait | Delay this run by 1–3,600,000 ms. Other chains can run. |
-| Loop | Repeat the enclosed steps 1–10,000 times. Nest up to 8 levels per chain. |
-| Call Chain | Run another chain and return. Up to 16 outstanding calls; cycles are rejected. |
-| Stop All Chains | Stop other runs and continue this one, even inside a call. The tray command stops **all** runs. |
-| OSC / MIDI / OBS | Send a message or request an operation as described below. |
+| Action Chains | Define what to execute |
+| Triggers | Define which inputs start the actions |
+| Settings | Configure destinations, devices, and connection settings |
 
-On a second trigger for a running root, **Ignore** keeps its progress and original input; **Restart** stops that run including calls, then starts at step one with the new input. Calls do not apply the callee’s retrigger rule. Different roots can run concurrently in no guaranteed order. Stop cannot recall sent messages or undo external changes.
+An Action Chain is a sequence of operations. A trigger defines the condition that starts that sequence. Multiple triggers can start the same Action Chain.
+
+Settings contains the following categories.
+
+| Category | Contents |
+|---|---|
+| General | Startup and other basic settings |
+| OSC | OSC reception and destinations |
+| OBS | OBS WebSocket connection settings |
+| MIDI | Input and output devices, forwarding, and virtual MIDI ports |
+| Diagnostics | Logs and detailed diagnostic information |
+
+Your edits are retained when switching between categories or tabs.
+
+### 2.2 Switching Languages
+
+Select Japanese (日本語) or English using the globe icon in the upper-right corner of the WebUI. If no preference has been set, ChainHub uses the browser's preferred language: Japanese when it is Japanese, and English otherwise.
+
+Switching languages does not discard unsaved edits or stop running chains. Your preference is retained for future sessions. User-defined names, OSC addresses, and original text received from external sources are not translated.
+
+The system tray menu uses English labels.
+
+### 2.3 Creating an Action Chain and a Trigger
+
+1. Select **Action Chains → Add Action Chain** to create the sequence you want to run.
+2. Click **Add Action** to add the required actions in order.
+3. Select **Triggers → Add Trigger** to configure the input type and conditions.
+4. Select the target Action Chain and enable the trigger.
+5. Click **Save and apply** to apply your configuration.
+
+See the [Quick Start](../distribution/Quick-Start.md) for a 15-second timer that requires no external devices and a VRChat jump example.
+
+### 2.4 Saving and Applying Changes
+
+**Save and apply** at the bottom of the page applies changes across all tabs, not just the current tab. Applying a configuration stops running Action Chains and disconnects affected manually connected devices. Reconnect them as necessary.
+
+Confirm that **Saved and applied** is displayed before testing your configuration. The saved configuration and the configuration currently in use may differ. See section 10 for the meaning of each status and how to resolve problems.
+
+## 3. Action Chains
+
+### 3.1 Action Types
+
+| Action | Function |
+|---|---|
+| OSC | Send OSC messages |
+| MIDI | Send MIDI messages |
+| OBS | Control OBS through OBS WebSocket |
+| Wait | Wait for a specified duration |
+| Loop | Repeat the enclosed actions a specified number of times |
+| Call Chain | Call another Action Chain |
+| Stop All Chains | Stop all other running sequences |
+
+Actions are executed from top to bottom. Drag actions or use the arrows to reorder them, and duplicate similar actions to reuse their settings. Before deleting a chain, change or remove all triggers and Call Chain actions that reference it, including disabled triggers.
+
+### 3.2 Wait
+
+The wait time ranges from 1 to 3,600,000 ms (up to one hour). When you enter a valid fixed value, the WebUI also displays its duration in seconds, minutes, or hours.
+
+| Input | Converted duration |
+|---:|---|
+| 500 ms | 0.5 s |
+| 1500 ms | 1.5 s |
+| 60000 ms | 1 min |
+| 61005 ms | 1 min 1.005 s |
+| 3600000 ms | 1 h |
+
+Only the current sequence waits. Other Action Chains can continue running.
+
+The converted duration may not be displayed for an out-of-range value or a duration determined at runtime, such as one taken from an input argument.
+
+### 3.3 Loop
+
+Loop groups actions together and repeats them the specified number of times.
+
+```text
+Loop (3 times)
+ ├ OSC
+ └ Wait 500 ms
+Next action
+```
+
+In this example, the OSC message is sent and the 500 ms wait is performed three times before execution continues with the next action outside the loop.
+
+The repeat count ranges from 1 to 10,000. Loops can be nested up to eight levels within each chain. Click **Add Action inside Loop** to add an action to the repeated sequence.
+
+### 3.4 Call Chain
+
+If several Action Chains need the same operations, use Call Chain to reuse a common sequence.
+
+```text
+Chain A
+ ├ OSC
+ ├ Call Chain B
+ │   └ OBS
+ └ Wait
+```
+
+When Chain B finishes, execution returns to the next action in Chain A.
+
+Calls can be nested up to 16 levels. Circular calls are not allowed, such as Chain A calling Chain B, which in turn calls Chain A again.
+
+### 3.5 When a Running Chain Is Triggered Again
+
+| Setting | Behavior |
+|---|---|
+| Ignore (keep running) | Ignore the new input and continue the current sequence |
+| Restart (start over) | Stop the current sequence and start again with the new input |
+
+Ignore also retains the original input values. Restart ends the entire current sequence, including any called chains, before starting again.
+
+This setting applies to the chain started directly by a trigger. The retrigger setting of a chain called through Call Chain is not used. Sequences started by separate triggers may run concurrently, and their relative order is not guaranteed.
+
+### 3.6 Stop All Chains
+
+When added as an action, **Stop All Chains** stops all other running Action Chains. The chain executing this action does not stop; it continues with its next action.
+
+If Stop All Chains is used inside a chain called through Call Chain, the entire calling sequence, including the caller, continues running.
+
+Selecting **Stop All Chains** from the system tray menu instead stops all running Action Chains.
+
+Stopping a chain does not undo OSC or MIDI messages that have already been sent or OBS operations that have already been performed.
 
 ## 4. Keyboard
 
-![Triggers · Keyboard](assets/triggers.png)
+### 4.1 Registering a Hotkey
 
-Initially off, including older configurations. Select one main key and exactly the required Ctrl, Alt and Shift modifiers (either side, or none). Press modifiers first. A main-key press starts once; release it before pressing again. Holding it, changing modifiers while held or releasing does not retrigger. Enabled duplicates are rejected even for different targets. Keyboard supplies **no input arguments**.
+1. Select **Triggers → Add Trigger**.
+2. Set the trigger type to **Keyboard**.
+3. Select the main key and any required Ctrl, Alt, or Shift modifiers.
+4. Select the target Action Chain.
+5. Check **Enable this Trigger**.
+6. Save and apply your changes.
 
-Use A–Z, top-row digits, F1–11 or F13–24, keypad digits, arithmetic keys and decimal point, Space, Tab, Enter, Backspace, Esc, arrows, Home, End, Page Up/Down, Insert or Delete. Check NumLock. Win, modifiers alone, F12, IME keys, layout-specific symbols, lock/media/power keys and reserved shortcuts are excluded.
+There is no global Keyboard enable setting. Manage hotkeys by enabling or disabling individual triggers. A Keyboard trigger created by adding, duplicating, or changing the type of a trigger is disabled by default. Enable only the triggers you intend to use.
 
-Alternatively click **直接登録**, wait for capture readiness, then press the combination within 30 seconds. Only Keyboard starts pause during capture. Cancel or leave the window to abort. Check the result and save. Use manual selection if the browser misses a key.
+ChainHub monitors keyboard input only while at least one enabled Keyboard trigger is present. Monitoring stops when all Keyboard triggers are disabled.
 
-Shortcuts work across apps on the ordinary desktop and **do not consume input**. Even password entry can trigger them. Avoid single letters and everyday shortcuts. Other apps or Windows may intercept events. Do not rely on elevated, locked or secure desktops or Modern Standby resume. If unresponsive, release all keys, check Keyboard diagnostics, disable and apply, then re-enable and apply or restart.
+### 4.2 Capturing a Hotkey
 
-Ordinary typing is not recorded. Unmatched keys are not logged or sent. Only registered settings and their local editing traffic are needed. No key data is passed to the chain.
+1. Click **Capture hotkey**.
+2. Wait until capture is ready, then press the desired key combination within 30 seconds.
+3. Release the main key and check the captured combination.
+4. Click **Finish capture**.
+5. Check whether the trigger is enabled, then save and apply your changes.
+
+During capture, only the starting of chains from Keyboard triggers is temporarily suspended. Other triggers and normal keyboard input remain available. You can cancel capture or interrupt it by moving focus away. If a key cannot be captured, select it manually.
+
+### 4.3 Hotkey Matching and Supported Keys
+
+A hotkey starts its chain when the main key and required modifier keys match exactly. Left and right Ctrl, Alt, and Shift are treated the same. Press the modifiers first, then press the main key.
+
+Holding down the main key or changing modifiers while it is held does not start the chain again. Release and press the main key again to trigger another start. The same key combination cannot be assigned to multiple enabled Keyboard triggers.
+
+| Supported keys | Examples |
+|---|---|
+| Letters and digits | A–Z, top-row 0–9 |
+| Function keys | F1–F11, F13–F24 |
+| Numeric keypad | Digits, arithmetic operators, decimal point |
+| Basic keys | Space, Tab, Enter, Backspace, Esc |
+| Navigation and editing keys | Arrow keys, Home, End, Page Up, Page Down, Insert, Delete |
+
+Windows key combinations, modifier-only combinations, F12, IME function keys, keyboard-layout-dependent symbols, lock keys, media keys, power keys, and OS-reserved operations are not supported. Pay attention to NumLock when using the numeric keypad.
+
+Keyboard triggers do not provide input arguments. Referencing OSC or MIDI input arguments in a chain started by a hotkey results in an error.
+
+### 4.4 Using Hotkeys with Other Applications
+
+On the normal Windows desktop, hotkeys work even when another application is in the foreground. ChainHub does not suppress normal key input, so the foreground application also receives those keystrokes.
+
+A hotkey may match while you are entering a password. Avoid single letter keys, frequently used shortcuts, and combinations such as Ctrl + Alt that may conflict with AltGr. Choose a combination you do not normally use.
+
+Hotkeys may not work in certain situations because of OS or application shortcut handling, differences in privileges, the lock screen, secure desktops, or recovery from Modern Standby. If a hotkey does not respond, release all keys and check the detailed Keyboard diagnostics in Diagnostics. If needed, disable the trigger and apply the configuration, then enable it again and apply, or restart ChainHub.
+
+ChainHub does not record normal input or send unmatched keystrokes externally. Key information is not passed to Action Chains as input arguments.
 
 ## 5. OSC
 
-Settings defaults to **Local Only**, UDP 19000. Use All Interfaces only on a trusted network; OSC can control real outputs. Set the sender to this PC and port. For **OSC** triggers enter a literal address such as `/show/main`. Remove the initial argument for a no-argument trigger. **Exact Match** checks address and ordered argument count, types and values. **Address Only** ignores arguments for matching but passes them on. Use single messages, not bundles.
+### 5.1 Configuring OSC Reception
 
-For an OSC action enter the address and zero or more Int32, Float32, String or Bool arguments. Reorder as the receiver expects. Default destination is `127.0.0.1:9000`; **Destination Override** sets a numeric IPv4 and port per action. Avoid sending back to your listener. **一覧から選択** offers VRChat addresses for actions only. Confirm the receiver’s OSC settings; UDP send success does not confirm delivery.
+Go to **Settings → OSC → OSC Receive**.
 
-## 6. MIDI Devices
+| Setting | Default |
+|---|---|
+| Receive mode | Local Only |
+| Receive port | UDP 19000 |
 
-![MIDI Devices](assets/midi.png)
+To receive OSC from devices other than the local PC, select **All Interfaces**. Since this allows external devices to start ChainHub operations, use this mode only on a trusted network.
 
-In Settings, connect USB or pair BLE in Windows, enable MIDI, click **利用可能なポートを検索**, choose a port and add the input or output. Name it, select a default output if needed, save and click **接続状態を更新**. A MIDI action uses that default or a specific registered output.
+Set the sending device or application's OSC destination to the IP address of the PC running ChainHub and the configured receive port. Use individual OSC messages, not OSC bundles.
 
-Automatic reconnect requires unique identity after Windows reconnects. For BLE use a paired, identifiable public address; random addresses including RPA cannot auto-bind. For manual or suspended entries, search again and use **登録内容を編集** to reselect after disconnect or restart. Keep the existing registration to preserve references. On migration, reselect legacy ports; unselected ones can remain paused. First migration save backs up the original as `config.pre-4.1.*.bak`.
+### 5.2 OSC Trigger
 
-For a MIDI trigger choose one input and message. Each field must match **Any**, **Exact** or inclusive **Range**. Input arguments are Int32. #1 is Channel 1–16. Remaining fields are 0–127 except Bend. The same fields define output messages.
+Select **OSC** as the trigger type and specify the OSC address and match mode.
 
-| Message | #2 | #3 |
+| Match mode | Matching condition |
+|---|---|
+| Address Only | OSC address only |
+| Exact Match | Address and argument count, order, types, and values |
+
+For an Exact Match trigger that expects no arguments, remove any unnecessary default arguments. Arguments received using Address Only can also be used by the target chain.
+
+### 5.3 OSC Action
+
+1. Configure the destination under **Settings → OSC → OSC Destination**.
+2. Add an **OSC** action to an Action Chain.
+3. Specify the OSC address and any required arguments.
+
+The default destination is `127.0.0.1:9000`.
+
+| Argument type | Value |
+|---|---|
+| Int32 | Integer |
+| Float32 | Floating-point number |
+| Bool | true / false |
+| String | Text |
+
+An OSC action can have zero or more arguments, and you can reorder them. To use a different destination for a particular action, select **Destination Override (this Action only)** and specify the IPv4 address and port.
+
+Avoid accidentally sending messages back to ChainHub's own OSC receive endpoint. With UDP, successful sending does not guarantee successful reception or processing by the receiving application.
+
+### 5.4 VRChat OSC Address Catalog
+
+OSC actions include a catalog of VRChat OSC addresses. You can search by function name or address without needing to remember the address yourself.
+
+1. Click **Choose from list** in the OSC action.
+2. Enter a term such as `Jump` in the search field.
+3. Click the desired suggestion. If prompted, review the argument settings and choose how to apply the suggestion.
+4. Check the address and argument settings.
+
+The catalog supports Japanese and English and contains 112 entries across 11 categories. Available operations also depend on VRChat settings, the world, and the client's current state. This does not guarantee that every entry has been verified in the actual application.
+
+See the Quick Start for the VRChat jump example.
+
+## 6. MIDI
+
+### 6.1 Registering MIDI Devices
+
+Connect USB MIDI devices to your PC and pair Bluetooth LE MIDI devices in Windows before configuring them in ChainHub.
+
+1. Open **Settings → MIDI**.
+2. Click **Add input** or **Add output**.
+3. Find available ports if necessary and select the desired port.
+4. Click **Add to draft**.
+5. Configure the registration and **Default MIDI output** as needed.
+6. Check **Enable MIDI**, then save and apply your changes.
+7. Click **Refresh connection status** and check that the device is connected.
+
+You can register up to 16 MIDI inputs and 16 MIDI outputs. Registering a device and connecting to it are separate operations. Changes to registrations and the default output take effect when you save and apply them.
+
+In a MIDI action, you can use the default output or select a registered output device individually.
+
+### 6.2 Automatic and Manual Connection
+
+Automatic connection is used when a connected device can be uniquely identified as the same device that was registered previously. If a Bluetooth device's identifying information changes, for example, automatic reconnection may not be possible.
+
+For manually connected devices, search for and select the port again after restarting ChainHub or disconnecting the device. Selecting the port again through **Edit registration** retains existing references from triggers and actions.
+
+If a registration from an older development version indicates that a port must be selected again, use the same procedure. Registrations that are not selected again can be saved in a dormant state. During the initial migration, the original configuration is backed up as `config.pre-4.1.*.bak`.
+
+### 6.3 MIDI Trigger
+
+Select **MIDI** as the trigger type, then specify the input device and message type. Set the matching condition for each field as follows.
+
+| Condition | Behavior |
+|---|---|
+| Any | Any value |
+| Exact | Matches the specified value |
+| Range | Within the specified range, including both endpoints |
+
+The Action Chain starts when all conditions match. If one MIDI input matches multiple conditions for the same chain start, only one start request is made.
+
+### 6.4 Supported MIDI Messages
+
+Input arguments have the Int32 type. The first argument for every message is the channel (1–16).
+
+| Message | Argument #2 | Argument #3 |
 |---|---|---|
-| Note On / Note Off | Note | Velocity / Release Velocity |
+| Note On | Note | Velocity |
+| Note Off | Note | Release Velocity |
 | Polyphonic Key Pressure | Note | Pressure |
 | Control Change | Controller | Value |
-| Program Change | Program (0–127) | — |
+| Program Change | Program | — |
 | Channel Pressure | Pressure | — |
-| Pitch Bend | −8192 … 0 … 8191 | — |
+| Pitch Bend | -8192 to 8191 | — |
 
-Note On with velocity zero matches Note Off, but forwarding preserves the original message. An explicit Note On action sends the specified form. Multiple matches for one root on the same input start it at most once.
+Except for Pitch Bend, the second and third arguments range from 0 to 127. MIDI actions use the same message types and fields.
 
-### Pass Through
+A Note On with velocity 0 is matched as a Note Off by triggers. Pass Through, however, retains the received message format, and an explicitly configured Note On action sends the specified format.
 
-Choose the route output separately per input. **Off** sends nothing through; **Full** forwards supported short messages unchanged; **Filtered** suppresses those matching any enabled MIDI trigger on that input. For example, match Channel 1, CC 7, Value Any: CC 7 drives the chain, CC 8 passes through. Ignore, failure or Trial expiry does not release CC 7. Disable the trigger to let it through. This is separate from MIDI actions, though both share the output queue. Avoid feedback through other apps; detectable cycles are rejected. SysEx is not forwarded.
+### 6.5 MIDI Pass Through
 
-## 7. MIDI Loopback
+MIDI Pass Through forwards MIDI messages received from an input device to a selected output device. It operates independently of Action Chain execution.
 
-Use one Windows session and one editor for management. ChainHub cannot always detect unsent edits in another tab, another app using the pair, or Windows still restoring a saved pair. Close other editors and stop external use before making changes. An incomplete list may look normal; if in doubt, wait for Windows to finish restoring devices and check again.
+| Setting | Behavior |
+|---|---|
+| Off | Do not forward messages |
+| Full Pass Through | Forward supported MIDI messages in their original format |
+| Filtered Pass Through | Forward messages except those matching an enabled MIDI trigger |
 
-![Loopback](assets/loopback.png)
+For example, register CC 7 on channel 1 as a trigger for OBS volume control and select Filtered Pass Through. CC 7 is not forwarded, while messages that do not match the trigger, such as CC 8, can be forwarded to another application.
 
-This crop shows the actual editor with a simulated management store, not a live device.
+Filtered Pass Through continues to suppress matching messages even when a chain is not restarted because of Ignore, its execution fails, or the Trial time limit has expired. Disabling the trigger removes the suppression associated with that trigger.
 
-1. For pair management only, close MIDI applications and follow the [official Tools release instructions](https://github.com/microsoft/MIDI/releases). Select the compatible Tools installer. If unavailable, check Windows MIDI Services, installation, permissions and signature. Do not manage the pair concurrently in another tool.
-2. Under MIDI Devices click **再確認** then **一時作成** if offered. Send from ChainHubInternal output to ChainHubExternal input in the other app. Creation changes Windows immediately. The editor suggests the Internal output, preferring the same registration and filling only an empty default. Use **Internal 出力を補完** to restore a missing suggestion. Enable MIDI and save separately. Inputs are not added automatically. Discarding edits does not remove the pair or its management record.
-3. The pair survives app exit but is not OS-persistent. At normal startup a valid management record and verified absence with no conflict allow recreation. Only a verified new creation with both actual endpoints matching permits a targeted Association ID update. Registration identities and references stay intact. A name or empty list alone proves nothing. If ownership, either end, configuration or a previous result is uncertain, use read-only **再確認** and inspect the official tool separately. Never edit `loopback-management.json` to claim a pair.
-4. To remove, close other users of the pair. Clear all trigger, action, route and default references and registrations, save and apply, and wait for ports to be released. Resolve other edits. Review both ends and confirm **削除**. Only verified deletion and absence complete removal. If already absent, **管理のみ解除** clears management without OS deletion under the same safety checks. If busy, isolated or uncertain, leave it on hold.
+MIDI actions and Pass Through share the send queue for the same output. Configure your connections to avoid MIDI messages looping back to ChainHub directly or through other applications. Detectable loops are rejected, but loops through external applications cannot always be detected. SysEx forwarding is not supported.
 
-Only explicit creation starts management. Copying settings does not. On normal startup, existing verified pairs are reused. Recreation requires consistent boot history, complete enumeration, trusted Tools, service and transport, exclusive access and matching settings and management revisions. At most one creation request is made, with no periodic retries or retries on apply. Removal or release ends recreation. External pairs can be registered but not taken over. Management failure does not disable ordinary operation.
+## 7. Virtual MIDI Ports (Loopback)
+
+### 7.1 What Are Virtual MIDI Ports?
+
+Virtual MIDI ports connect ChainHub with another application on the same PC via MIDI. If you only use physical MIDI devices, you do not need to create them.
+
+```text
+ChainHub                       External application
+ChainHubInternal output   →    ChainHubExternal input
+```
+
+### 7.2 Creating Virtual Ports
+
+Create virtual MIDI ports when you want ChainHub to send MIDI messages to music production software (a DAW) or another MIDI-capable application on the same PC. They let actions and MIDI Pass Through deliver MIDI messages to other applications without using physical MIDI hardware. If you only use physical MIDI devices or existing MIDI ports, you do not need to create new ones.
+
+Virtual port management requires compatible Windows MIDI Services Tools. Follow the installation instructions on the [official distribution page](https://github.com/microsoft/MIDI/releases). You do not need these tools for ordinary MIDI input and output.
+
+Before proceeding, make sure other MIDI applications are not using the relevant ports and close any other WebUI editing sessions. Other tools must not manage the same ports at the same time.
+
+1. Open **Settings → MIDI** and find **Virtual MIDI ports (Loopback)** near the bottom of the page.
+2. Click **Check again** if necessary.
+3. Click **Create virtual ports**.
+4. Verify that the ports have been created.
+5. Check the ChainHubInternal output registration, make sure MIDI is enabled, then save and apply your changes.
+
+This creates the ChainHubInternal and ChainHubExternal pair. The ChainHubInternal output registration is filled in when possible, and if there is no default output, it is added as the proposed default output. Existing registrations and the default output are not unnecessarily replaced. An input is not automatically added. Use **Add Internal output** if needed.
+
+To receive messages from ChainHub in another application, select ChainHubExternal as the MIDI input in that application.
+
+### 7.3 Creating Ports vs. Saving Configuration
+
+Creating or deleting virtual ports, or removing only the management record, takes effect immediately in Windows or in ChainHub's management information. Changes to output registrations and the default output take effect when you save and apply them.
+
+Discarding unsaved WebUI edits does not undo a created port pair or its management records.
+
+### 7.4 Behavior After Restarting
+
+Virtual ports remain after exiting ChainHub, but they are not guaranteed to persist across a Windows restart.
+
+ChainHub reuses the pair that it created and manages during normal startup. If the ports are missing, ChainHub checks its previous management information and the current Windows state, and recreates the pair only when it can determine that it is safe to do so.
+
+ChainHub does not take ownership of a different port or update references merely because its name matches. Ports created externally can be registered as ordinary MIDI devices, but copying a configuration file alone does not bring them under ChainHub's management.
+
+Recreation is attempted at most once during normal startup. ChainHub does not create ports during configuration application or periodic retries. Ports whose management has been removed are not automatically recreated.
+
+If Windows is still restoring devices, only one endpoint is found, or the current state cannot be verified, ChainHub defers the operation. Wait for Windows to finish restoring devices, then check again. A virtual port management failure does not prevent ordinary MIDI functions from being used.
+
+### 7.5 Deleting Ports or Removing Management
+
+Before deleting ports, follow these steps.
+
+1. Stop any external application using the ports, or disconnect it from them.
+2. Remove references to the ports from triggers, actions, Pass Through, and the default output, then remove the relevant registrations.
+3. Save and apply your changes, and confirm that the ports have been released.
+4. Close other configuration screens.
+5. Select **Delete virtual ports…** and follow the confirmation instructions.
+
+If the ports are already missing and ChainHub retains only their management information, select **Remove management record** once the required safety checks are satisfied. This operation does not delete any Windows ports.
+
+If ports are in use, quarantined, or their ownership is uncertain, defer the operation and use **Check again** to review their state. Do not edit `loopback-management.json` directly. If the outcome is unknown, use **Check again** instead of repeating the operation.
 
 ## 8. OBS WebSocket
 
-In OBS enable WebSocket v5 (RPC 1). In Settings enable OBS, enter IPv4 and port (usually `127.0.0.1:4455`), choose **設定・変更** to enter the password, then **編集先を接続テスト**. Testing does not save. Apply and check **接続済み**. Use local or trusted networks only (`ws://`). Stored credentials use Windows user DPAPI. Keep, replace or delete them explicitly; re-enter if unavailable.
+### 8.1 Connecting to OBS
 
-Add an OBS action. Choose a candidate or enter the exact fixed target name and item ID as applicable. A listed input may have no audio. Available operations: program scene; scene/group item show, hide or toggle; mute, unmute or toggle; absolute/relative volume; media restart, stop, pause, play, next or previous; stream start/stop; recording start/stop/pause/resume; virtual camera and replay buffer start/stop/toggle; save replay. Check OBS capabilities and actual state before retrying a toggle or unknown result.
+Enable the WebSocket v5 (RPC 1) server in OBS.
 
-## 9. Values and recipes
+1. Open **Settings → OBS** in ChainHub.
+2. Check **Enable OBS**.
+3. Enter the IPv4 address and port. For OBS on the same PC, the usual destination is `127.0.0.1:4455`.
+4. If a password is required, enter it using **Set or change**.
+5. Click **Test connection with draft settings** to test the connection.
+6. Save and apply your changes, then confirm that **Connected** is displayed.
 
-Type a fixed value or click **(x)** for **入力引数** (Input Argument, from 1). Calls share the original input. Where offered, **Loop Index** is the current innermost iteration from 1, local to that chain. Without conversion the type must match. Missing arguments, bad types or invalid results can stop that run before later steps.
+A connection test does not save your configuration. The connection uses `ws://`, so use it on the same PC or a trusted LAN.
 
-**Cast** changes supported types. **Linear** scales a numeric range; **Error** rejects out-of-range input, **Clamp** uses the nearest endpoint. **Bool** tests nonzero or ≥ threshold. Use **仮入力** to preview, then **決定** and save.
+Passwords are protected using the Windows user-specific Data Protection API (DPAPI). You can keep, change, or remove the password. If previously saved credentials cannot be used, enter them again.
 
-- **OSC → OBS**: create a chain with **Program Scene · 切り替え**, scene `Main` (create it in OBS first). Target it from an enabled Exact Match trigger for `/show/main`, no arguments. Save and send that message to port 19000. Check the program scene, not preview.
-- **MIDI → OBS**: target **音量 · 絶対指定** on an audio input named `Mic` from the CC 7 trigger above. For volume select argument **3**, Linear Int32 0–127 → Float32 −60–0 dB, Clamp. Preview 0 and 127, save, then move the fader at a safe monitoring level. Check the OBS mixer.
-- **OSC → MIDI**: match `/cue` with no arguments and send Program Change, Channel 1, Program 2 to a registered output. **Keyboard → OSC**: replace Wait with two fixed OSC messages, e.g. `/light` and `/title` to a receiver that knows them. For VRChat and OBS, use the picker for a supported VRChat action and add the scene change to the same chain.
+### 8.2 OBS Action
 
-## 10. Settings and recovery
+Add an **OBS** action to an Action Chain, then select the operation and target. Choose from the retrieved suggestions, or enter the target's exact name or required item ID when necessary.
 
-![Settings](assets/settings.png)
+| Category | Operations |
+|---|---|
+| Program Scene | Switch program scene |
+| Scene Item | Show, hide, or toggle items in scenes or groups |
+| Audio | Mute, unmute, toggle mute, absolute or relative volume |
+| Media | Restart, Stop, Pause, Play, Next, Previous |
+| Streaming | Start or stop streaming |
+| Recording | Start, stop, pause, or resume recording |
+| Virtual Camera | Start, stop, or toggle the virtual camera |
+| Replay Buffer | Start, stop, toggle, or save a replay |
 
-**保存・適用** writes the whole configuration to `config.json`. If another editor wins, note your edits and use **設定を再取得** before re-entering them. Discarding edits loses unsaved work. If saved but not applied, resolve the error (e.g. a busy UDP port) and reapply the saved version or use **Reload Configuration**. Successful reload stops current chains. An invalid file should be backed up before repair.
+Available targets and required OBS states vary by operation. Suggestions may include inputs that do not have audio.
 
-In **自動起動**, use **この exe を登録** to register, **登録を解除** to remove, or **再確認** to refresh. This registers or removes startup at sign-in immediately for this user, separately from saving. Check the resulting status. Confirm the path and edition before replacing a moved registration. Unknown ownership blocks changes. Windows may delay or disable startup. Unregister before removing the app.
+Before repeating a Toggle operation or an operation whose outcome is unknown, check the actual state in OBS. Before using operations such as starting a stream or recording, make sure the intended target and state are correct.
 
-Before updating, use **Open Configuration Folder**, then **Exit**. Keep the old executable and a private backup of `%LOCALAPPDATA%\ChainHub` together. Extract the new ZIP separately, run one edition at a time and check settings and startup registration. To roll back, exit first and restore the matching old configuration and executable. Never overwrite live loopback ownership records with stale backups.
+## 9. Value Settings and Examples
 
-Before using a version without Keyboard support, back up, disable Keyboard and remove every Keyboard trigger, including disabled ones, then save in the current version. Prefer the original backup when reverting a migration. Recheck MIDI identities and OBS credentials.
+### 9.1 Fixed Values and Input Arguments
 
-If nothing happens, check the tray status, edition timer, enabled switches, input conditions and target. Expand the status in the editor and inspect **Open Log Folder**. Busy means status was not obtained; refresh later. Waiting can be normal. For an isolated port, stop using it and check release before reconnecting. Use Debug briefly and return to Normal; redact device details and input values before sharing. Reopen an expired editor via the tray; keep its URL private. For OBS retry suspension correct credentials and reapply. For uncertain sends inspect the receiver first. Long-running stability, every device and non-development PC setup have not been verified.
+You can enter a fixed value for an action field. In supported fields, click **(x)** and select **Input Argument**.
+
+Input arguments let you reuse values received by a trigger in your actions. Argument numbering starts at 1. The original trigger's arguments are also available in chains called through Call Chain.
+
+In supported fields within a Loop, select **Loop Index** to use the current iteration number, starting at 1. In nested loops, the innermost loop's index is used. The index is not passed to chains called through Call Chain.
+
+Missing arguments, incompatible types, or invalid values may stop subsequent actions from running. Keyboard triggers do not provide input arguments.
+
+### 9.2 Value Conversion
+
+| Conversion | Purpose |
+|---|---|
+| Cast | Convert between supported data types |
+| Linear | Map a numeric range to a different range |
+| Bool | Determine true or false based on a nonzero value or a configured threshold |
+
+Without a conversion, the input type must match the destination type.
+
+For Linear conversion, when an input is outside the specified range, select Error to reject it or Clamp to limit it to the nearest endpoint.
+
+Enter a test value in **Sample input** and check the preview. Click **Confirm**, then save and apply your changes.
+
+### 9.3 Example: Control OBS Volume with a MIDI Fader
+
+Convert CC 7 values (0–127) from a MIDI controller fader to an OBS volume range of -60 to 0 dB. This example uses an audio input named `Mic`. Change the name to match your own OBS configuration.
+
+**MIDI Trigger**
+
+| Field | Setting |
+|---|---|
+| Message | Control Change |
+| Channel | 1 |
+| Controller | 7 |
+| Value | Any |
+
+**OBS Action**
+
+| Field | Setting |
+|---|---|
+| Operation | Volume · Absolute |
+| Target | Mic |
+| Value source | Input Argument #3 |
+| Value conversion | Linear |
+| Input range | Int32 0–127 |
+| Output range | Float32 -60 to 0 dB |
+| Out-of-range behavior | Clamp |
+
+Enter 0 and 127 as sample inputs and verify that they convert to -60 dB and 0 dB, respectively. Enable the trigger, then save and apply your changes. With your monitoring volume at a safe level, move the fader and check the volume in OBS.
+
+### 9.4 Example: Switch OBS Scenes with OSC
+
+1. Create a scene named `Main` in OBS.
+2. Add an OBS action to a chain, select **Switch program scene**, and specify Main.
+3. Create an OSC trigger with the address `/show/main`, the Exact Match mode, and no arguments.
+4. Select the target chain, enable the trigger, and save and apply your changes.
+5. Send `/show/main` from an OSC sending application to ChainHub's receive port (19000 by default).
+
+Verify that the Program scene has changed in OBS.
+
+### 9.5 Example: Send MIDI from an OSC Input
+
+Configure an OSC trigger with the address `/cue` (Exact Match, no arguments). Configure a MIDI action with Program Change, Channel 1, and Program 2. Select the MIDI output you intend to use, enable the trigger, then save and apply your changes.
+
+When `/cue` is received from the sending application, a Program Change message is sent to the specified MIDI output. Verify the result on the receiving device or application.
+
+### 9.6 Example: Integrate VRChat with OBS
+
+You can combine the VRChat jump example from the Quick Start with an OBS scene change or other actions in the same Action Chain. Use **Choose from list** to simplify the configuration of VRChat OSC actions.
+
+First verify the connection and settings for each application, then arrange the appropriate actions in the required order.
+
+## 10. Configuration Management and Troubleshooting
+
+### 10.1 Save and Apply Status
+
+| Display | Meaning and next steps |
+|---|---|
+| No changes | There are no changes to save |
+| Unsaved changes | Use Save and apply to apply your changes |
+| Saving and applying | Wait for the operation to finish |
+| Applying | The saved configuration is being applied |
+| Saved and applied | Saving and applying both completed |
+| Applied | The configuration has been successfully applied |
+| Saved, not applied | The configuration is saved but is not in use |
+| Saved, not applied · Could not apply the configuration | Saving succeeded but applying failed |
+| Save failed · Not applied | Saving failed and the new configuration was not applied |
+| Could not apply the configuration · Not applied | The configuration could not be applied |
+| Save and apply outcome unknown | Check the current configuration and status before trying again |
+| Apply outcome unknown | The outcome of reapplying the saved configuration is unknown |
+| Configuration conflict | The changes conflict with another configuration update |
+
+Check the save and apply outcomes separately. Even when saving succeeds, applying can fail because of a port conflict or another issue. Resolve the cause, then use **Reapply saved configuration** or **Reload Configuration** in the system tray menu.
+
+If the outcome is unknown, do not repeat the operation. Once communication recovers, select **Check current status**.
+
+If the check fails, verify the connection and check the status again. You cannot save and apply changes or reapply the saved configuration until you successfully fetch the configuration.
+
+Checking the status alone does not tell you whether the previous operation succeeded. Make a note of your unsaved changes, select **Fetch configuration**, then re-enter any changes you still need.
+
+Fetching the configuration discards unsaved changes across all tabs.
+
+If a configuration conflict occurs, make a note of your edits before using **Fetch configuration**, then enter your changes again. **Discard changes** discards unsaved edits across all tabs.
+
+### 10.2 System Tray
+
+| Menu | Function |
+|---|---|
+| Status Details | View detailed operating status |
+| Open WebUI | Open the configuration interface |
+| Reload Configuration | Reload and apply the saved configuration |
+| Open Configuration Folder | Open the configuration folder |
+| Open Log Folder | Open the log folder |
+| Stop All Chains | Stop all running Action Chains |
+| Exit | Quit ChainHub |
+
+When the configuration is applied using Reload Configuration, running chains stop.
+
+### 10.3 Startup
+
+Use **Settings → General → Startup** to launch ChainHub automatically when the current Windows user signs in. Startup is not registered by default.
+
+- **Register this executable**: Register the current executable
+- **Switch to this executable…**: Change the registered executable
+- **Unregister**: Remove the startup registration
+- **Check again**: Refresh the registration status
+
+These operations take effect immediately, separately from saving the main configuration. Check the registered path when moving ChainHub, switching editions, or updating. ChainHub prevents unintended changes to a registration owned by a different executable, so changes are not allowed when ownership does not match.
+
+Windows may delay or disable the startup operation. Remove the registration before deleting ChainHub.
+
+### 10.4 Configuration and Log Locations
+
+`%LOCALAPPDATA%\ChainHub`
+
+| File or folder | Purpose |
+|---|---|
+| config.json | Action Chains, triggers, and other settings |
+| ui-preferences.json | WebUI language preference |
+| loopback-management.json | Virtual MIDI port management records |
+| logs/ | Operational logs |
+
+You can open these locations from the system tray menu. We recommend using the WebUI rather than editing configuration files directly. Before sharing logs or configurations, check device names, input values, and connection details, and remove personal or confidential information. Do not share the WebUI access URL.
+
+### 10.5 Updating, Backing Up, and Restoring
+
+1. Select **Open Configuration Folder** to open the storage location.
+2. Quit ChainHub using **Exit**.
+3. Keep a backup of the old executable and configuration folder in a secure location.
+4. Extract the new ZIP file to a separate folder.
+5. Launch the new executable and check your configuration, startup registration, and MIDI and OBS connection status.
+
+Run only one edition at a time.
+
+To roll back, exit ChainHub and restore the matching old executable and configuration. However, do not overwrite current virtual MIDI port management records with an outdated backup. If the management state or device identity is uncertain, check the actual port state before taking further action. Check your OBS credentials as well.
+
+If the global Keyboard setting in an older development version was disabled but individual Keyboard triggers were enabled, those individual triggers will be active in the current version. The old global switch is no longer used, so disable any triggers you do not need.
+
+Before rolling back to an older development version without Keyboard support, back up your configuration, disable all Keyboard triggers in the current version, delete them (including disabled ones), and save your configuration. If a pre-migration configuration backup is available, prefer that backup.
+
+### 10.6 Troubleshooting
+
+| Symptom | What to check |
+|---|---|
+| ChainHub does not start | x64 runtime, supported Windows environment, hidden system tray icons |
+| WebUI does not open | Whether ChainHub is running; use Open WebUI from the tray |
+| Trigger does not start a chain | Enabled state, save and apply outcome, input conditions, target chain, remaining Trial time |
+| Keyboard does not respond | Key combination, releasing all keys, conflicts with other applications, detailed diagnostics |
+| OSC does not respond | Address, arguments, ports, receive mode, OSC settings in the other application |
+| MIDI cannot connect | Device detection in Windows, registered port, MIDI enabled state, connection status |
+| OBS cannot connect | WebSocket settings, IP address and port, password, save and apply outcome |
+| Virtual ports cannot be created | Compatible services and tools, Windows port state, use of other tools |
+| Save outcome is unknown | Check current state after communication recovers; Diagnostics |
+
+A waiting status may be normal if the device has not yet connected. If status information has not been retrieved, wait a short time and refresh it. For a port marked Quarantined, stop using it and check whether it has been released.
+
+If OBS connection retries have stopped because of an authentication failure or similar issue, correct the credentials and reapply the configuration. If the outcome of a send or operation is unknown, check the receiving application's state before trying again.
+
+### 10.7 Diagnostics and Logs
+
+Use **Status details** at the top of the WebUI or **Settings → Diagnostics** to check the current state. If necessary, use **Open Log Folder** from the system tray menu to inspect the logs.
+
+Use the Normal log level for everyday operation. Switch to Debug only when investigating an issue and return to Normal when finished.
+
+If the WebUI authentication is no longer valid, reopen it using **Open WebUI** from the system tray.
+
+Operation is not guaranteed for every Windows environment, every external device or application, or every extended period of continuous use.
+
+---
+
+For license information, see [LICENSE](../LICENSE) and the [Third-Party Notices](../THIRD-PARTY-NOTICES.md).
