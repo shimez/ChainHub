@@ -54,6 +54,10 @@ The configuration interface opens in a browser on the same PC. If you cannot fin
 
 Closing your browser does not quit ChainHub. It continues to run in the background, monitor triggers, and execute Action Chains. To quit, select **Exit** from the system tray menu.
 
+![Open WebUI selected in the system tray menu](assets/1.0.0/Q01.png)
+
+*Opening the editor from the tray*
+
 ### 1.4 Full Edition and Trial Edition
 
 | Feature | Full Edition | Trial Edition |
@@ -99,6 +103,10 @@ Select Japanese (日本語) or English using the globe icon in the upper-right c
 Switching languages does not discard unsaved edits or stop running chains. Your preference is retained for future sessions. User-defined names, OSC addresses, and original text received from external sources are not translated.
 
 The system tray menu uses English labels.
+
+![Language menu opened with the globe button](assets/1.0.0/Q02-en.png)
+
+*Choosing the display language*
 
 ### 2.3 Creating an Action Chain and a Trigger
 
@@ -147,6 +155,10 @@ The wait time ranges from 1 to 3,600,000 ms (up to one hour). When you enter a v
 Only the current sequence waits. Other Action Chains can continue running.
 
 The converted duration may not be displayed for an out-of-range value or a duration determined at runtime, such as one taken from an input argument.
+
+![Wait displays 15000 ms as 15 seconds](assets/1.0.0/Q03-en.png)
+
+*A 15-second timer*
 
 ### 3.3 Loop
 
@@ -215,6 +227,10 @@ There is no global Keyboard enable setting. Manage hotkeys by enabling or disabl
 
 ChainHub monitors keyboard input only while at least one enabled Keyboard trigger is present. Monitoring stops when all Keyboard triggers are disabled.
 
+![Test enabled with Ctrl + Shift + F8 assigned to Pause](assets/1.0.0/Q04-en.png)
+
+*Triggers: hotkey and target settings with sample data*
+
 ### 4.2 Capturing a Hotkey
 
 1. Click **Capture hotkey**.
@@ -224,6 +240,10 @@ ChainHub monitors keyboard input only while at least one enabled Keyboard trigge
 5. Check whether the trigger is enabled, then save and apply your changes.
 
 During capture, only the starting of chains from Keyboard triggers is temporarily suspended. Other triggers and normal keyboard input remain available. You can cancel capture or interrupt it by moving focus away. If a key cannot be captured, select it manually.
+
+![Capture hotkey dialog waiting for a key combination](assets/1.0.0/G02-en.png)
+
+*Starting hotkey capture*
 
 ### 4.3 Hotkey Matching and Supported Keys
 
@@ -311,6 +331,10 @@ The catalog supports Japanese and English and contains 112 entries across 11 cat
 
 See the Quick Start for the VRChat jump example.
 
+![Search results for Jump and the suggested argument in Choose from list](assets/1.0.0/Q07-en.png)
+
+*Finding a VRChat OSC address*
+
 ## 6. MIDI
 
 ### 6.1 Registering MIDI Devices
@@ -328,6 +352,10 @@ Connect USB MIDI devices to your PC and pair Bluetooth LE MIDI devices in Window
 You can register up to 16 MIDI inputs and 16 MIDI outputs. Registering a device and connecting to it are separate operations. Changes to registrations and the default output take effect when you save and apply them.
 
 In a MIDI action, you can use the default output or select a registered output device individually.
+
+![Studio Keys selected in the Add MIDI input dialog](assets/1.0.0/G03-en.png)
+
+*Choosing a simulated input device*
 
 ### 6.2 Automatic and Manual Connection
 
@@ -533,6 +561,10 @@ Convert CC 7 values (0–127) from a MIDI controller fader to an OBS volume rang
 
 Enter 0 and 127 as sample inputs and verify that they convert to -60 dB and 0 dB, respectively. Enable the trigger, then save and apply your changes. With your monitoring volume at a safe level, move the fader and check the volume in OBS.
 
+![Linear conversion of argument 3 from 0–127 to −60–0 dB with Clamp](assets/1.0.0/G04-en.png)
+
+*Mapping a MIDI fader to OBS volume*
+
 ### 9.4 Example: Switch OBS Scenes with OSC
 
 1. Create a scene named `Main` in OBS.
@@ -554,6 +586,10 @@ When `/cue` is received from the sending application, a Program Change message i
 You can combine the VRChat jump example from the Quick Start with an OBS scene change or other actions in the same Action Chain. Use **Choose from list** to simplify the configuration of VRChat OSC actions.
 
 First verify the connection and settings for each application, then arrange the appropriate actions in the required order.
+
+![VRChat Jump: Int32 1, a 500 ms wait, then Int32 0](assets/1.0.0/Q08-en.png)
+
+*Pressing and releasing Jump*
 
 ## 10. Configuration Management and Troubleshooting
 
@@ -587,6 +623,10 @@ Fetching the configuration discards unsaved changes across all tabs.
 
 If a configuration conflict occurs, make a note of your edits before using **Fetch configuration**, then enter your changes again. **Discard changes** discards unsaved edits across all tabs.
 
+![Saved and applied status](assets/1.0.0/Q05-en.png)
+
+*Confirmation after saving*
+
 ### 10.2 System Tray
 
 | Menu | Function |
@@ -600,6 +640,10 @@ If a configuration conflict occurs, make a note of your edits before using **Fet
 | Exit | Quit ChainHub |
 
 When the configuration is applied using Reload Configuration, running chains stop.
+
+![Status Details shows active: 1 while one chain is running](assets/1.0.0/Q06.png)
+
+*Checking how many chains are running*
 
 ### 10.3 Startup
 

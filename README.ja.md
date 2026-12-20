@@ -60,6 +60,18 @@ ChainHubは専用の編集アプリを必要とせず、普段使用している
 
 日本語と英語の表示を切り替えられます。
 
+![Loop内でOSC送信と500 msのWaitを3回繰り返す設定](docs/assets/1.0.0/R01-ja.png)
+
+*Action Chains：Loopの中に操作を並べた例*
+
+![Testを有効にし、Ctrl + Shift + F8でPauseを起動する設定](docs/assets/1.0.0/Q04-ja.png)
+
+*Triggers：ホットキーと実行先の設定例（サンプルデータ）*
+
+![MIDIの入力と出力、既定出力、仮想MIDIポートの管理欄](docs/assets/1.0.0/R03-ja.png)
+
+*Settings：MIDI設定の例（機器名と接続状態はサンプルです）*
+
 ## 動作環境・事前準備
 
 - Windows 11（64ビット・x64）
@@ -105,6 +117,17 @@ Full EditionとTrial Editionでは設定を共有できます。
 ## パフォーマンス
 
 ChainHubは、他のアプリケーションと併用することを前提に、軽量な常駐動作を重視して設計されています。
+
+**1.0.0 初回候補での参考値**（Windows 11 Home 26H2、Core i7-11370H、8論理CPU）
+
+| Edition | Private Bytes | Working Set | Full転送 P95 / P99 | Filtered不一致 P95 / P99 |
+|---|---:|---:|---:|---:|
+| Full | 2.32 MiB | 18.41 MiB | 0.146 / 0.176 ms | 0.140 / 0.165 ms |
+| Trial | 2.31 MiB | 14.37 MiB | 0.149 / 0.199 ms | 0.141 / 0.192 ms |
+
+本体は両版とも約5.4 MiBです。通常版でWebUIを開かず、外部接続・有効なホットキーのない待機状態を約5秒間、約1秒間隔で6回観測しました。メモリは区間末の値です。両版ともこの間にCPU時間の増加を検出しませんでした。長時間の使用量は環境や設定によって変わります。
+
+MIDIは別の計測用ビルドで、Keyboard監視を停止し、Windows標準Loopbackを使用しました。Full転送とFilteredでTriggerに一致しない場合について、それぞれ約5 ms間隔で1,000件のControl Changeを送りました。表は受信処理の入口から送信APIを呼ぶ直前までの時間です。機器間の総遅延は含みません。4条件とも欠落はありませんでした。
 
 ## ドキュメント
 

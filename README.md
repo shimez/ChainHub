@@ -60,6 +60,18 @@ Configure ChainHub directly from your web browser without installing a separate 
 
 The WebUI supports both Japanese and English.
 
+![A loop that sends OSC and waits 500 ms, repeated three times](docs/assets/1.0.0/R01-en.png)
+
+*Action Chains: actions inside a loop*
+
+![Test enabled with Ctrl + Shift + F8 assigned to Pause](docs/assets/1.0.0/Q04-en.png)
+
+*Triggers: hotkey and target settings with sample data*
+
+![MIDI inputs, outputs, default output and virtual port management](docs/assets/1.0.0/R03-en.png)
+
+*Settings: MIDI configuration with simulated devices and status*
+
 ## System Requirements and Prerequisites
 
 - Windows 11 (64-bit, x64)
@@ -105,6 +117,17 @@ The Full and Trial Editions share the same configuration.
 ## Performance
 
 ChainHub is designed for lightweight background operation alongside other applications.
+
+**Initial 1.0.0 candidate measurements** (Windows 11 Home 26H2, Core i7-11370H, 8 logical processors)
+
+| Edition | Private Bytes | Working Set | Full forwarding P95 / P99 | Filtered, no match P95 / P99 |
+|---|---:|---:|---:|---:|
+| Full | 2.32 MiB | 18.41 MiB | 0.146 / 0.176 ms | 0.140 / 0.165 ms |
+| Trial | 2.31 MiB | 14.37 MiB | 0.149 / 0.199 ms | 0.141 / 0.192 ms |
+
+Each executable is about 5.4 MiB. We sampled each regular build six times at roughly one-second intervals while idle, with the WebUI unopened, no external connections and no enabled hotkeys. Memory figures are the last sample. We detected no increase in CPU time during either five-second interval. Long-term usage can vary with your system and configuration.
+
+For MIDI, we used separate instrumented builds with keyboard monitoring off and Windows loopback ports. We sent 1,000 Control Change messages about 5 ms apart in each mode: Full forwarding and Filtered with no matching trigger. The percentiles cover processing from receive entry until just before the send API call. They exclude end-to-end device latency. No messages were lost in these four runs.
 
 ## Documentation
 
