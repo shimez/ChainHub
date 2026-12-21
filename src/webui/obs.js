@@ -1,4 +1,4 @@
-import {tr, htmlText} from "./i18n.js";
+import {tr, htmlText, joinNames} from "./i18n.js";
 import {describe} from "./messages.js";
 // OBS editor and manual input assistance.
 import {api,endpoint,obsChoices} from "./config.js";
@@ -75,7 +75,7 @@ export function refresh(o,saved,applied,credential,activeCredential,s,base) {
   $('[data-action="probe"]').disabled = testing || !o.enabled || !!warning(o,saved,credential);
   $("#probe-result").textContent = testing ? tr("obs.testing") : result.message || tr("obs.untested");
   $("#probe-missing").hidden = testing || !result.missing?.length;
-  $("#probe-missing div").textContent = result.missing?.join("、") || "";
+  $("#probe-missing div").textContent = joinNames(result.missing ?? []);
   const info = (o,c) => o ? tr("obs.credentials",{endpoint:target(o),credential:credentials()[c]}) : tr("save.none");
   const same = s?.generation === base.generation;
   $(".obs-status").textContent = tr("obs.endpoints",{saved:info(saved,credential),active:same ? info(applied,s.obs.credential_unavailable ? "unavailable" : activeCredential) : tr("obs.stale"),diagnostic:diagnostic(s)});

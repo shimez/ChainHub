@@ -236,7 +236,7 @@ ChainHub monitors keyboard input only while at least one enabled Keyboard trigge
 1. Click **Capture hotkey**.
 2. Wait until capture is ready, then press the desired key combination within 30 seconds.
 3. Release the main key and check the captured combination.
-4. Click **Finish capture**.
+4. Click **Confirm**.
 5. Check whether the trigger is enabled, then save and apply your changes.
 
 During capture, only the starting of chains from Keyboard triggers is temporarily suspended. Other triggers and normal keyboard input remain available. You can cancel capture or interrupt it by moving focus away. If a key cannot be captured, select it manually.
@@ -344,7 +344,7 @@ Connect USB MIDI devices to your PC and pair Bluetooth LE MIDI devices in Window
 1. Open **Settings → MIDI**.
 2. Click **Add input** or **Add output**.
 3. Find available ports if necessary and select the desired port.
-4. Click **Add to draft**.
+4. Click **Add**.
 5. Configure the registration and **Default MIDI output** as needed.
 6. Check **Enable MIDI**, then save and apply your changes.
 7. Click **Refresh connection status** and check that the device is connected.
@@ -436,7 +436,7 @@ Before proceeding, make sure other MIDI applications are not using the relevant 
 4. Verify that the ports have been created.
 5. Check the ChainHubInternal output registration, make sure MIDI is enabled, then save and apply your changes.
 
-This creates the ChainHubInternal and ChainHubExternal pair. The ChainHubInternal output registration is filled in when possible, and if there is no default output, it is added as the proposed default output. Existing registrations and the default output are not unnecessarily replaced. An input is not automatically added. Use **Add Internal output** if needed.
+This creates the ChainHubInternal and ChainHubExternal pair. When possible, ChainHub adds ChainHubInternal as an output and proposes it as the default if none is set. Existing registrations and the default output are not unnecessarily replaced. No input is added automatically. If needed, click **Set up Internal output**.
 
 To receive messages from ChainHub in another application, select ChainHubExternal as the MIDI input in that application.
 
@@ -482,7 +482,7 @@ Enable the WebSocket v5 (RPC 1) server in OBS.
 2. Check **Enable OBS**.
 3. Enter the IPv4 address and port. For OBS on the same PC, the usual destination is `127.0.0.1:4455`.
 4. If a password is required, enter it using **Set or change**.
-5. Click **Test connection with draft settings** to test the connection.
+5. Click **Test connection with these settings**.
 6. Save and apply your changes, then confirm that **Connected** is displayed.
 
 A connection test does not save your configuration. The connection uses `ws://`, so use it on the same PC or a trusted LAN.
@@ -530,7 +530,7 @@ Missing arguments, incompatible types, or invalid values may stop subsequent act
 
 Without a conversion, the input type must match the destination type.
 
-For Linear conversion, when an input is outside the specified range, select Error to reject it or Clamp to limit it to the nearest endpoint.
+For Linear conversion, when an input is outside the specified range, select Error to reject it or Clamp to limit it to the nearest endpoint. With Error, the Action does not run and the entire Chain execution ends, including any calling Chains.
 
 Enter a test value in **Sample input** and check the preview. Click **Confirm**, then save and apply your changes.
 

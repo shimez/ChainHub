@@ -20,6 +20,7 @@ export function translate(lang,key,args={}) {
   return pattern.replace(/\{(\w+)\}/g,(_,name)=>Object.hasOwn(args,name)?String(args[name]):`[${key}:${name}]`);
 }
 export const tr=(key,args)=>translate(locale,key,args);
+export const joinNames=names=>names.join(locale==="ja"?"、":", ");
 export const plural=(key,count)=>tr(`${key}.${Number(count)===1?"one":"other"}`,{count});
 export function escapeText(value) {
   return String(value).replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");

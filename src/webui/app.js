@@ -1,4 +1,4 @@
-import {tr, plural, htmlText, locale} from "./i18n.js";
+import {tr, plural, htmlText, locale, joinNames} from "./i18n.js";
 import {refreshChoices} from "./config.js";
 import {mount} from "./language.js";
 import {knownMidi,midiState,describe,discovery} from "./messages.js";
@@ -1611,11 +1611,11 @@ function inputIssue(item, key, message, names, code) {
     }
     case "match":
       if(item.kind==="Keyboard")return {
-        ...issue("key",names.length ? tr("validation.duplicateHotkey",{triggers:names.join("、")}) : message),
+        ...issue("key",names.length ? tr("validation.duplicateHotkey",{triggers:joinNames(names)}) : message),
         duplicate:names.length>0
       };
       if (code==="validation.duplicate_trigger") return {
-        ...issue(item.kind==="MIDI" ? "message" : "address",tr("validation.duplicateTrigger",{triggers:names.join("、")})),
+        ...issue(item.kind==="MIDI" ? "message" : "address",tr("validation.duplicateTrigger",{triggers:joinNames(names)})),
         duplicate:true
       };
   }
@@ -1644,7 +1644,7 @@ function validationError(e) {
   clearInputError();
   const names = draft.triggers.filter(t => e.related_triggers?.includes(t.id)).map(t => title(t,draft.triggers));
   const fallback = () => notice(()=>tr("validation.error",{path:e.path,reason:e.message}) + (names.length ? `
-${tr("validation.related",{triggers:names.join("、")})}` : ""));
+${tr("validation.related",{triggers:joinNames(names)})}` : ""));
   const match = /^(chains|triggers)\[(\d+)\]((?:\.actions\[\d+\])*)\.(.+)$/.exec(e.path);
   if (!match && !/^(osc|obs)\./.test(e.path)) return fallback();
   const page = match ? match[1] : "settings";

@@ -1,8 +1,16 @@
 # Changelog
 
-## 1.0.0 — Unreleased / 未公開
+## 1.0.1 — Unreleased / 未公開
 
-First release in preparation. / 初回正式版に向けた公開前の機能一覧です。
+- Clarified button labels for capturing hotkeys and adding MIDI devices in the Japanese and English WebUI. / 日英のWebUIで、ホットキー登録やMIDIデバイス追加のボタン名をわかりやすくしました。
+- Clarified how Action Chains run, how to test OBS connections, and how to configure MIDI devices and apply settings. / Action Chainの実行、OBSの接続テスト、MIDIデバイスの設定、保存・適用に関する説明を見直しました。
+- MIDI Pass Through conditions now use the same message and field names as the MIDI Trigger editor. / MIDI転送条件のメッセージ名と項目名をMIDI Trigger編集画面の表記に統一しました。
+- The English WebUI now separates Trigger names and OBS request names with commas. / 英語表示で、複数のTrigger名やOBSリクエスト名を半角コンマとスペースで区切るようにしました。
+- Updated the user guides and screenshots to match the WebUI. / WebUIの表記に合わせて利用者ガイドと掲載画像を更新しました。
+
+## 1.0.0 — 2026-12-20
+
+Initial release. / 初回正式版の機能一覧です。
 
 - Start reusable Action Chains from OSC, MIDI or global keyboard shortcuts. / OSC・MIDI・グローバルホットキーから共通のAction Chainを起動できます。
 - Send OSC and MIDI, control OBS over WebSocket, and map input values to action parameters. / OSC・MIDI送信とOBS操作を組み合わせ、入力値を変換して利用できます。

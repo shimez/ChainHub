@@ -1,11 +1,57 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {languages,preferred,setLocale,tr,htmlText,plural} from "../src/webui/i18n.js";
+import {languages,preferred,setLocale,tr,htmlText,plural,joinNames,escapeText} from "../src/webui/i18n.js";
 import {entries} from "../src/webui/osc-catalog.js";
 import {search} from "../src/webui/osc-picker.js";
 import {waitTime} from "../src/webui/values.js";
 import {knownMidi,midiState,describe} from "../src/webui/messages.js";
-import {obsChoices,refreshChoices} from "../src/webui/config.js";
+import {obsChoices,refreshChoices,voices,midiFields,midiMatch,encode,decode} from "../src/webui/config.js";
+import {routeInfo} from "../src/webui/routes.js";
+
+test("localized list separators preserve names, order and punctuation",()=>{
+  const names=Object.freeze(["A、B","C, D","A、B"]);
+  for(const lang of ["ja","en","ja"]){
+    setLocale(lang);
+    assert.equal(joinNames([]),"");
+    assert.equal(joinNames([names[0]]),"A、B");
+    assert.equal(joinNames(names),lang==="ja"?"A、B、C, D、A、B":"A、B, C, D, A、B");
+  }
+});
+
+test("both filtered route lists use MIDI editor labels without editing wire values",()=>{
+  const input={id:"in",route:{mode:"filtered",output_id:"out"}};
+  const active={inputs:[input]},outputs=[{id:"out",name:"out"}];
+  const settings={midi:{...active,outputs},obs:{port:"4455"},port:"9000",destination:"9001",log:"Normal"};
+  assert.equal(Object.keys(voices).length,7);
+  const fields=new Set();
+  for(const lang of ["ja","en"]){
+    setLocale(lang);
+    for(const message of Object.keys(voices)){
+      for(const [i,part] of [{op:"any"},{op:"exact",value:"2"},{op:"range",min:"1",max:"5"}].entries()){
+        const conditions=midiMatch(message);
+        for(const key of midiFields(message)){
+          fields.add(key);
+          conditions[key]=part;
+        }
+        const t={id:"t",kind:"MIDI",enabled:true,input:"in",name:"<A、B>",message,conditions};
+        const draft={settings,chains:[],triggers:[t]};
+        const before=JSON.stringify(encode(draft));
+        const html=routeInfo(input,outputs,[t],active,null,escapeText,[{...t,name:"Old"}]);
+        const detail=[voices[message][0],...midiFields(message).map(k=>`${tr("midi.field."+k)} ${["Any","2","1–5"][i]}`)].join(" · ");
+        for(const name of ["Old","&lt;A、B&gt;"])assert.ok(html.includes(`${name} · ${detail}</div>`));
+        assert.equal(JSON.stringify(encode(draft)),before);
+        const saved=JSON.parse(before);
+        assert.equal(saved.triggers[0].match.message,message);
+        assert.deepEqual(decode(saved).triggers[0].conditions,conditions);
+      }
+    }
+    const unknown={kind:"MIDI",enabled:true,input:"in",name:"Raw",message:"constructor",
+      conditions:{"<future>":{op:"any"},channel:{op:"exact",value:"1"},bend:{op:"range",min:"-8192",max:"8191"}}};
+    assert.match(routeInfo(input,outputs,[unknown],active,null,escapeText),
+      /Raw · constructor · &lt;future&gt; Any · Channel 1 · Bend -8192–8191/);
+  }
+  assert.equal(fields.size,9);
+});
 
 test("first preferred language only, including invalid tags",()=>{
   for(const tag of ["ja","JA-jp","ja-Jpan-JP"])assert.equal(preferred({languages:[tag]}),"ja");

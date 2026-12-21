@@ -1,12 +1,17 @@
-import {tr, htmlText} from "./i18n.js";
+import {tr, htmlText, languages, locale} from "./i18n.js";
+import {voices} from "./config.js";
 import {midiState} from "./messages.js";
 export const modes=[["off","Off"],["full","Full Pass Through"],["filtered","Filtered Pass Through"]];
 const label=mode=>modes.find(([key])=>key===mode)?.[1] || "Off";
 const enabled=(list,id)=>list.filter(t=>t.enabled && t.kind==="MIDI" && t.input===id);
 function summary(t) {
-  const conditions=Object.entries(t.conditions).map(([name,c])=>
-    `${name} ${c.op==="any"?"Any":c.op==="exact"?c.value:`${c.min}–${c.max}`}`);
-  return [t.name,t.message,...conditions].join(" · ");
+  const message=Object.hasOwn(voices,t.message)?voices[t.message][0]:t.message;
+  const conditions=Object.entries(t.conditions).map(([name,c])=>{
+    const key=`midi.field.${name}`;
+    const field=Object.hasOwn(languages[locale],key)?tr(key):name;
+    return `${field} ${c.op==="any"?"Any":c.op==="exact"?c.value:`${c.min}–${c.max}`}`;
+  });
+  return [t.name,message,...conditions].join(" · ");
 }
 
 // Compare reachable channel/note pairs, not the number of Note triggers.
