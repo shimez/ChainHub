@@ -11,6 +11,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 1. [System Requirements and Setup](#1-system-requirements-and-setup)
 2. [Basic Operation](#2-basic-operation)
 3. [Action Chains](#3-action-chains)
+   - [Share Action Chains](#37-share-action-chains)
 4. [Keyboard](#4-keyboard)
 5. [OSC](#5-osc)
 6. [MIDI](#6-midi)
@@ -211,6 +212,38 @@ If Stop All Chains is used inside a chain called through Call Chain, the entire 
 Selecting **Stop All Chains** from the system tray menu instead stops all running Action Chains.
 
 Stopping a chain does not undo OSC or MIDI messages that have already been sent or OBS operations that have already been performed.
+
+### 3.7 Share Action Chains
+
+Use the same `.chainhub.json` file in Full Edition and Trial Edition. You can edit and share chains after the Trial time limit, but the limit on starting new chains still applies.
+
+**Export.** Select the starting chain in **Action Chains**. Choose the up arrow (**Export**) just left of the trash icon. **Import** is below **Add Action Chain**.
+
+![Fade selected, with Import below the list and Export in the editor](assets/1.1.0/buttons-en.png)
+
+Check the root and total count, then choose **Export** to download. This includes unsaved edits. ChainHub follows every Call Chain, including calls inside Loops. A shared target appears once, with all calls preserved. Chains that call the selected chain are excluded.
+
+![Export confirmation for Fade with two Actions](assets/1.1.0/export-en.png)
+
+**Before sharing**, check the file for names, MIDI output labels, OSC addresses, explicit IP addresses and ports, OBS targets and argument values. Text you entered can contain private information. Triggers, device registrations, connection settings and credentials are excluded. Keep a separate backup of your configuration.
+
+**Import.** Select **Import** and open one file. Check the proposed names. If `Fade` already exists, the new copy may be called `Fade (2)`. Importing again creates another independent group. Calls point to the new copies.
+
+![A single chain will be added as Fade (2)](assets/1.1.0/simple-en.png)
+
+In this example, `Opening` calls `Lights` twice. Both chains are added together. Expand **Actions** and the sections below it to check what will run, including any Stop All Chains action.
+
+![Opening and its dependency Lights before assignment](assets/1.1.0/show-en.png)
+
+- **MIDI:** Default outputs follow your default. For each named output, select a registered output or the default. One choice covers all uses of that output. Names are never matched automatically. If a required output is missing, cancel, set it up in **Settings → MIDI**, then retry. A disconnected device may be selectable but cannot send until connected.
+- **OSC:** The default uses your settings. **Destination Override** keeps the sender’s IP and port. Check each destination before ticking the confirmation box. Cancel if you do not recognize a destination.
+- **OBS and input:** Verify scene names, item IDs and operations such as starting a stream. The file cannot confirm the target exists. Check that your Trigger supplies the required argument positions and types, including those used by called chains. Keyboard Triggers supply no arguments.
+
+![Stage MIDI assigned to Lights and the OSC destination confirmed; MIDI is disabled in this example](assets/1.1.0/assign-en.png)
+
+**Finish.** Choose **Add** to select the new root. Nothing has been saved or started. Review the Actions, add a Trigger if needed, then choose **Save and apply**. This saves all pending edits across tabs. Cancel before adding to leave your edits intact.
+
+**If the file is rejected**, no chains are added. Use a ChainHub export, not `config.json`. For a broken reference, unsupported version or incomplete download, ask for a fresh export. For files over 512 KiB, export a smaller starting chain. Shorten names if numbering makes them too long. If communication fails, check that ChainHub is running and retry.
 
 ## 4. Keyboard
 

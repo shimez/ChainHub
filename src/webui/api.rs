@@ -60,7 +60,9 @@ struct KeyboardV1(bool);
 const PREVIEW: &str = "/api/preview";
 const CREATE: &str = "/api/loopback/create";
 const REMOVE: &str = "/api/loopback/remove";
+mod chain_file;
 mod language;
+pub(super) const CHAIN_FILE: &str = "/api/chain-file/inspect";
 pub(super) const LANGUAGE: &str = "/api/ui/language";
 
 pub(super) fn takes_body(path: &str) -> bool {
@@ -87,6 +89,7 @@ pub(super) struct Api {
     commands: mpsc::Sender<Request>,
     folder: PathBuf,
     readers: Arc<Semaphore>,
+    file_checks: Arc<Semaphore>,
     updates: Arc<Semaphore>,
     preferences: Arc<Semaphore>,
     sign_in: Arc<sign_in::Registration>,
@@ -103,6 +106,7 @@ impl Api {
             commands,
             folder,
             readers: Arc::new(Semaphore::new(2)),
+            file_checks: Arc::new(Semaphore::new(2)),
             updates: Arc::new(Semaphore::new(1)),
             preferences: Arc::new(Semaphore::new(1)),
             sign_in: Arc::default(),
@@ -136,6 +140,7 @@ impl Api {
             .route(CREATE, post(management).layer(DefaultBodyLimit::max(4096)))
             .route(REMOVE, post(management).layer(DefaultBodyLimit::max(4096)))
             .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+            .route(CHAIN_FILE, post(chain_file::inspect))
             .route(
                 LANGUAGE,
                 get(language::read)

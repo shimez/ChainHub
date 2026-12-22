@@ -276,6 +276,27 @@ body main.wrap { padding-bottom:var(--bar-height,140px) }
 #runtime-detail { white-space:pre-line }
 dialog { width:min(440px,92%); padding:24px; color:var(--text) }
 dialog::backdrop { background:#050a12aa }
+.file-import { margin:6px 0; padding:10px 12px; justify-content:flex-start }
+aside .file-import { width:100%; justify-content:center }
+.chain-file { width:min(540px,94vw); max-height:92dvh; padding:20px; overflow-wrap:anywhere }
+.chain-file[open] { display:flex; flex-direction:column; gap:16px }
+.chain-file h2 { margin:0; outline:none }
+.chain-file h2 svg,.file-root,.file-names strong { color:var(--accent) }
+.chain-file .row { flex-wrap:wrap; border-top:1px solid var(--line); padding-top:14px }
+.file-content { min-height:0; overflow:auto; overscroll-behavior:contain; padding:2px 6px 2px 2px }
+.file-content:focus-visible { outline-offset:-2px }
+.file-content[role=alert],.file-state { white-space:pre-line; color:#ffca78 }
+.file-root { font-size:17px; font-weight:600; margin:3px 0 12px }
+.file-names,.file-slot { padding:9px 12px; background:var(--field); border-radius:8px; margin:5px 0 10px }
+.chain-file h3 { margin:14px 0 6px }
+.chain-file summary { cursor:pointer; padding:5px 0 }
+.chain-file details,.file-state { font-size:13px; line-height:1.65 }
+.chain-file ul { padding-left:20px; margin:4px 0 }
+.file-slot label { color:var(--text) }
+.file-slot summary { color:var(--muted) }
+.file-warning,.chain-file .choice { color:#ffcf81 }
+.chain-file .choice input { flex:none }
+.file-content p:last-child { margin-bottom:0 }
 .source-dialog { width:min(660px,96vw); max-height:96dvh; padding:18px; overscroll-behavior:contain }
 .source-top,.source-top h2,.segments,.source-dialog .pick-source,.source-dialog .pick-source label { display:flex; align-items:center; gap:10px }
 .source-top { justify-content:space-between; margin-bottom:14px }

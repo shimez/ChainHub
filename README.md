@@ -60,9 +60,9 @@ Configure ChainHub directly from your web browser without installing a separate 
 
 The WebUI supports both Japanese and English.
 
-![A loop that sends OSC and waits 500 ms, repeated three times](docs/assets/1.0.0/R01-en.png)
+![Fade waits 250 ms and sends an OSC message. Import and Export are available in Action Chains.](docs/assets/1.1.0/buttons-en.png)
 
-*Action Chains: actions inside a loop*
+*Action Chains: wait briefly, then send an OSC message*
 
 ![Test enabled with Ctrl + Shift + F8 assigned to Pause](docs/assets/1.0.0/Q04-en.png)
 
@@ -71,6 +71,12 @@ The WebUI supports both Japanese and English.
 ![MIDI inputs, outputs, default output and virtual port management](docs/assets/1.0.0/R03-en.png)
 
 *Settings: MIDI configuration with simulated devices and status*
+
+## Share an Action Chain
+
+In **Action Chains**, select a chain and choose **Export** next to the trash icon. The `.chainhub.json` file includes unsaved edits and every chain called through **Call Chain**, even inside a Loop. Check names, OSC destinations and argument values before sharing. Triggers, device registrations and connection settings stay on your PC.
+
+Use **Import** below the list in either Full or Trial Edition. Reassign individual MIDI outputs, confirm OSC overrides and review OBS operations and input arguments. **Add** creates independent copies, numbering duplicate names starting at `(2)`. Review the unsaved changes, then choose **Save and apply**. [See the illustrated steps](docs/user-guide.md#37-share-action-chains).
 
 ## System Requirements and Prerequisites
 
@@ -133,6 +139,7 @@ For MIDI, we used separate instrumented builds with keyboard monitoring off and 
 
 - [Quick Start](distribution/Quick-Start.md)
 - [User Guide](docs/user-guide.md)
+- [Action Chain JSON format v1 (Japanese)](docs/chain-file-v1.md)
 - [Changelog](CHANGELOG.md)
 
 ## Building from Source

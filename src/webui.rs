@@ -259,6 +259,10 @@ fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
             get(async || script(include_str!("webui/obs.js"))),
         )
         .route(
+            "/chain-file.js",
+            get(async || script(include_str!("webui/chain-file.js"))),
+        )
+        .route(
             "/config.js",
             get(async || script(include_str!("webui/config.js"))),
         )
@@ -331,9 +335,9 @@ async fn local_only(
     {
         return Err(StatusCode::FORBIDDEN);
     }
-    let language_post =
-        request.uri().path() == api::LANGUAGE && request.method() == axum::http::Method::POST;
-    if !language_post
+    let post_body = matches!(request.uri().path(), api::LANGUAGE | api::CHAIN_FILE)
+        && request.method() == axum::http::Method::POST;
+    if !post_body
         && !api::takes_body(request.uri().path())
         && (headers.contains_key(header::TRANSFER_ENCODING)
             || (headers.contains_key(header::CONTENT_LENGTH)

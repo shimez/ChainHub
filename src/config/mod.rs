@@ -1,5 +1,6 @@
 mod calls;
 mod json;
+pub use json::chain_file;
 pub mod keyboard;
 pub use json::preview;
 pub mod midi;

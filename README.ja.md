@@ -60,9 +60,9 @@ ChainHubは専用の編集アプリを必要とせず、普段使用している
 
 日本語と英語の表示を切り替えられます。
 
-![Loop内でOSC送信と500 msのWaitを3回繰り返す設定](docs/assets/1.0.0/R01-ja.png)
+![250 ms待ってOSCを送信するFadeと、インポート・エクスポートの位置](docs/assets/1.1.0/buttons-ja.png)
 
-*Action Chains：Loopの中に操作を並べた例*
+*Action Chains：少し待ってからOSCを送信する例*
 
 ![Testを有効にし、Ctrl + Shift + F8でPauseを起動する設定](docs/assets/1.0.0/Q04-ja.png)
 
@@ -71,6 +71,12 @@ ChainHubは専用の編集アプリを必要とせず、普段使用している
 ![MIDIの入力と出力、既定出力、仮想MIDIポートの管理欄](docs/assets/1.0.0/R03-ja.png)
 
 *Settings：MIDI設定の例（機器名と接続状態はサンプルです）*
+
+## Action Chainを共有する
+
+**Action Chains** で共有したいChainを選び、ごみ箱の左の **エクスポート** を押します。`.chainhub.json` には未保存の編集と、Loop内を含む **Call Chain** の呼び出し先がすべて入ります。共有前に名前、OSC送信先、引数の値を確認してください。Trigger、機器登録、接続設定は含まれません。
+
+Full EditionとTrial Editionの間でも、一覧下の **インポート** から読み込めます。MIDIの個別出力を割り当て直し、OSCの個別送信先、OBS操作、入力引数を確認します。**追加** すると、既存のChainから独立したコピーができ、同名の場合は `(2)` から連番が付きます。この時点では未保存です。内容を確認し、**保存・適用** を押してください。[図解付きの手順](docs/user-guide.ja.md#37-action-chainを共有する)
 
 ## 動作環境・事前準備
 
@@ -133,6 +139,7 @@ MIDIは別の計測用ビルドで、Keyboard監視を停止し、Windows標準L
 
 - [はじめに（Quick Start）](distribution/Quick-Start.ja.md)
 - [利用ガイド](docs/user-guide.ja.md)
+- [Action ChainのJSON交換形式 v1](docs/chain-file-v1.md)
 - [変更履歴](CHANGELOG.md)
 
 ## ソースコードからのビルド

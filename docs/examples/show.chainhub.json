@@ -1,0 +1,156 @@
+{
+  "format": "chainhub.action-chains",
+  "format_version": 1,
+  "product_version": "1.1.0",
+  "root_chain_id": "00000000-0000-4000-8000-000000000001",
+  "chains": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Opening",
+      "retrigger": "restart",
+      "actions": [
+        {
+          "kind": "call_chain",
+          "chain_id": "00000000-0000-4000-8000-000000000002"
+        },
+        {
+          "kind": "loop",
+          "count": {
+            "source": "fixed",
+            "value": {
+              "type": "int32",
+              "value": 2
+            }
+          },
+          "actions": [
+            {
+              "kind": "osc",
+              "address": "/cue",
+              "arguments": [
+                {
+                  "source": "loop_index"
+                },
+                {
+                  "source": "input_argument",
+                  "index": 1,
+                  "convert": {
+                    "kind": "cast",
+                    "from": "int32",
+                    "to": "float32"
+                  }
+                }
+              ],
+              "destination_override": {
+                "ip": "192.0.2.10",
+                "port": 9000
+              }
+            },
+            {
+              "kind": "midi",
+              "output": {
+                "mode": "device",
+                "output_id": "00000000-0000-4000-8000-000000000003"
+              },
+              "message": "program_change",
+              "channel": {
+                "source": "fixed",
+                "value": {
+                  "type": "int32",
+                  "value": 1
+                }
+              },
+              "program": {
+                "source": "fixed",
+                "value": {
+                  "type": "int32",
+                  "value": 4
+                }
+              }
+            },
+            {
+              "kind": "call_chain",
+              "chain_id": "00000000-0000-4000-8000-000000000002"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Lights",
+      "retrigger": "ignore",
+      "actions": [
+        {
+          "kind": "wait",
+          "duration_ms": {
+            "source": "fixed",
+            "value": {
+              "type": "int32",
+              "value": 250
+            }
+          }
+        },
+        {
+          "kind": "midi",
+          "output": {
+            "mode": "device",
+            "output_id": "00000000-0000-4000-8000-000000000003"
+          },
+          "message": "program_change",
+          "channel": {
+            "source": "fixed",
+            "value": {
+              "type": "int32",
+              "value": 1
+            }
+          },
+          "program": {
+            "source": "fixed",
+            "value": {
+              "type": "int32",
+              "value": 4
+            }
+          }
+        },
+        {
+          "kind": "midi",
+          "output": {
+            "mode": "default"
+          },
+          "message": "program_change",
+          "channel": {
+            "source": "fixed",
+            "value": {
+              "type": "int32",
+              "value": 1
+            }
+          },
+          "program": {
+            "source": "fixed",
+            "value": {
+              "type": "int32",
+              "value": 4
+            }
+          }
+        },
+        {
+          "kind": "obs",
+          "operation": "set_current_program_scene",
+          "scene_name": {
+            "source": "fixed",
+            "value": {
+              "type": "string",
+              "value": "Stage"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "midi_outputs": [
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "Stage MIDI"
+    }
+  ]
+}

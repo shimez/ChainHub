@@ -144,6 +144,12 @@ This is how ChainHub lets you combine several actions and execute them from a si
 
 *Note: If the chain is stopped midway, the final 0 may not be sent. If this happens, send 0 to `/input/Jump` to release the input.*
 
+### Share a chain between Full and Trial editions
+
+1. In **Action Chains**, select a chain and choose **Export** to the left of the trash icon. Check the names, OSC destinations and arguments, then confirm the download. The file includes unsaved edits and all chains called through Call Chain.
+2. On the receiving PC, choose **Import** below the list and open the `.chainhub.json` file. Reassign individual MIDI outputs, confirm OSC overrides and review OBS actions and input arguments.
+3. Choose **Add**. The copies are independent and unsaved. Duplicate names get a number such as `(2)`. Triggers, device registrations and connection settings are excluded. Set up a Trigger if needed, then choose **Save and apply**.
+
 ## 9. Stop or Exit ChainHub
 
 Right-click the ChainHub system tray icon to access the following options:

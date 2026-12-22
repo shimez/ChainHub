@@ -158,13 +158,14 @@ function readAction(a) {
     default: throw new Error(tr("decode.action",{kind:a.kind}));
   }
 }
+export const readChain = c => chain(c.id, c.name, c.actions.map(readAction), label(c.retrigger));
 export function decode(config) {
   if (config.triggers.some(t=>!["midi","keyboard","exact","address_only"].includes(t.match.mode))) {
     throw new Error(tr("decode.trigger"));
   }
   const {receive, default_destination:dest} = config.osc;
   return {
-    chains:config.chains.map(c => chain(c.id, c.name, c.actions.map(readAction), label(c.retrigger))),
+    chains:config.chains.map(readChain),
     triggers:config.triggers.map(t => t.match.mode==="keyboard" ? {
       id:t.id,name:t.name,target:t.chain_id,enabled:t.enabled,kind:"Keyboard",
       key:t.match.key,modifiers:[...t.match.modifiers]
@@ -249,6 +250,9 @@ function writeAction(a) {
   }
 }
 export const endpoint = o => ({enabled:o.enabled,ip:o.ip,port:numeric(o.port)});
+export const writeChain = c => ({
+  id:c.id,name:c.name,retrigger:c.mode.toLowerCase(),actions:c.actions.map(writeAction)
+});
 export function encode(draft) {
   const s = draft.settings;
   return {
@@ -268,9 +272,7 @@ export function encode(draft) {
         t.kind==="MIDI" ? writeMidi(t) : t.mode === "Address Only" ? {mode:"address_only",address:t.address} :
         {mode:"exact",address:t.address,arguments:t.args.map(writeValue)}
     })),
-    chains:draft.chains.map(c => ({
-      id:c.id,name:c.name,retrigger:c.mode.toLowerCase(),actions:c.actions.map(writeAction)
-    }))
+    chains:draft.chains.map(writeChain)
   };
 }
 
@@ -292,13 +294,7 @@ export async function api(path, body, keyboard=false) {
   if (keyboard && response.headers.get(capability)!=="keyboard_v1") {
     throw new Error(tr("api.keyboardSupport"));
   }
-  const result = JSON.parse(await response.text(), (key, value, context) => {
-    if (key === "index" && typeof value === "number" && !Number.isSafeInteger(value)) {
-      if (!context?.source) throw new Error(tr("api.argumentSize"));
-      return context.source;
-    }
-    return value;
-  });
+  const result = parseWire(await response.text());
   if(keyboard && ((result.saved && !result.config) || [result.config,result.applied].some(c=>c && typeof c.keyboard?.enabled!=="boolean"))){
     throw new Error(tr("api.keyboardMissing"));
   }
@@ -308,4 +304,13 @@ export async function api(path, body, keyboard=false) {
     throw error;
   }
   return result;
+}
+export function parseWire(text) {
+  return JSON.parse(text, (key, value, context) => {
+    if (key === "index" && typeof value === "number" && !Number.isSafeInteger(value)) {
+      if (!context?.source) throw new Error(tr("api.argumentSize"));
+      return context.source;
+    }
+    return value;
+  });
 }

@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.0.1 — Unreleased / 未公開
+## 1.1.0 — Unreleased / 未公開
+
+- Export an Action Chain and all the chains it calls in one JSON file. Share it between Full and Trial editions. / 選択したAction Chainと、そこから呼び出すすべてのChainを1つのJSONファイルにエクスポートし、Full EditionとTrial Editionの間で共有できます。
+- Import chains as independent copies, reassign MIDI outputs and review OSC destinations before adding them. / インポート時にMIDI出力先を割り当て直し、OSC送信先を確認して、既存のChainから独立したコピーを追加できます。
+
+## 1.0.1 — 2026-12-21
 
 - Clarified button labels for capturing hotkeys and adding MIDI devices in the Japanese and English WebUI. / 日英のWebUIで、ホットキー登録やMIDIデバイス追加のボタン名をわかりやすくしました。
 - Clarified how Action Chains run, how to test OBS connections, and how to configure MIDI devices and apply settings. / Action Chainの実行、OBSの接続テスト、MIDIデバイスの設定、保存・適用に関する説明を見直しました。

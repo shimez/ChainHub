@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 use std::{fs, net::UdpSocket, os::windows::fs::OpenOptionsExt};
 use tokio::sync::watch;
 
+mod chain_file;
+
 const HOST: &str = "127.0.0.1:51020";
 const ORIGIN: &str = "http://127.0.0.1:51020";
 const AUTH: &str = "Bearer api-test";

@@ -9,6 +9,7 @@ import {obs,obsChoices,voices,midiFields,midiMatch,limits,midiAction} from "./co
 import * as OBS from "./obs.js";
 import {editValue,reference,variableIcon,waitTime} from "./values.js";
 import {routeFields,routeInfo} from "./routes.js";
+import {transfer,checkRequest} from "./chain-file.js";
 
 // The server pins the editor contract at build time, never from a response.
 let migration = false, searchNumber = 0;
@@ -32,6 +33,10 @@ const aliases = Object.freeze({
   moveUp:"move-up", moveDown:"move-down", grip:"drag", check:"success"
 });
 function icon(name) {
+  if(name==="import"||name==="export"){
+    const arrow=name==="import"?"M12 3v12m-5-5 5 5 5-5":"M12 15V3m-5 5 5-5 5 5";
+    return `<svg aria-hidden="true" data-icon="${name}" viewBox="0 0 24 24"><path d="M4 15v5h16v-5${arrow}"/></svg>`;
+  }
   const id = Object.hasOwn(aliases,name) ? aliases[name] : name.toLowerCase();
   return Object.hasOwn(artwork,id) ? artwork[id] : "";
 }
@@ -157,8 +162,10 @@ function sidebar() {
       ${icon(chains ? tab : item.kind)}<span><b>${esc(title(item,draft[tab]))}</b><small>${chains
         ? htmlText("sidebar.chainSummary",{actions:item.actions.length?plural("actions",item.actions.length):tr("sidebar.noActions"),mode:item.mode})
         : `${item.enabled ? tr("sidebar.enabled") : tr("sidebar.disabled")} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`).join("")}
-    ${draft[tab].length ? button("new",chains ? tr("sidebar.addChain") : tr("sidebar.addTrigger"),"plus","add") : `<small>${htmlText("sidebar.empty")}</small>`}</aside>`;
+    ${draft[tab].length ? button("new",chains ? tr("sidebar.addChain") : tr("sidebar.addTrigger"),"plus","add") : `<small>${htmlText("sidebar.empty")}</small>`}
+    ${chains&&draft.chains.length?importButton():""}</aside>`;
 }
+const importButton=()=>button("import",tr("file.import"),"import","plain file-import");
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
 function summary(a) {
   const linked=parameters(a).filter(s=>s.v.source!=="Fixed Value");
@@ -313,7 +320,7 @@ function chainEditor(c) {
   const references = refs(c.id);
   const calls = callReferences();
   const callers = calls.get(c.id) || [];
-  return `<div class="row"><h2>${icon("chain")}${htmlText("chain.edit")}</h2><span class="push"></span>${tool("delete",tr("chain.delete"),"trash")}</div>
+  return `<div class="row"><h2>${icon("chain")}${htmlText("chain.edit")}</h2><span class="push"></span>${tool("export",tr("file.export"),"export")}${tool("delete",tr("chain.delete"),"trash")}</div>
     <div class="fields retrigger">${field(c,"name",tr("chain.name"))}${field(c,"mode",tr("chain.retrigger"),[
       ["Ignore",tr("chain.ignoreHint")],["Restart",tr("chain.restartHint")]
     ])}</div>
@@ -928,7 +935,7 @@ function editorMarkup(){
     const editor = !item ? `<h2>${icon(tab)}${htmlText(tab==="chains"?"chain.empty":"trigger.empty")}</h2><p>${tab==="chains" ? tr("empty.actions") :
       draft.chains.length ? tr("empty.triggers") :
       tr("empty.prerequisite")}</p>${tab==="triggers" && !draft.chains.length ? button("chains",tr("empty.goChains"),"chain","primary") :
-      button("new",tab==="chains"?tr("sidebar.addChain"):tr("sidebar.addTrigger"),"plus","primary")}` :
+      button("new",tab==="chains"?tr("sidebar.addChain"):tr("sidebar.addTrigger"),"plus","primary")}${tab==="chains"?importButton():""}` :
       tab === "chains" ? chainEditor(item) : triggerEditor(item);
     return `${sidebar()}<section>${editor}</section>`;
 }
@@ -1119,6 +1126,60 @@ main.oninput = e => {
     midiStatus();
   }
 };
+function appendChains(result) {
+  checkRequest({...draft,chains:result.chains},format,base,OBS.intent());
+  const before={chains:draft.chains,id:selected.chains,expanded,bindings,outcome,dirty};
+  const nodes=[...main.childNodes];
+  try {
+    draft.chains=result.chains;
+    selected.chains=result.root;
+    expanded="";
+    bindings=[];
+    outcome="";
+    main.innerHTML=editorMarkup();
+    updateBar();
+  } catch(e) {
+    draft.chains=before.chains;
+    selected.chains=before.id;
+    ({expanded,bindings,outcome,dirty}=before);
+    main.replaceChildren(...nodes);
+    updateBar();
+    throw e;
+  }
+}
+
+let fileOperation=0, editRevision=0;
+main.addEventListener("input",()=>editRevision++);
+function fileAction(importing) {
+  if(unresolved)return notice(()=>tr("save.verifyFirst"));
+  const blocked=()=>busy||unsupported||unresolved||dragging||signInBusy||pairTask||
+    OBS.probing()||Keyboard.capturing()||tab!=="chains";
+  if(blocked()||$("dialog[open]"))return;
+  const original=draft, generation=base, root=selected.chains, state=JSON.stringify(draft);
+  const operation=++fileOperation, revision=editRevision;
+  const current=()=>operation===fileOperation&&revision===editRevision&&!blocked()&&
+    original===draft&&generation===base&&root===selected.chains&&state===JSON.stringify(draft);
+  const start=file=>transfer({
+    file,draft:original,root,version:productInfo?.version,dirty,icon,current,
+    hint:output=>outputHint({output}),add:appendChains,
+    done:count=>{
+      notice(()=>count?plural("file.added",count):tr("file.download"));
+      if(count)main.querySelector(".list-item[aria-current]")?.focus({preventScroll:true});
+    }
+  });
+  if(!importing)return start();
+  const picker=$("#chain-file");
+  picker.value="";
+  picker.onchange=()=>{
+    const file=picker.files[0];
+    picker.value="";
+    picker.onchange=null;
+    if(file&&operation===fileOperation&&!$("dialog[open]"))start(file);
+  };
+  picker.oncancel=()=>{picker.onchange=null;};
+  picker.click();
+}
+
 main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
@@ -1136,6 +1197,8 @@ main.onclick = e => {
   const i = Number(id), item = tab === "settings" ? null : current();
   if (["addPort","ports","connections","register","choose","manualPort","removePort","retryPort"].includes(action)) return editMidi(action,id,position);
   switch (action) {
+    case "import":return fileAction(true);
+    case "export":return fileAction(false);
     case "chains": return navigate("chains");
     case "capture": {
       const before=base;
