@@ -427,7 +427,7 @@ fn creation(s: &str) -> Fallible<Uuid> {
     }
     Ok(id)
 }
-fn listings(endpoints: &str, ports: &str) -> Fallible<()> {
+fn listings(endpoints: &str, ports: &str) -> Fallible<String> {
     let header = |text: &str, title: &str| {
         text.lines()
             .filter(|l| !l.is_empty())
@@ -435,12 +435,7 @@ fn listings(endpoints: &str, ports: &str) -> Fallible<()> {
             .eq(["windows midi services console", title])
             && text.lines().filter(|l| l.starts_with('╰')).count() == 1
     };
-    if !header(endpoints, "ump endpoints for windows midi services")
-        || !header(ports, "midi 1.0 ports")
-        || !ports.trim_end().lines().last().is_some_and(|l| {
-            l.starts_with("note: this list includes only the ports visible to the midi service.")
-        })
-    {
+    if !header(endpoints, "ump endpoints for windows midi services") {
         return Err(FORMAT_ERROR);
     }
     let id_count = endpoints
@@ -456,6 +451,25 @@ fn listings(endpoints: &str, ports: &str) -> Fallible<()> {
     if totals.next() != Some(id_count) || totals.next().is_some() || id_count == 0 {
         return Err(FORMAT_ERROR);
     }
+    // An empty legacy inventory has no table. Never skip UMP or pair checks.
+    const EMPTY: &str = "No MIDI endpoints were found.";
+    if ports
+        .lines()
+        .eq(["", "Windows MIDI Services Console", "", EMPTY])
+    {
+        return Ok(String::new());
+    }
+    let ports = ports.to_ascii_lowercase();
+    if !header(&ports, "midi 1.0 ports")
+        || ports
+            .lines()
+            .any(|line| line.trim().eq_ignore_ascii_case(EMPTY))
+        || !ports.trim_end().lines().last().is_some_and(|l| {
+            l.starts_with("note: this list includes only the ports visible to the midi service.")
+        })
+    {
+        return Err(FORMAT_ERROR);
+    }
     let directions = ports
         .lines()
         .filter(|l| {
@@ -468,10 +482,13 @@ fn listings(endpoints: &str, ports: &str) -> Fallible<()> {
         .lines()
         .filter(|l| l.starts_with(r"│ \\?\swd#mmdevapi#") && l.ends_with('│'))
         .count();
-    if directions != ids || ports.lines().filter(|l| l.starts_with('│')).count() != 1 + ids * 2 {
+    if ids == 0
+        || directions != ids
+        || ports.lines().filter(|l| l.starts_with('│')).count() != 1 + ids * 2
+    {
         return Err(FORMAT_ERROR);
     }
-    Ok(())
+    Ok(ports)
 }
 fn sessions(text: &str) -> Fallible<()> {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
@@ -536,10 +553,10 @@ impl Backend for Tools<'_> {
         let endpoints = self
             .run(&["enum", "endpoints", "--all", "--show-endpoint-id"])?
             .to_ascii_lowercase();
-        let ports = self
-            .run(&["enum", "legacy", "--include-endpoint-id"])?
-            .to_ascii_lowercase();
-        listings(&endpoints, &ports)?;
+        let ports = listings(
+            &endpoints,
+            &self.run(&["enum", "legacy", "--include-endpoint-id"])?,
+        )?;
         let ids = rows.iter().map(|x| x.0).collect::<Vec<_>>();
         let named = rows
             .iter()
@@ -709,6 +726,54 @@ fn u08_unrecognized_or_ambiguous_responses_are_not_authority() {
         .is_err()
     );
     assert!(listings("ump endpoints for windows midi services", "midi 1.0 ports").is_err());
+}
+
+#[test]
+fn lb01_to_lb06_lb08_legacy_inventory() {
+    let ump = "windows midi services console\nump endpoints for windows midi services\n╰─╯\n1 endpoint\n > id \\\\?\\swd#midisrv#test";
+    let empty = "\r\nWindows MIDI Services Console\r\n\r\nNo MIDI endpoints were found.\r\n";
+    assert_eq!(listings(ump, empty).unwrap(), "");
+    assert!(listings("", empty).is_err());
+    assert!(listings(&ump.replace("1 endpoint", "2 endpoints"), empty).is_err());
+
+    let head = "Windows MIDI Services Console\nMIDI 1.0 Ports\n╭─╮\n│ Name │ Direction │\n├─┤";
+    let input = "│ A │ Message Source (MIDI In) │\n│ \\\\?\\swd#mmdevapi#input │";
+    let output = "│ B │ Message Destination (MIDI Out) │\n│ \\\\?\\swd#mmdevapi#output │";
+    let foot = "╰─╯\nNote: This list includes only the ports visible to the MIDI service.";
+    for rows in [input.to_owned(), format!("{input}\n{output}")] {
+        let table = format!("{head}\n{rows}\n{foot}");
+        assert_eq!(listings(ump, &table).unwrap(), table.to_ascii_lowercase());
+    }
+    for invalid in [
+        String::new(),
+        "No MIDI endpoints were found.".into(),
+        empty.replace("No MIDI", "Unknown MIDI"),
+        format!("{head}\n{input}"),
+        format!("{head}\n{foot}"),
+        format!("{head}\n│ A │ Message Source (MIDI In) │\n{foot}"),
+        format!("{empty}{input}"),
+        format!("warning\n{empty}"),
+        format!("{empty}{empty}"),
+        format!("{head}\n{input}\nNo MIDI endpoints were found.\n{foot}"),
+    ] {
+        assert_eq!(listings(ump, &invalid), Err(FORMAT_ERROR));
+    }
+}
+
+#[test]
+fn lb07_nonzero_exit_rejects_even_a_valid_empty_inventory() {
+    let run = |code| {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/d", "/c"]).raw_arg(format!(
+            "echo.&echo Windows MIDI Services Console&echo.&echo No MIDI endpoints were found.&exit /b {code}"
+        ));
+        capture(cmd, || true)
+    };
+    assert_eq!(
+        run(0).unwrap(),
+        "\r\nWindows MIDI Services Console\r\n\r\nNo MIDI endpoints were found.\r\n"
+    );
+    assert_eq!(run(1), Err(FAILED));
 }
 
 #[test]
