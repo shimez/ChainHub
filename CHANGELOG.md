@@ -1,6 +1,10 @@
 # Changelog
 
-## 1.1.0 — Unreleased / 未公開
+## 1.1.1 — Unreleased / 未公開
+
+- Fixed an issue that prevented creating the first virtual MIDI port pair (Loopback) when no MIDI 1.0 ports were present. / MIDI 1.0ポートが存在しない環境で、最初の仮想MIDIポート（Loopback）を作成できない不具合を修正しました。
+
+## 1.1.0 — 2026-12-22
 
 - Export an Action Chain and all the chains it calls in one JSON file. Share it between Full and Trial editions. / 選択したAction Chainと、そこから呼び出すすべてのChainを1つのJSONファイルにエクスポートし、Full EditionとTrial Editionの間で共有できます。
 - Import chains as independent copies, reassign MIDI outputs and review OSC destinations before adding them. / インポート時にMIDI出力先を割り当て直し、OSC送信先を確認して、既存のChainから独立したコピーを追加できます。
