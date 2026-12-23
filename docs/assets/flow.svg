@@ -1,34 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 322" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 370" role="img" aria-labelledby="title desc">
   <title id="title">ChainHub signal flow</title>
-  <desc id="desc">OSC, MIDI and keyboard triggers start an Action Chain. It can send OSC and MIDI and control OBS. MIDI Pass Through goes directly from MIDI input to MIDI output.</desc>
+  <desc id="desc">OSC, Keyboard and MIDI inputs are matched by Triggers. An Action Chain can send OSC, control OBS, send keys and send MIDI. The dashed path forwards MIDI independently.</desc>
   <defs>
-    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path fill="#63ddc7" d="M0 0 10 5 0 10Z"/></marker>
+    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path fill="#63ddc7" d="M0 0 10 5 0 10Z"/></marker>
   </defs>
-  <rect width="960" height="322" rx="20" fill="#121a25"/>
-  <g fill="#1b2737" stroke="#476078">
-    <rect x="32" y="26" width="154" height="48" rx="10"/>
-    <rect x="32" y="94" width="154" height="48" rx="10"/>
-    <rect x="32" y="162" width="154" height="48" rx="10"/>
-    <rect x="264" y="82" width="146" height="72" rx="12"/>
-    <rect x="470" y="54" width="236" height="128" rx="14" fill="#183737" stroke="#63ddc7"/>
-    <rect x="780" y="26" width="148" height="48" rx="10"/>
-    <rect x="780" y="94" width="148" height="48" rx="10"/>
-    <rect x="780" y="162" width="148" height="48" rx="10"/>
+  <rect width="960" height="370" rx="20" fill="#121a25"/>
+  <g fill="#1b2737" stroke="#476078" stroke-width="1.5">
+    <rect x="28" y="49" width="160" height="48" rx="10"/>
+    <rect x="28" y="133" width="160" height="48" rx="10"/>
+    <rect x="28" y="217" width="160" height="48" rx="10"/>
+    <rect x="260" y="121" width="142" height="72" rx="12"/>
+    <rect x="451" y="100" width="250" height="114" rx="14" fill="#183737" stroke="#63ddc7"/>
+    <rect x="772" y="49" width="160" height="48" rx="10"/>
+    <rect x="772" y="109" width="160" height="48" rx="10"/>
+    <rect x="772" y="169" width="160" height="48" rx="10"/>
+    <rect x="772" y="229" width="160" height="48" rx="10"/>
   </g>
   <g fill="none" stroke="#63ddc7" stroke-width="3" stroke-linejoin="round">
-    <path d="M186 50H224V186H186M186 118H259" marker-end="url(#tip)"/>
-    <path d="M410 118H465" marker-end="url(#tip)"/>
-    <path d="M706 118H742V50H775" marker-end="url(#tip)"/>
-    <path d="M742 118H775" marker-end="url(#tip)"/>
-    <path d="M742 118V186H775" marker-end="url(#tip)"/>
-    <path stroke-dasharray="7 5" d="M109 210V266H305M655 266H854V215" marker-end="url(#tip)"/>
+    <path d="M188 73H221V241H188"/>
+    <path d="M188 157H256" marker-end="url(#tip)"/>
+    <path d="M402 157H447" marker-end="url(#tip)"/>
+    <path d="M701 157H735M735 73V253"/>
+    <path d="M735 73H768" marker-end="url(#tip)"/>
+    <path d="M735 133H768" marker-end="url(#tip)"/>
+    <path d="M735 193H768" marker-end="url(#tip)"/>
+    <path d="M735 253H768" marker-end="url(#tip)"/>
+    <path stroke-dasharray="7 5" d="M108 265V321H339M621 321H852V281" marker-end="url(#tip)"/>
   </g>
-  <g text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="22" fill="#f3f8ff" font-weight="600">
-    <text x="109" y="58">OSC</text><text x="109" y="126">Keyboard</text><text x="109" y="194">MIDI</text>
-    <text x="337" y="126">Triggers</text><text x="588" y="98" fill="#7df2dd" font-size="27">Action Chain</text>
-    <text x="588" y="131" font-size="18">Wait · Loop · Call</text><text x="588" y="156" font-size="18">OSC · OBS · MIDI</text>
-    <text x="854" y="58">OSC</text><text x="854" y="126">OBS</text><text x="854" y="194">MIDI</text>
-    <text x="480" y="263" fill="#7df2dd">MIDI Pass Through</text>
-    <text x="480" y="289" font-size="18">Full · Filtered</text>
+  <g text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="23" fill="#f3f8ff" font-weight="600">
+    <g fill="#abbfd4" font-size="18" letter-spacing="2"><text x="108" y="32">INPUT</text><text x="852" y="32">OUTPUT</text></g>
+    <text x="108" y="81">OSC</text><text x="108" y="165">Keyboard</text><text x="108" y="249">MIDI</text>
+    <text x="331" y="165">Triggers</text><text x="576" y="149" fill="#7df2dd" font-size="28">Action Chain</text>
+    <text x="576" y="185" font-size="19">Wait · Loop · Call Chain</text>
+    <text x="852" y="81">OSC</text><text x="852" y="141">OBS</text>
+    <text x="852" y="201">Keyboard</text><text x="852" y="261">MIDI</text>
+    <text x="480" y="318" fill="#7df2dd">MIDI Pass Through</text>
+    <text x="480" y="345" font-size="19">Full · Filtered</text>
   </g>
 </svg>

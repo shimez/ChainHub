@@ -6,6 +6,8 @@
 
 Symbols show JIS / ASCII labels. Windows layout, Shift and IME determine the result. Usages 49 and 50 share a scan code: do not hold them together or release one using the other. Keypad behavior depends on Num Lock. F13–F24 and Menu depend on the receiving app. Volume and playback depend on Windows and the media session. Left and right Ctrl, Shift, Alt and Win are modifiers, not standalone choices.
 
+Ctrl+Alt+Delete, Win+L and Win+U are blocked, including combinations with held modifiers. Mute on page 0C affects speaker output, not the microphone. [JSON fields](chain-file.md)
+
 |Page|Usage|Key or command|Status|
 |---|---:|---|---|
 |07|4|`A`|Supported|

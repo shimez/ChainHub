@@ -6,136 +6,63 @@
 
 **ひとつの入力で、一連の操作を実行。**
 
-ChainHubは、OSC・MIDI・キーボードを入力として、さまざまな操作を組み合わせて実行できるWindows常駐アプリケーションです。
+ChainHubは、Windowsの通知領域に常駐する軽量なマクロツールです。OSC、MIDI、キーボードの入力をきっかけに、OSC送信、MIDI送信、キーボード操作、OBS制御を組み合わせて実行できます。同じPCのブラウザーで設定し、作ったAction ChainをJSONで共有できます。
 
-OSC送信、MIDI送信、OBSの操作などを「Action Chain」として自由に組み立て、ひとつの入力から実行できます。
+**[BOOTHでChainHubを入手する](https://shimez.booth.pm/items/9451683)** · ビルド済みのTrial Editionは無料、Full Editionは有料です。[公開ソースからFull Editionを自分でビルド](#ソースコードからのビルド)することもできます。
 
-配信操作の自動化、VRChatとの連携、MIDIコントローラーの活用など、複数のアプリケーションやデバイスをつなぐハブとして利用できます。
+## どんなことができる？
+
+| きっかけ | 操作の例 |
+|---|---|
+| MIDIパッドを押す | OBSのシーンを切り替え、MIDIで音色を変更。別のパッドには別のマクロを割り当てられます。 |
+| OSCデバイスのボタンを押す | 前面のアプリにショートカットを送信。アプリを切り替えると送信先も変わります。 |
+| ホットキーを押す | VRChatにOSCでアバターのパラメーターを送り、少し待ってOBSのシーンを切り替えます。 |
+
+各例では、使用する機器やアプリの設定が必要です。OSCアドレスや合成キー入力への対応は、アバターやアプリによって異なります。
 
 ## 主な特徴
 
-- **Action Chain** — 複数の操作を自由に組み合わせて実行
-- **Triggers** — OSC・MIDI・グローバルホットキーからAction Chainを起動
-- **キーボード出力** — アクティブなアプリへのショートカット送信、キーの保持・解除、音量や再生の操作ができます。初期状態は無効です。起点を確認してから[設定で許可](docs/user-guide.ja.md#45-キーボード出力)してください。
-- **OBS WebSocket** — シーン切替、音量調整、配信・録画などを制御
-- **MIDI Pass Through** — Action Chainとは独立したMIDIメッセージの転送
-- **柔軟な実行制御** — Wait、Loop、Call Chain、入力値の変換に対応
-- **軽量な常駐動作** — Windowsの通知領域に常駐
-- **WebUI** — ブラウザーから設定・編集が可能
-- **日本語・英語対応** — WebUIの表示言語を切り替え可能
-- **VRChat向けOSC Addressカタログ** — 11カテゴリ・112件の候補から検索して設定
+![OSC・Keyboard・MIDI入力からTriggerを経てAction Chainを起動。出力はOSC・OBS・Keyboard・MIDI。MIDI転送は別経路](docs/assets/flow.svg)
 
-## システム構成
+- **TriggersとAction Chain** — 「いつ起動するか」と「何をするか」を分けて設定します。複数のボタンから同じ手順を使えます。
+- **順序と繰り返し** — Waitで待ち、Loopで繰り返し、Call Chainで共通の処理を呼び出します。入力値の変換にも対応します。
+- **OSC・MIDI・OBS** — OSCの送信、MIDI機器の操作、OBS WebSocketによるシーン切替や音量調整を組み合わせられます。
+- **[VRChat用OSC Addressカタログ](docs/user-guide.ja.md#54-vrchat用osc-addressカタログ)** — アドレスを覚えていなくても、11カテゴリ・112件の候補から目的の操作を検索・選択してOSC Actionを設定できます。
+- **[キーボード出力](docs/user-guide.ja.md#45-キーボード出力)** — キーの押下・保持・解除、音量や再生の操作に対応します。初期状態は無効です。起動元と入力先を確認してから許可してください。
+- **[Action Chainの共有](docs/user-guide.ja.md#37-action-chainを共有する)** — 呼び出し先もまとめて書き出し、別のPCや別のEditionで再利用できます。
+- **MIDI Pass Through** — Chainの実行とは独立に、対応メッセージをすべて転送するFullと、有効なMIDI Triggerに一致するものを除くFilteredを選べます。
 
-![ChainHubのシステム構成](docs/assets/flow.svg)
+## はじめに
 
-複数のTriggerから同じAction Chainを呼び出せます。
+1. Windows 11（x64）で、[Microsoft Visual C++ 再頒布可能パッケージ v14（最新版・x64）](https://aka.ms/vc14/vc_redist.x64.exe)を用意します。対応版が導入済みなら再インストールは不要です。
+2. [BOOTH](https://shimez.booth.pm/items/9451683)から選んだEditionのZIP全体を展開し、`chainhub.exe` を起動します。1.2.0の実行ファイルは未署名です。
+3. Windowsの通知領域でChainHubを右クリックし、**Open WebUI** を選びます。表示言語は日本語と英語から選べます。
+4. [はじめに（Quick Start）](distribution/Quick-Start.ja.md)の15秒タイマーで動作を確認します。機器やキーボード出力の許可は不要です。
 
-操作方法を追加・変更しても、共通の処理を作り直す必要はありません。
+仮想MIDIポートの作成・削除には、対応するWindows MIDI Servicesと[Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases)が必要です。通常の入出力にToolsは不要です。
 
-## こんな使い方ができます
+**TrialとFullの違い**：Trialは起動から60分後にTriggerからの新規起動を制限します。実行中のChain、MIDI転送、編集・保存・共有は継続でき、再起動で時間がリセットされます。Fullに時間制限はありません。どちらもオンライン認証不要です。同じWindowsユーザーで設定を共有するため、切替時は使用中の版を終了してください。
 
-### MIDIコントローラーでOBSを操作
+## ブラウザーでキー操作を設定する
 
-MIDIフェーダーの入力値をOBSの音量に変換したり、MIDIパッドからシーンを切り替えたりできます。
+![Keyboard ActionでF13を50 ms押して離す例](docs/assets/1.2.0/keyboard-ja.png)
 
-### ホットキーで複数の操作を実行
+「キーを押して離す」なら、指定した時間が経ってキーを離してから次の操作に進みます。JIS／ASCIIは表示だけを切り替えます。例のF13に対応するかはアプリによって異なります。[出力の許可と緊急解除](docs/user-guide.ja.md#45-キーボード出力)
 
-ひとつのホットキーから複数のOSCメッセージを送信できます。Waitを組み合わせることで、操作のタイミングも調整できます。
+## 作った手順を共有する
 
-### VRChatと外部アプリケーションを連携
+![Fadeの編集画面。左下にインポート、右上にエクスポート](docs/assets/1.1.0/buttons-ja.png)
 
-OSCをきっかけにMIDIを送信したり、VRChatへのOSC送信とOBSのシーン切替をひとつのAction Chainにまとめたりできます。
+例えば、配信開始の手順と、そこから呼び出す照明の手順を仲間に渡せます。**エクスポート** は未保存の編集も含めて `.chainhub.json` にまとめます。共有前に名前や送信先を確認してください。
 
-### MIDIコントローラーを複数の用途で活用
+受け手は **インポート** でMIDI出力を割り当て直し、OSCの宛先、OBS操作、送信キーを確認します。追加されるのは独立した未保存のコピーです。Triggerやキーボード出力の許可は引き継ぎません。[図解付きの手順](docs/user-guide.ja.md#37-action-chainを共有する)
 
-特定のMIDIメッセージをAction Chainの起動に使用し、それ以外のメッセージを別のアプリケーションへ転送できます。
+## 実行ファイルのサイズと待機時のメモリ使用量
 
-## WebUI
+1.2.0の実行ファイル `chainhub.exe` は、Full Edition・Trial Editionともに約5.7 MiBです。
 
-ChainHubは専用の編集アプリを必要とせず、普段使用しているブラウザーから設定できます。
+1.2.0開発中のFull Editionで、キーボード出力を有効にした待機時のPrivate Bytesは約2.43 MiB、Working Setは約16.05 MiBでした。単一PCでWebUIを開かず、ローカルOSCのみ、OBS・MIDI無効、Triggerなしで約30秒観測した区間末の値です。配布版の性能や長期安定性を保証する値ではありません。[測定条件と過去の記録](docs/measurements.ja.md)
 
-- **Action Chains** — 実行する操作の作成・編集
-- **Triggers** — Action Chainを起動する条件の設定
-- **Settings** — OSC、MIDI、OBSなどの設定・接続状態の確認
-
-日本語と英語の表示を切り替えられます。
-
-![250 ms待ってOSCを送信するFadeと、インポート・エクスポートの位置](docs/assets/1.1.0/buttons-ja.png)
-
-*Action Chains：少し待ってからOSCを送信する例*
-
-![Testを有効にし、Ctrl + Shift + F8でPauseを起動する設定](docs/assets/1.0.0/Q04-ja.png)
-
-*Triggers：ホットキーと実行先の設定例（サンプルデータ）*
-
-![MIDIの入力と出力、既定出力、仮想MIDIポートの管理欄](docs/assets/1.0.0/R03-ja.png)
-
-*Settings：MIDI設定の例（機器名と接続状態はサンプルです）*
-
-## Action Chainを共有する
-
-**Action Chains** で共有したいChainを選び、ごみ箱の左の **エクスポート** を押します。`.chainhub.json` には未保存の編集と、Loop内を含む **Call Chain** の呼び出し先がすべて入ります。共有前に名前、OSC送信先、引数の値を確認してください。Trigger、機器登録、接続設定は含まれません。
-
-Full EditionとTrial Editionの間でも、一覧下の **インポート** から読み込めます。MIDIの個別出力を割り当て直し、OSCの個別送信先、OBS操作、入力引数を確認します。**追加** すると、既存のChainから独立したコピーができ、同名の場合は `(2)` から連番が付きます。この時点では未保存です。内容を確認し、**保存・適用** を押してください。[図解付きの手順](docs/user-guide.ja.md#37-action-chainを共有する)
-
-## 動作環境・事前準備
-
-- Windows 11（64ビット・x64）
-- Microsoft Visual C++ 再頒布可能パッケージ v14（最新版・x64）
-
-必要なランタイムは、以下のMicrosoft公式リンクから入手できます。
-
-**[vc_redist.x64.exe](https://aka.ms/vc14/vc_redist.x64.exe)**
-
-すでに対応するバージョンがインストールされている場合は、追加インストールは不要です。
-
-ChainHubで仮想MIDIポートを管理する場合のみ、対応するWindows MIDI Servicesと、別途導入するWindows MIDI Services Toolsが必要です。
-
-## 使い始める
-
-Full Edition（有償）とTrial Edition（無償）は、それぞれ日本語・英語のQuick Startを含む別々のZIPで配布する予定です。配布先の第一候補はBOOTHです。初回正式版の `chainhub.exe` にコード署名はありません。
-
-1. ダウンロードしたZIPファイルを展開します。
-2. `chainhub.exe` を起動します。
-3. Windowsの通知領域に表示されたChainHubアイコンを右クリックします。
-4. **Open WebUI** を選択します。
-
-詳細な手順は[はじめに（Quick Start）](distribution/Quick-Start.ja.md)を参照してください。
-
-## Full Edition / Trial Edition
-
-| 項目 | Full | Trial |
-|---|---|---|
-| Action Chain | 対応 | 対応 |
-| OSC・MIDI・Keyboard Trigger | 対応 | 対応 |
-| キーボード出力・緊急キー解除 | 対応 | 対応 |
-| OBS WebSocket | 対応 | 対応 |
-| MIDI Pass Through | 対応 | 対応 |
-| 日本語・英語WebUI | 対応 | 対応 |
-| 新規Chain起動の時間制限 | なし | 起動から60分 |
-| オンライン認証 | 不要 | 不要 |
-
-Trial Editionでは、起動から60分経過するとTriggerによる新たなAction Chainの起動が制限されます。
-
-実行中のAction Chain、MIDI Pass Through、設定の編集・保存は引き続き利用できます。再起動すると利用時間がリセットされます。
-
-Full EditionとTrial Editionでは設定を共有できます。
-
-## パフォーマンス
-
-ChainHubは、他のアプリケーションと併用することを前提に、軽量な常駐動作を重視して設計されています。
-
-**1.0.0 初回候補での参考値**（Windows 11 Home 26H2、Core i7-11370H、8論理CPU）
-
-| Edition | Private Bytes | Working Set | Full転送 P95 / P99 | Filtered不一致 P95 / P99 |
-|---|---:|---:|---:|---:|
-| Full | 2.32 MiB | 18.41 MiB | 0.146 / 0.176 ms | 0.140 / 0.165 ms |
-| Trial | 2.31 MiB | 14.37 MiB | 0.149 / 0.199 ms | 0.141 / 0.192 ms |
-
-本体は両版とも約5.4 MiBです。通常版でWebUIを開かず、外部接続・有効なホットキーのない待機状態を約5秒間、約1秒間隔で6回観測しました。メモリは区間末の値です。両版ともこの間にCPU時間の増加を検出しませんでした。長時間の使用量は環境や設定によって変わります。
-
-MIDIは別の計測用ビルドで、Keyboard監視を停止し、Windows標準Loopbackを使用しました。Full転送とFilteredでTriggerに一致しない場合について、それぞれ約5 ms間隔で1,000件のControl Changeを送りました。表は受信処理の入口から送信APIを呼ぶ直前までの時間です。機器間の総遅延は含みません。4条件とも欠落はありませんでした。
 
 ## ドキュメント
 
@@ -171,35 +98,4 @@ ChainHubの自作部分は[MIT License](LICENSE)です。GitHubで公開して�
 
 ### Phase 4の測定結果
 
-以下は旧開発版の記録です。正式版の測定結果ではありません。
-
-<details>
-<summary>Phase 4 · MIDI / CPU / Memory</summary>
-
-**MIDI転送（4-G）**：隔離した計測版とWindows標準Loopbackで、代表的なControl Changeを各1,000件測定しました。送信前追加負担は機器間の総遅延ではありません。
-
-| 指標（ms）         |   Full | Filtered不一致 |
-| ------------------ | -----: | -------------: |
-| 送信前追加負担 P95 | 0.0929 |         0.0747 |
-| 送信前追加負担 P99 | 0.1364 |         0.1143 |
-| 絶対間隔誤差 P99   | 0.1390 |         0.1768 |
-
-送信前追加負担のP99差は0.0221 msです。意図しない欠落・重複・順序逆転・誤転送・誤抑止・予期しない飽和は各0件で、承認済み性能基準を満たしました。上流のタイミング変動は残り、SysEx途中のReal-Time通知は実機未確認です。通常版の全条件や他のWindows環境での性能を保証する値ではありません。
-
-**常駐資源（4-I）**：通常Release版（3,701,248 bytes）をWindows 11 Home 26H2、Core i7-11370H（4コア／8論理CPU）で測定しました。疑似OBSと専用Loopbackを使い、ChainHubプロセスのみを各約5秒、約1秒間隔で観測した区間末の値です。
-
-| 状態                | Private Bytes（MiB） | Working Set（MiB） |
-| ------------------- | -------------------: | -----------------: |
-| 基本常駐            |                2.004 |             14.402 |
-| OBS接続アイドル     |                2.035 |             12.559 |
-| MIDI接続アイドル    |                3.098 |             16.340 |
-| OBS・MIDI・OSC共存  |                3.145 |             16.813 |
-| WebUI閉鎖・適用後   |                9.438 |             49.148 |
-| 代表Chain・転送動作 |                9.348 |             49.121 |
-| 負荷終了後          |                9.348 |             49.121 |
-
-代表動作時のCPU使用率は全論理CPUに対する区間平均で0.273%でした。アイドル時にCPU時間の増加は検出されませんでしたが、消費が厳密にゼロという意味ではありません。初回WebUI起動後はタブを閉じても資源使用量が増えた状態が続きました。短時間の観測では継続的な増加は見られず、長時間の安定性は未確認です。
-
-終了指示からプロセス終了までは基本常駐で約18.3 ms、OBS接続で約39.8 ms、MIDI接続で約38.1 ms、WebUI・OBS・MIDI・OSC共存で約48.3 msでした。4条件とも終了コード0で、プロセスの残存はありませんでした。これらは測定条件下の実績で、終了時間の上限ではありません。
-
-</details>
+[Phase 4の旧測定記録](docs/measurements.ja.md#phase-4の測定結果)

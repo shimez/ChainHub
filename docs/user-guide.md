@@ -13,6 +13,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 3. [Action Chains](#3-action-chains)
    - [Share Action Chains](#37-share-action-chains)
 4. [Keyboard](#4-keyboard)
+   - [Keyboard output and recovery](#45-keyboard-output)
 5. [OSC](#5-osc)
 6. [MIDI](#6-midi)
 7. [Virtual MIDI Ports (Loopback)](#7-virtual-midi-ports-loopback)
@@ -27,7 +28,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 - Windows 11 (64-bit, x64)
 - Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-The initial release of `chainhub.exe` will be unsigned.
+The 1.2.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it. [BOOTH](https://shimez.booth.pm/items/9451683) offers a free Trial Edition and a paid Full Edition.
 
 Before launching ChainHub, download and install the required runtime:
 
@@ -71,7 +72,7 @@ After 60 minutes, the Trial Edition restricts new Action Chain starts from OSC, 
 
 You can check the remaining time in the WebUI. Time spent in sleep or hibernation counts toward the time limit. Exiting and restarting ChainHub resets the timer.
 
-Both editions share the same configuration and language preference for the same Windows user. Do not run both editions at the same time. Exit the currently running edition before switching.
+Both editions share the same configuration, language and key label preferences for the same Windows user. Do not run both editions at the same time. Exit the currently running edition before switching.
 
 ## 2. Basic Operation
 
@@ -218,6 +219,8 @@ Stopping a chain does not undo OSC or MIDI messages that have already been sent 
 
 Use the same `.chainhub.json` file in Full Edition and Trial Edition. You can edit and share chains after the Trial time limit, but the limit on starting new chains still applies.
 
+See [JSON formats and examples](chain-file.md). Any Keyboard action, even Release All inside a loop or a called chain, requires v2. Versions through 1.1.1 cannot read it. All other chains use v1.
+
 **Export.** Select the starting chain in **Action Chains**. Choose the up arrow (**Export**) just left of the trash icon. **Import** is below **Add Action Chain**.
 
 ![Fade selected, with Import below the list and Export in the editor](assets/1.1.0/buttons-en.png)
@@ -232,19 +235,22 @@ Check the root and total count, then choose **Export** to download. This include
 
 ![A single chain will be added as Fade (2)](assets/1.1.0/simple-en.png)
 
-In this example, `Opening` calls `Lights` twice. Both chains are added together. Expand **Actions** to check what will run, including any Stop Other Chains action.
+In [this example](examples/show.chainhub.json), `Opening` calls `Lights` at two sites: once before the loop and once per iteration. With two iterations, `Lights` runs three times if the sequence completes. Only two definitions are added: `Opening` and `Lights`. Expand **Actions** to review each step.
 
 ![Opening and its dependency Lights before assignment](assets/1.1.0/show-en.png)
 
 - **MIDI:** Default outputs follow your default. For each named output, select a registered output or the default. One choice covers all uses of that output. Names are never matched automatically. If a required output is missing, cancel, set it up in **Settings → MIDI**, then retry. A disconnected device may be selectable but cannot send until connected.
 - **OSC:** The default uses your settings. **Destination Override** keeps the sender’s IP and port. Check each destination before ticking the confirmation box. Cancel if you do not recognize a destination.
 - **OBS and input:** Verify scene names, item IDs and operations such as starting a stream. The file cannot confirm the target exists. Check that your Trigger supplies the required argument positions and types, including those used by called chains. Keyboard Triggers supply no arguments.
+- **Keyboard:** Review the keys, long holds, Release All and possible triggers. Check both the applied and edited permissions, then tick the acknowledgment box. Adding a chain leaves permission unchanged. If output is already on, review what could run after you save.
 
 ![Stage MIDI assigned to Lights and the OSC destination confirmed; MIDI is disabled in this example](assets/1.1.0/assign-en.png)
 
 **Finish.** Choose **Add** to select the new root. Nothing has been saved or started. Review the Actions, add a Trigger if needed, then choose **Save and apply**. This saves all pending edits across tabs. Cancel before adding to leave your edits intact.
 
 **If the file is rejected**, no chains are added. Use a ChainHub export, not `config.json`. For a broken reference, unsupported version or incomplete download, ask for a fresh export. For files over 512 KiB, export a smaller starting chain. Shorten names if numbering makes them too long. If communication fails, check that ChainHub is running and retry.
+
+If Export or a change to key labels has no effect just after leaving Settings, wait for the status check in Settings → MIDI to finish and try again.
 
 ## 4. Keyboard
 
@@ -268,16 +274,12 @@ ChainHub monitors keyboard input only while at least one enabled Keyboard trigge
 ### 4.2 Capturing a Hotkey
 
 1. Click **Capture hotkey**.
-2. Wait until capture is ready, then press the desired key combination within 30 seconds.
+2. Click **Start listening for a key**. Within the capture window (up to 30 seconds), hold the modifiers first, then press the main key.
 3. Release the main key and check the captured combination.
 4. Click **Confirm**.
 5. Check whether the trigger is enabled, then save and apply your changes.
 
 Release held keys before capture. Capture temporarily suspends Keyboard triggers and blocks keyboard output. Other triggers and normal typing remain available. Cancel or move focus away to interrupt capture. You can also select keys manually.
-
-![Capture hotkey dialog waiting for a key combination](assets/1.0.0/G02-en.png)
-
-*Starting hotkey capture*
 
 ### 4.3 Hotkey Matching and Supported Keys
 
@@ -315,23 +317,33 @@ Add **Keyboard** to a chain. For a single press, try **Key Down/Up** with a key 
 
 | Operation | What happens |
 |---|---|
-| Key Down/Up | Press and release. The next action waits for release. Set 0–86,400,000 ms; 0 adds no delay. |
-| Key Down | Hold the key and modifiers, even after the chain finishes. |
-| Key Up | Release the specified held key, including one held by another chain. |
-| Consumer Control | Send one volume, mute or playback command to Windows. The media session determines its target. |
+| Key Down/Up | Press and release. The next action waits for release. Set 0–86,400,000 ms; 0 adds no delay. A warning appears at 60,000 ms or more. |
+| Key Down | Hold the key and modifiers, even after the chain finishes. ChainHub does not generate auto-repeat. |
+| Key Up | Specify only the main key to release it, including one held by another chain. |
+| Consumer Control | Volume up/down, speaker mute, play/pause, next, previous or stop. Windows and the media session determine the target. |
 | Release All | Release all keys held by ChainHub. Chains can press keys again. |
 
-**Permission.** In **Settings → Keyboard**, select **Allow keyboard output**, save and apply, then check the permission box. Output starts off. Sending while off stops that sequence. Permission persists across restarts. Review triggers and called chains before saving later edits: there is no repeat consent prompt. With OSC **All Interfaces**, network messages can trigger shortcuts. Prefer **Local Only**.
+**Permission.** Under **Settings → Keyboard**, select **Allow keyboard output**, then **Save and apply**. Check the permission box in the dialog and choose **Save and apply** again. Output starts off. While off, you can edit, share and release keys, but attempting to send keys stops that run.
+
+Permission survives restarts. When saved and applied settings both allow output, only the usual save confirmation appears. Reapplying saved permission while output is off requires consent. Check triggers and called chains. With OSC **All Interfaces**, network messages can trigger shortcuts. Prefer **Local Only**.
 
 ![First save with keyboard output enabled](assets/1.2.0/permission-en.png)
 
-**Keys and layout.** See [supported keys](keyboard-keys.md). English defaults to ASCII and Japanese to JIS. A manual choice overrides language changes across actions, restarts and browsers for this Windows user. Reload other tabs to see it. The labels do not change the sent key, Windows layout, IME or Num Lock. F13–F24, media commands and simulated input may be ignored, especially by elevated apps. Ctrl+Alt+Delete, Win+L and Win+U are blocked.
+This example starts with settings compatible with older versions. The backup notice appears only when crossing that compatibility boundary.
 
-**Recovery.** Up to six main keys can be held across chains. A shared modifier stays down until its last key is released and can affect other typing. Avoid pressing the same physical keys. Use **Emergency key release** in Settings or **Release All Keys** in the tray. To stop further actions, use **Stop All Chains**. If release is unconfirmed, release physical keys, check the status and retry. Forced termination cannot guarantee release. At Trial expiry, holds from completed chains are released; running chains continue and release remaining keys when they finish.
+**Keys and layout.** See [supported keys](keyboard-keys.md). Choose **Key labels** in the key action editor. English defaults to ASCII and Japanese to JIS. A manual choice overrides language changes across actions, restarts and browsers for this Windows user. Reload other tabs to see it. The labels do not change the sent key, Windows layout, IME or Num Lock. F13–F24, media commands and simulated input may be ignored, especially by elevated apps. Ctrl+Alt+Delete, Win+L and Win+U are blocked.
+
+Key Down on a main key held by an earlier Key Down updates its modifiers and owner without sending another press. Key Down/Up on a held key warns and skips that action. A seventh simultaneous main key causes an error. While a timed press is in progress, Key Down and Key Up on that key are also skipped.
+
+**Recovery.** Up to six main keys can be held across chains, including temporary presses. A shared modifier stays down until its last key is released and can affect other typing. Avoid pressing the same physical keys. Use **Emergency key release** under Settings → Keyboard without saving, or **Release All Keys** in the tray. To stop further actions, use **Stop All Chains**. If release is unconfirmed, release physical keys, check the status and retry. Forced termination cannot guarantee release. At Trial expiry, holds from completed chains are released; running chains continue and release remaining keys when they finish.
 
 **Sharing and rollback.** Export uses JSON v2 if any reachable action is Keyboard, including inside loops or called chains. Otherwise it uses v1. Import leaves permission unchanged. Check the actions before adding triggers, especially if output is already on.
 
 Version 1.1.1 and earlier cannot load settings with output enabled or any Keyboard action. Before the first such save, ChainHub backs up the previous configuration. Exit ChainHub, keep a separate copy of `%LOCALAPPDATA%\ChainHub`, then copy the appropriate `config.pre-keyboard.<revision>.bak` to `config.json` in that folder before starting the older version. Later edits will be absent. Older versions may reject `ui-preferences.json` with a layout choice. Set it aside and select the language again.
+
+### 4.6 Send a shortcut from a MIDI pad
+
+Configure a Note On trigger with the pad’s input port, channel and note number. Point it at a chain with a Key Down/Up action, using a shortcut you can safely test in the active app. Review [permission and recovery](#45-keyboard-output) before trying it.
 
 ## 5. OSC
 
@@ -673,6 +685,8 @@ First verify the connection and settings for each application, then arrange the 
 
 Check the save and apply outcomes separately. Even when saving succeeds, applying can fail because of a port conflict or another issue. Resolve the cause, then use **Reapply saved configuration** or **Reload Configuration** in the system tray menu.
 
+To enable saved keyboard output that is currently off, use **Reapply saved configuration** in the WebUI and confirm permission.
+
 If the outcome is unknown, do not repeat the operation. Once communication recovers, select **Check current status**.
 
 If the check fails, verify the connection and check the status again. You cannot save and apply changes or reapply the saved configuration until you successfully fetch the configuration.
@@ -700,7 +714,7 @@ If a configuration conflict occurs, make a note of your edits before using **Fet
 | Stop All Chains | Stop all running Action Chains and release held keys |
 | Exit | Quit ChainHub |
 
-When the configuration is applied using Reload Configuration, running chains stop.
+When the configuration is applied using Reload Configuration, running chains stop. Applying a configuration, reloading or exiting normally releases keys held by ChainHub, including holds from completed chains.
 
 ![Status Details shows active: 1 while one chain is running](assets/1.0.0/Q06.png)
 
@@ -746,7 +760,7 @@ To roll back, exit ChainHub and restore the matching old executable and configur
 
 If the global Keyboard setting in an older development version was disabled but individual Keyboard triggers were enabled, those individual triggers will be active in the current version. The old global switch is no longer used, so disable any triggers you do not need.
 
-Before rolling back to an older development version without Keyboard support, back up your configuration, disable all Keyboard triggers in the current version, delete them (including disabled ones), and save your configuration. If a pre-migration configuration backup is available, prefer that backup.
+For older development builds, use a backup that the target version can read. See [keyboard output and rollback](#45-keyboard-output) if you used that feature.
 
 ### 10.6 Troubleshooting
 

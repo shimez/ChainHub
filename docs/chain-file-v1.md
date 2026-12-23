@@ -1,6 +1,6 @@
 # ChainHub Action Chain JSON 交換形式 v1・v2
 
-[English](chain-file.md) · [対応キー](keyboard-keys.ja.md)
+[English](chain-file.md) · [利用ガイド](user-guide.ja.md#37-action-chainを共有する) · [対応キー](keyboard-keys.ja.md)
 
 起点と、Loop内を含むすべての呼び出し先に `keyboard` が1件でもあればv2、なければv1です。全解除だけでもv2です。無関係なChainや出力許可は判定に含みません。版と内容が一致しないファイルは全体を拒否します。1.1.1以前はv2を読めません。取込時に出力許可は変更されません。
 
@@ -42,7 +42,7 @@ IDはファイル内だけで有効な小文字ハイフン付きUUID（8-4-4-4-
 |`kind`|追加キー|
 |---|---|
 |`wait`|`duration_ms`: V、Int32で1～3,600,000 ms|
-|`stop_all_chains`|なし。画面上は「他のChainを停止」。発行元は全自製キーの解除・再同期後に続行|
+|`stop_all_chains`|なし。画面上は「他のChainを停止」。発行元はChainHubが保持する全キーの解除・再同期成功後に続行|
 |`loop`|`count`: V、Int32で1～10,000。`actions`: 空でないAction配列。反復回数分の複製はしない|
 |`call_chain`|`chain_id`: 同じファイルのChain ID。Loop内も同じ|
 |`osc`|`address`: `/` で始まる文字列。`arguments`: Vの配列。任意の `destination_override` は `ip`（IPv4文字列）と `port`（整数1～65535）。省略時は受け手の既定。Addressと固定文字列引数にNUL不可|
@@ -121,4 +121,6 @@ IDはファイル内だけで有効な小文字ハイフン付きUUID（8-4-4-4-
 
 [単独の例](examples/simple.chainhub.json)と[Loop・Call・MIDI・OSC・OBSを含む例](examples/show.chainhub.json)も参照してください。後者のIPは説明用です。実行前に送信先と操作内容を確認してください。
 
-将来の別形式への対応は、形式の判定・解釈を共通検査や割当から分離する方針です。ChainPad固有のJSONは対象外で、変換仕様は未定です。
+[v2の例](examples/keyboard.chainhub.json)はF13を50 ms押して離す定義です。取込時にキー操作の確認が必要です。出力許可やTriggerは含まれません。すでに許可済みなら実行時に前面のアプリへ送信されます。
+
+ChainPad固有のJSONは対象外で、変換仕様は未定です。

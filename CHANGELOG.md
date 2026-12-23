@@ -1,12 +1,13 @@
 # Changelog
 
-## 1.2.0 — Unreleased / 未公開
+## 1.2.0 — 2026-12-23
 
 - Send keystrokes to the active app, hold and release keys, and control media or volume. Keyboard output starts off and requires confirmation. / アクティブなアプリへのキー送信、押し続け・解除、音量・メディア操作に対応しました。キーボード出力は初期状態で無効で、有効化時に確認が必要です。
-- Release held keys from Settings or the tray. The Stop Other Chains action lets the current chain continue; Stop All Chains in the tray stops every chain. / 設定画面とトレイから緊急キー解除ができます。Actionの「他のChainを停止」は実行元を継続し、トレイの「Stop All Chains」はすべて停止します。
-- Choose JIS or ASCII key labels and share chains containing Keyboard actions using JSON v2. Other chains still use v1. / JIS・ASCIIのキー表示を選べます。Keyboard Actionを含むChainはJSON v2で共有し、含まない場合は従来のv1を使用します。
+- Release held keys from Settings or the tray. The **Stop All Chains** action is now **Stop Other Chains**. It releases all keys held by ChainHub and continues the issuing sequence after resynchronization. The tray command **Stop All Chains** stops every chain and releases held keys. / 設定画面とトレイから緊急キー解除ができます。従来のStop All Chains Actionは「他のChainを停止」に改称しました。全保持キーを解除し、再同期後に実行元が続行します。トレイのStop All Chainsは全実行を停止し、保持キーを解除します。
+- JIS and ASCII key labels are remembered across restarts. Export uses JSON v2 if the chain or a dependency includes a Keyboard action; otherwise it uses v1. / JIS・ASCIIの表示配列は再起動後も維持されます。呼び出し先を含めてKeyboard ActionがあればJSON v2、それ以外はv1で共有します。
+- Before enabling output or saving a Keyboard action, keep a backup. Versions through 1.1.1 cannot load those settings. / 出力を許可した設定やKeyboard Actionを含む設定は1.1.1以前で読めません。変更前に控えを保管してください。
 
-## 1.1.1 — Unreleased / 未公開
+## 1.1.1 — 2026-12-22
 
 - Fixed an issue that prevented creating the first virtual MIDI port pair (Loopback) when no MIDI 1.0 ports were present. / MIDI 1.0ポートが存在しない環境で、最初の仮想MIDIポート（Loopback）を作成できない不具合を修正しました。
 
