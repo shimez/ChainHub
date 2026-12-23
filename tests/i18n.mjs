@@ -61,7 +61,7 @@ test("first preferred language only, including invalid tags",()=>{
 });
 test("dictionary parity, plain text, substitution and fallback",()=>{
   const {ja,en}=languages;
-  assert.equal(Object.keys(ja).length,1446);
+  assert.equal(Object.keys(ja).length,1448);
   assert.deepEqual(Object.keys(ja).sort(),Object.keys(en).sort());
   const names=s=>[...new Set(s.match(/\{\w+\}/g))].sort();
   for(const [key,text] of Object.entries(ja)){

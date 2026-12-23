@@ -1,6 +1,11 @@
 import {locale,preferred,setLocale,tr,escapeText} from "./i18n.js";
 
 let etag, problem="", saving=false, composing=false;
+let manualLayout, lastField="language";
+export const layout={
+  get display(){return manualLayout??(locale==="ja"?"JIS":"ASCII");},
+  set display(value){if(["JIS","ASCII"].includes(value))manualLayout=value;}
+};
 async function request(body,ms=3000) {
   const r=await fetch("/api/ui/language",{
     method:body?"POST":"GET",body:body&&JSON.stringify(body),
@@ -12,19 +17,21 @@ async function request(body,ms=3000) {
 async function response(r){
   const data=await r.json();
   if(!r.ok) throw Object.assign(new Error(),{code:data.error});
-  if(!(data.language===null&&data.etag===null)&&
-     !(["ja","en"].includes(data.language)&&typeof data.etag==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.etag))) throw Error();
+  if(data.layout!==undefined&&!["JIS","ASCII"].includes(data.layout))throw Error();
+  if(!(data.language===null&&data.etag===null&&data.layout===undefined)&&
+     !((["ja","en"].includes(data.language)||(data.language===null&&data.layout))&&typeof data.etag==="string"&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(data.etag))) throw Error();
   return data;
 }
 async function read(ms) {
   const state=await request(undefined,ms);
   etag=state.etag;
-  return state.language;
+  return state;
 }
 export async function initialize(initial) {
   setLocale(preferred(navigator));
   try {
-    const {language:saved,etag:tag}=await response(await initial);
+    const {language:saved,etag:tag,layout:selected}=await response(await initial);
+    manualLayout=selected;
     etag=tag;
     if(saved)setLocale(saved);
   } catch(e) {problem=e.code==="storage_invalid"?"storageInvalid":"readFailed";}
@@ -51,16 +58,16 @@ export function mount(icon,blocked,redraw) {
     button.setAttribute("aria-disabled",String(saving));
   }
   async function persist(check=false){
-    const previous=etag;
+    const previous=etag, field=lastField, value=field==="layout"?manualLayout:locale;
     saving=true;
     paint();
     try {
       if(check||etag===undefined) {
         const current=await read();
-        problem=current===locale?"":"conflict";
+        problem=current[field]===value?"":"conflict";
       } else {
-        const saved=await request({language:locale,etag});
-        if(saved.language!==locale||saved.etag===previous)throw Error();
+        const saved=await request({[field]:value,etag});
+        if(saved[field]!==value||saved.etag===previous)throw Error();
         etag=saved.etag;
         problem="";
       }
@@ -73,7 +80,7 @@ export function mount(icon,blocked,redraw) {
         problem=conflict?"conflict":"unknown";
         if(!check)try {
           const current=await read();
-          if(!conflict&&current===locale&&etag!==previous)problem="";
+          if(!conflict&&current[field]===value&&etag!==previous)problem="";
         } catch { /* Keep indeterminate. Never retry a write automatically. */ }
       }
     } finally {saving=false;paint();}
@@ -101,6 +108,7 @@ export function mount(icon,blocked,redraw) {
     if(locked())return;
     button.focus({preventScroll:true});
     setLocale(b.dataset.l);
+    lastField="language";
     paint();
     redraw();
     if(e.detail&&previous?.isConnected)previous.focus({preventScroll:true});
@@ -120,4 +128,11 @@ export function mount(icon,blocked,redraw) {
     if(!e.target.closest("#language"))toggle(false);
   });
   paint();
+  return value=>{
+    if(locked())return false;
+    layout.display=value;
+    lastField="layout";
+    persist();
+    return true;
+  };
 }

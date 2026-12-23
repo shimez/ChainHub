@@ -80,6 +80,9 @@ async fn language_storage_and_boundary() {
         r#"{"language":"fr","etag":null}"#,
         r#"{"language":"ja","etag":null,"x":1}"#,
         r#"{"language":"ja","language":"en","etag":null}"#,
+        r#"{"layout":"US","etag":null}"#,
+        r#"{"layout":"JIS","language":"ja","etag":null}"#,
+        r#"{"layout":"ASCII"}"#,
     ] {
         call(&app, path, Some(bad.into()), 400).await;
     }
@@ -122,6 +125,31 @@ async fn language_storage_and_boundary() {
     assert_ne!(first["etag"], second["etag"]);
     call(&app, path, update, 409).await;
     assert_eq!(call(&app, path, None, 200).await, second);
+    let set_layout = Some(json!({"layout":"JIS","etag":second["etag"]}).to_string());
+    let third = call(&app, path, set_layout.clone(), 200).await;
+    assert_eq!(third["language"], "en");
+    assert_eq!(third["layout"], "JIS");
+    call(&route(), path, set_layout, 409).await;
+    let fourth = call(
+        &app,
+        path,
+        Some(json!({"language":"ja","etag":third["etag"]}).to_string()),
+        200,
+    )
+    .await;
+    assert_eq!(fourth["layout"], "JIS");
+    assert_eq!(call(&route(), path, None, 200).await, fourth);
+    fs::remove_file(&file).unwrap();
+    let only = call(
+        &app,
+        path,
+        Some(json!({"layout":"ASCII","etag":null}).to_string()),
+        200,
+    )
+    .await;
+    assert_eq!(only["language"], Value::Null);
+    assert_eq!(only["layout"], "ASCII");
+    assert_eq!(call(&route(), path, None, 200).await, only);
     for data in [
         "{".into(),
         " ".repeat(1025),
@@ -1099,6 +1127,14 @@ async fn keyboard_output_contract() {
         again["confirm_keyboard"] = json!(true);
         v2(retry, Some(again.to_string()), 200).await;
         assert_eq!(status.keyboard.snapshot()["output"]["enabled"], true);
+        let enabled = v2(get, None, 200).await;
+        body["base"] = base(&enabled);
+        body.as_object_mut().unwrap().remove("confirm_keyboard");
+        body["config"]["chains"][0]["name"] = json!("edited");
+        v2(apply, Some(body.to_string()), 200).await;
+        let updated = v2(get, None, 200).await;
+        assert_eq!(updated["applied"]["keyboard_output"]["enabled"], true);
+        assert_eq!(updated["config"]["chains"][0]["name"], "edited");
         v2(release, Some(r#"{"usage":4}"#.into()), 400).await;
         v2(release, Some("{}".into()), 202).await;
         let current = v2(get, None, 200).await;

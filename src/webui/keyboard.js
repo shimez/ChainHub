@@ -1,5 +1,7 @@
 import {tr, htmlText} from "./i18n.js";
 import {outputApi,validHold} from "./config.js";
+import {layout} from "./language.js";
+export {layout};
 
 const series=(n,f)=>Array.from({length:n},(_,i)=>f(i));
 const media={233:"Volume Up",234:"Volume Down",226:"Mute",205:"Play/Pause",181:"Next",182:"Previous",183:"Stop"};
@@ -29,7 +31,6 @@ export function shortcut(a){
   if(((m&4)&&[43,61].includes(u))||((m&5)&&u===41))return tr("output.system");
   return "";
 }
-export const layout={display:"JIS"};
 const labelFor=u=>Array.isArray(names[u])?names[u][Number(layout.display==="ASCII")]:names[u];
 export function outputSummary(a){
   const op=tr("output."+a.message);
@@ -52,12 +53,14 @@ export function editor(a,field){
   if(tap)html+=field(a,"hold_ms",tr("output.hold"),null,false,'inputmode="numeric"')+`<p class="hold-hint" role="status">${holdHint(a)}</p>`;
   if(op==="key_down")html+=`<p>${htmlText("output.down")}</p>`;
   if(shortcut(a))html+=`<p role="alert">${shortcut(a)}</p>`;
-  return html+`<p class="hint">${htmlText("output.caution")}</p>`;
+  return html;
 }
 export function outputState(o){
   if(!o)return tr("keyboard.unknown");
   const state={idle:"output.idle",releasing:"output.releasing",released:"output.released",unconfirmed:"output.unconfirmed"};
-  return tr("output.state",{enabled:o.enabled?"On":"Off",held:o.held,state:tr(state[o.release]||"common.unknown")});
+  const key=o.release==="unconfirmed"||o.release==="releasing"?state[o.release]:
+    o.held?"output.held":state[o.release];
+  return tr("output.state",{enabled:o.enabled?"On":"Off",held:o.held,state:tr(key||"common.unknown")});
 }
 export const keys=[
   ...series(26,i=>String.fromCharCode(65+i)),...series(10,i=>`Digit${i}`),

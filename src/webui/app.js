@@ -890,12 +890,12 @@ function settingsEditor(s) {
     </section>${heading("MIDI")}${midiEditor(s.midi)}
     </section>${heading("Keyboard")}
     ${field(s,"output",tr("output.allow"))}
-    <p class="hint">${htmlText("output.caution")}</p>
-    <p>${htmlText("output.draft",{draft:s.output?"On":"Off",saved:saved.settings.output?"On":"Off"})}</p>
+    <p class="hint">${htmlText("output.foreground")}</p>
+    <p id="output-difference" hidden></p>
     <p class="osc-hint" role="status" id="output-state">${esc(Keyboard.outputState(runtime?.keyboard?.output))}</p>
     <div class="pills">${button("releaseKeys",tr("output.release"),"keyboard","danger")}${button("refreshKeys",tr("settings.refresh"),"refresh","mini")}</div>
     <p class="hint">${htmlText("output.releaseHint")}</p>
-    <p>${htmlText("output.recovery")}</p>
+    <p id="output-recovery" role="alert" hidden>${htmlText("output.recovery")}</p>
     </section>${heading("Diagnostics")}
     <div class="row rule">${button("connections",tr("settings.refresh"),"refresh","mini")}${button("category:MIDI",tr("settings.midiBack"),"choose","mini")}</div>
     <p class="diagnostics" id="runtime-detail"></p>
@@ -1059,6 +1059,11 @@ $("nav").onclick = e => {
   }
 };
 main.oninput = e => {
+  if(e.target.dataset.key==="display"){
+    if(!selectLayout(e.target.value)){e.target.value=Keyboard.layout.display;return;}
+    redraw();
+    return;
+  }
   outcome="";
   if(e.target.dataset.mask){
     const a=at(e.target.closest(".card").dataset.index),mask=Number(e.target.dataset.mask);
@@ -1555,6 +1560,13 @@ function outputStatus(){
   const output=runtime?.keyboard?.output;
   const d=output?.detail;
   $("#output-state").textContent=Keyboard.outputState(output);
+  const applied=output?.enabled??appliedSettings?.output;
+  const difference=$("#output-difference");
+  difference.hidden=draft.settings.output===saved.settings.output&&saved.settings.output===applied;
+  difference.textContent=difference.hidden?"":tr("output.draft",{
+    draft:draft.settings.output?"On":"Off",saved:saved.settings.output?"On":"Off"
+  });
+  $("#output-recovery").hidden=output?.release!=="unconfirmed";
   $("#keyboard-detail").textContent=Keyboard.diagnostic(runtime?.keyboard,true)+" · "+Keyboard.outputState(output)+
     (output?` · ${tr("output.ready",{ready:output.ready?"On":"Off"})} · ${tr("status.generation",{generation:output.generation})}`:"")+
     (d?` · ${tr("output.detail",{remaining:d.remaining,attempts:d.up_attempts,request:d.request??"—",run:d.run??"—",reason:d.last_error??"—"})}`:"");
@@ -1814,7 +1826,7 @@ function markError(control,error) {
   (control.closest(".args,.fields,.osc-address,.param-grid") || control.closest("label") || control).after(error);
 }
 
-async function submit(retry) {
+async function submit(retry,confirmed) {
   if (busy || unresolved || unsupported) return;
   outcome="";
   clearInputError();
@@ -1832,13 +1844,13 @@ async function submit(retry) {
       }
       change = {format,base,config:encode(draft)};
       await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
-      if(change.config.keyboard_output.enabled)change.confirm_keyboard=true;
+      if(confirmed)change.confirm_keyboard=true;
       updateBar(tr("save.saving"));
     }
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await (retry ? api("config/reapply",JSON.stringify({format,base,confirm_keyboard:saved.settings.output})) : OBS.post("config/apply",change,api));
+      result = await (retry ? api("config/reapply",JSON.stringify({format,base,confirm_keyboard:confirmed})) : OBS.post("config/apply",change,api));
       if (result.error!==null || result.saved!==!retry || !Number.isSafeInteger(result.applied_generation)) throw new Error(tr("save.noResponse"));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
@@ -1965,11 +1977,12 @@ function confirmApply(retry){
   const candidate=()=>JSON.stringify([base,retry?saved:draft,OBS.intent()]);
   const snapshot=candidate(),model=retry?saved:draft;
   const has=actions=>actions.some(a=>a.kind==="Keyboard"||a.kind==="Loop"&&has(a.actions));
-  const enabled=model.settings.output;
+  const enabling=model.settings.output&&(!saved.settings.output||!appliedSettings?.output);
+  const incompatible=m=>m.settings.output||m.chains.some(c=>has(c.actions));
   let warning=applyWarning();
-  if(enabled||model.chains.some(c=>has(c.actions)))warning+="\n"+tr("output.compat");
-  if(enabled){
-    warning+="\n"+tr("output.confirm");
+  if(incompatible(model)&&!incompatible(saved))warning+="\n"+tr("output.compat");
+  if(enabling){
+    warning+="\n"+tr("output.confirm")+"\n"+tr("output.caution");
     if(model.settings.receive!=="Local Only")warning+="\n"+tr("output.network");
     const names=new Map(model.chains.map((c,i)=>[c.id,`#${i+1} ${c.name}`]));
     const describe=actions=>actions.flatMap(a=>a.kind==="Loop"?describe(a.actions):
@@ -1986,9 +1999,9 @@ function confirmApply(retry){
   }
   showDialog(tr(retry?"save.reapplySaved":"save.confirm"),warning,retry?"save.reapply":"save.commit",()=>{
     if(snapshot!==candidate())return notice(()=>tr("output.changed"));
-    submit(retry);
+    submit(retry,enabling);
   });
-  if(enabled){
+  if(enabling){
     const ok=$("dialog [value=ok]"),label=document.createElement("label");
     label.className="choice";
     label.innerHTML=`<input type="checkbox">${htmlText("output.agree")}`;
@@ -2049,6 +2062,7 @@ function redraw(){
     showSignIn();
   }finally{translationRoot=null;bindings=original;}
   translateTree(main,target);
+  for(const select of main.querySelectorAll('select[data-key="display"]'))select.value=Keyboard.layout.display;
   if(tab==="settings"){
     $("#runtime-detail").textContent=runtime?tr("settings.summary",{received:runtime.received,invalid:runtime.invalid,obs:OBS.diagnostic(runtime),log:runtime.log_error||tr("settings.ok"),dropped:runtime.log_drops,generation:runtime.generation??tr("midi.state.pending")}):tr("midi.state.unknown");
     $("#keyboard-state").textContent=Keyboard.diagnostic(runtime?.keyboard);
@@ -2062,7 +2076,7 @@ function redraw(){
     if(anchor?.isConnected)window.scrollBy(0,anchor.getBoundingClientRect().top-top);
   });
 }
-mount(icon,()=>busy||dragging||signInBusy||pairTask||OBS.probing()||Keyboard.capturing(),redraw);
+const selectLayout=mount(icon,()=>busy||dragging||signInBusy||pairTask||OBS.probing()||Keyboard.capturing(),redraw);
 staticLabels();
 $("#status").textContent=tr("header.loading");
 $("#edition").textContent=tr("edition.unknown");

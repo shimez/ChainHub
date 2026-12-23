@@ -16,20 +16,35 @@ enum Language {
     En,
 }
 
+#[derive(Deserialize, Serialize, Copy, Clone)]
+#[serde(rename_all = "UPPERCASE")]
+enum Layout {
+    Jis,
+    Ascii,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Stored {
     version: u8,
-    language: Language,
+    #[serde(deserialize_with = "Option::deserialize")]
+    language: Option<Language>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout: Option<Layout>,
     etag: Uuid,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    language: Language,
-    // Required even for the first write; only explicit null means "absent".
-    etag: serde_json::Value,
+#[serde(untagged, deny_unknown_fields)]
+enum Selection {
+    Language {
+        language: Language,
+        etag: serde_json::Value,
+    },
+    Layout {
+        layout: Layout,
+        etag: serde_json::Value,
+    },
 }
 
 type Failure = (StatusCode, &'static str);
@@ -56,16 +71,21 @@ pub(super) async fn write(State(api): State<Api>, headers: HeaderMap, body: Byte
     let Ok(change) = serde_json::from_slice::<Selection>(&body) else {
         return error(INVALID);
     };
-    let expected = match change.etag {
+    let (language, layout, etag) = match change {
+        Selection::Language { language, etag } => (Some(language), None, etag),
+        Selection::Layout { layout, etag } => (None, Some(layout), etag),
+    };
+    // Required even for the first write; only explicit null means "absent".
+    let expected = match etag {
         serde_json::Value::Null => None,
         serde_json::Value::String(s) if Uuid::parse_str(&s).is_ok_and(|id| id.to_string() == s) => {
             Some(s)
         }
         _ => return error(INVALID),
     };
-    work(api, Some((change.language, expected))).await
+    work(api, Some((language, layout, expected))).await
 }
-type Change = Option<(Language, Option<String>)>;
+type Change = Option<(Option<Language>, Option<Layout>, Option<String>)>;
 async fn work(api: Api, change: Change) -> Response {
     let Ok(slot) = api.preferences.try_acquire_owned() else {
         return error(IO);
@@ -94,7 +114,7 @@ fn load(path: &Path) -> Result<Option<Stored>, Failure> {
         return Err(BAD);
     }
     let saved: Stored = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
-    if saved.version != 1 {
+    if saved.version != 1 || (saved.language.is_none() && saved.layout.is_none()) {
         return Err(BAD);
     }
     Ok(Some(saved))
@@ -114,13 +134,14 @@ fn access(folder: &Path, change: Change) -> Result<serde_json::Value, Failure> {
         .open(folder.join("ui-preferences.lock"))
         .map_err(|_| IO)?;
     let mut current = load(&path)?;
-    if let Some((language, expected)) = change {
+    if let Some((language, layout, expected)) = change {
         if current.as_ref().map(|s| s.etag.to_string()) != expected {
             return Err((StatusCode::CONFLICT, "conflict"));
         }
         let next = Stored {
             version: 1,
-            language,
+            language: language.or_else(|| current.as_ref()?.language),
+            layout: layout.or_else(|| current.as_ref()?.layout),
             etag: Uuid::new_v4(),
         };
         let temp = folder.join(format!("ui-{}.tmp", next.etag));
@@ -157,5 +178,9 @@ fn access(folder: &Path, change: Change) -> Result<serde_json::Value, Failure> {
         }
         current = Some(next);
     }
-    Ok(json!({"language":current.as_ref().map(|s|s.language),"etag":current.map(|s|s.etag)}))
+    let mut view = json!({"language":current.as_ref().and_then(|s|s.language),"etag":current.as_ref().map(|s|s.etag)});
+    if let Some(layout) = current.and_then(|s| s.layout) {
+        view["layout"] = json!(layout);
+    }
+    Ok(view)
 }

@@ -370,11 +370,16 @@ impl Midi {
         if expected.is_some_and(|r| r != disk.revision) {
             return Err(ApplyError::Conflict);
         }
+        // A pending enable must still be confirmed when it is applied.
+        let needs_confirmation = cap == Capability::Output
+            && (e.generation == 0
+                || !e.active.raw.keyboard_output.enabled
+                || !disk.model.raw.keyboard_output.enabled);
         let (model, picks, revision) = if let Some(edit) = edit {
             let config = serde_json::from_str(&edit.config).map_err(|_| ApplyError::Request)?;
             e.check_capability(&disk, Some(config), cap)
                 .map_err(convert)?;
-            if cap == Capability::Output
+            if needs_confirmation
                 && serde_json::from_str::<Value>(&edit.config).map_err(|_| ApplyError::Request)?["keyboard_output"]
                     ["enabled"]
                     == true
@@ -387,7 +392,7 @@ impl Midi {
         } else {
             if expected.is_some() {
                 e.check_capability(&disk, None, cap).map_err(convert)?;
-                if cap == Capability::Output && disk.model.raw.keyboard_output.enabled {
+                if needs_confirmation && disk.model.raw.keyboard_output.enabled {
                     return Err(ApplyError::Request);
                 }
             }
