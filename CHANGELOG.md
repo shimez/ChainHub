@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 — Unreleased / 未公開
+
+- Send keystrokes to the active app, hold and release keys, and control media or volume. Keyboard output starts off and requires confirmation. / アクティブなアプリへのキー送信、押し続け・解除、音量・メディア操作に対応しました。キーボード出力は初期状態で無効で、有効化時に確認が必要です。
+- Release held keys from Settings or the tray. The Stop Other Chains action lets the current chain continue; Stop All Chains in the tray stops every chain. / 設定画面とトレイから緊急キー解除ができます。Actionの「他のChainを停止」は実行元を継続し、トレイの「Stop All Chains」はすべて停止します。
+- Choose JIS or ASCII key labels and share chains containing Keyboard actions using JSON v2. Other chains still use v1. / JIS・ASCIIのキー表示を選べます。Keyboard Actionを含むChainはJSON v2で共有し、含まない場合は従来のv1を使用します。
+
 ## 1.1.1 — Unreleased / 未公開
 
 - Fixed an issue that prevented creating the first virtual MIDI port pair (Loopback) when no MIDI 1.0 ports were present. / MIDI 1.0ポートが存在しない環境で、最初の仮想MIDIポート（Loopback）を作成できない不具合を修正しました。
