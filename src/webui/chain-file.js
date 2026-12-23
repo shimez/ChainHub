@@ -1,5 +1,6 @@
 import {readChain,writeChain,parseWire,encode,obsChoices,voices} from "./config.js";
 import {tr,plural,escapeText as esc} from "./i18n.js";
+import {outputSummary,shortcut} from "./keyboard.js";
 
 const limit=524288, utf8=new TextEncoder(), format="chainhub.action-chains";
 const size=text=>utf8.encode(text).byteLength;
@@ -58,6 +59,7 @@ export function portable(draft,root,version) {
   const byId=new Map(draft.chains.map(c=>[c.id,c]));
   if(byId.size!==draft.chains.length)fail("file.id");
   const next=allocator(draft), ids=new Map([[root,next()]]), slots=new Map(), chains=[];
+  let format_version=1;
   // Map iteration includes newly discovered definitions, even for shared DAGs.
   for(const [id,local] of ids){
     const c=byId.get(id);
@@ -65,6 +67,7 @@ export function portable(draft,root,version) {
     const copy=structuredClone(c);
     copy.id=local;
     for(const [a,pos] of walk(copy)){
+      if(a.kind==="Keyboard")format_version=2;
       const where=`#${chains.length+1} · Action ${pos}`;
       if(a.kind==="Call Chain"){
         if(!byId.has(a.target))fail("file.call",where);
@@ -80,7 +83,7 @@ export function portable(draft,root,version) {
     }
     chains.push(writeChain(copy));
   }
-  return {format,format_version:1,product_version:version,root_chain_id:ids.get(root),
+  return {format,format_version,product_version:version,root_chain_id:ids.get(root),
     chains,midi_outputs:[...slots.values()]};
 }
 
@@ -93,10 +96,12 @@ function same(x,y) {
 
 // Only call on the successful response of the authenticated inspector.
 export function checkedModel(wire) {
-  if(wire?.format!==format||wire.format_version!==1||Object.keys(wire).length!==6||
+  if(wire?.format!==format||![1,2].includes(wire.format_version)||Object.keys(wire).length!==6||
       typeof wire.product_version!=="string"||!Array.isArray(wire.midi_outputs)||
       !wire.chains?.some(c=>c.id===wire.root_chain_id))fail("file.response");
   const chains=wire.chains.map(readChain);
+  const hasKeys=chains.some(c=>Array.from(walk(c)).some(([a])=>a.kind==="Keyboard"));
+  if(hasKeys!==(wire.format_version===2))fail("file.response");
   if(!same(wire.chains,parseWire(JSON.stringify(chains.map(writeChain)))))fail("decode.precision");
   return {chains,root:wire.root_chain_id,slots:wire.midi_outputs};
 }
@@ -118,11 +123,12 @@ export async function inspectFile(bytes,signal) {
   if(bytes.byteLength>limit)fail("file.size");
   const response=await fetch("/api/chain-file/inspect",{
     method:"POST",body:bytes,signal:AbortSignal.any([signal,AbortSignal.timeout(12000)]),
-    headers:{"Content-Type":"application/json",Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`},
+    headers:{"X-ChainHub-Keyboard":"keyboard_v2","Content-Type":"application/json",Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`},
     credentials:"omit",redirect:"error",cache:"no-store"
   });
   if([401,403].includes(response.status))fail("api.authentication");
   if(response.status===413)fail("file.size");
+  if(response.headers.get("X-ChainHub-Keyboard")!=="keyboard_v2")fail("api.keyboardSupport");
   if(response.status!==200){
     const e=await response.json().catch(()=>null);
     if(e?.error!=="chain_file")fail("file.network");
@@ -203,7 +209,7 @@ function inventory(model) {
         a.kind==="MIDI"?` · ${voices[a.message][0]}`:
         a.kind==="Wait"&&a.duration.source==="Fixed Value"?` · ${safe(a.duration.value)} ms`:
         a.kind==="Loop"&&a.count.source==="Fixed Value"?` × ${safe(a.count.value)}`:"";
-      actions.push(`${where} · ${esc(a.kind)}${detail}`);
+      actions.push(`${where} · ${esc(a.kind==="Stop All Chains"?tr("chain.stopOthers"):a.kind)}${detail}`);
       function source(v,type,field) {
         if(v.source!=="Input Argument")return;
         const from=v.convert?.from??type;
@@ -248,7 +254,7 @@ function inventory(model) {
   return {slots,overrides,obs,args,oscDefault,stops,actions,variableLoop};
 }
 
-function preview(model,names,importing,midi,dirty) {
+function preview(model,names,importing,midi,dirty,applied,outputDraft) {
   const info=inventory(model), {slots,overrides,obs,args,oscDefault,stops}=info;
   const lines=model.chains.map((c,i)=>`#${i+1}　${safe(c.name)}${names[i]!==c.name?` → <strong>${safe(names[i])}</strong>`:""}`);
   const root=model.chains.findIndex(c=>c.id===model.root);
@@ -259,6 +265,20 @@ function preview(model,names,importing,midi,dirty) {
   if(deps.length)html+=`<div class="hint">${tr("file.children")}</div><div class="file-names">${deps.map(s=>`<div>${s}</div>`).join("")}</div>`;
   if(!importing)html+=`<p>${safe(filename(names[root]))}</p>`;
   html+=list("Actions",info.actions);
+  const keys=[];
+  for(const [i,c] of model.chains.entries())for(const [a,pos] of walk(c)){
+    if(a.kind!=="Keyboard")continue;
+    const notes=[];
+    if(a.message==="key_down")notes.push(tr("output.down"));
+    if(a.message==="key_down_up"&&Number(a.hold_ms)>=60000)notes.push(tr("output.long"));
+    if(shortcut(a))notes.push(shortcut(a));
+    if(a.message==="release_all")notes.push(tr("output.releaseHint"));
+    keys.push(`<div>#${i+1} · ${pos} · ${esc(outputSummary(a))} ${esc(notes.join(" "))}</div>`);
+  }
+  if(keys.length){
+    html+=`<h3>Keyboard · ${keys.length}</h3>`+keys.join("")+warn(tr("output.caution"));
+    if(importing)html+=`<label class="choice"><input type="checkbox" class="file-ack file-keys">${esc(tr("file.keys",{applied:applied==null?"?":applied?"On":"Off",draft:outputDraft?"On":"Off"}))}</label>`;
+  }
   if(info.variableLoop)html+=warn(tr("file.variableLoop"));
   if(!importing && dirty)html+=warn(tr("file.unsaved"));
   if(slots.get("").length) {
@@ -311,7 +331,7 @@ function download(data,name) {
 
 // Each operation owns its modal and its signal. Closing it invalidates even
 // an in-flight File.arrayBuffer() that the browser cannot abort.
-export async function transfer({file,draft,root,version,dirty,icon,current,hint,add,done}) {
+export async function transferV2({file,draft,root,version,dirty,icon,current,hint,add,done,applied}) {
   const importing=!!file, controller=new AbortController(), {signal}=controller;
   const modal=document.createElement("dialog");
   modal.className="chain-file";
@@ -356,7 +376,7 @@ export async function transfer({file,draft,root,version,dirty,icon,current,hint,
     check();
     const names=importing?namesFor(model.chains,draft.chains):model.chains.map(c=>c.name);
     const midi=draft.settings.midi;
-    const {html,needsDefault}=preview(model,names,importing,midi,dirty);
+    const {html,needsDefault}=preview(model,names,importing,midi,dirty,applied,draft.settings.output);
     body.innerHTML=html;
     ok.hidden=false;
     const picks=new Map();
@@ -375,7 +395,7 @@ export async function transfer({file,draft,root,version,dirty,icon,current,hint,
       if(ids.length!==new Set(ids).size)notes.add(tr("file.shared"));
       if(picks.size!==model.slots.length)notes.add(tr("file.required"));
       q(".file-state").textContent=[...notes].join("\n");
-      ok.disabled=picks.size!==model.slots.length || ids.length!==targets.length || q(".file-ack")?.checked===false;
+      ok.disabled=picks.size!==model.slots.length || ids.length!==targets.length || !!q(".file-ack:not(:checked)");
     }
     body.onchange=update;
     update();

@@ -161,7 +161,8 @@ test("unchanged bytes to inspector, failures cannot become success",async()=>{
       calls++;
       assert.equal(url,"/api/chain-file/inspect");
       assert.equal(o.body,input);
-      return Response.json({error:"chain_file",code:"duplicate_key"},{status:422});
+      assert.equal(o.headers["X-ChainHub-Keyboard"],"keyboard_v2");
+      return Response.json({error:"chain_file",code:"duplicate_key"},{status:422,headers:{"X-ChainHub-Keyboard":"keyboard_v2"}});
     };
     await assert.rejects(inspectFile(input,signal),/JSON/);
     await assert.rejects(inspectFile(new ArrayBuffer(524289),signal),/512/);
@@ -169,4 +170,19 @@ test("unchanged bytes to inspector, failures cannot become success",async()=>{
     globalThis.fetch=async()=>Response.json({valid:true});
     await assert.rejects(inspectFile(input,signal));
   }finally{globalThis.fetch=old;delete globalThis.sessionStorage;}
+});
+test("only reachable Keyboard requires v2; no permission in file",()=>{
+  const d=fixture(),release={kind:"Keyboard",message:"release_all"};
+  d.settings.output=true;
+  d.chains[3].actions=[release];
+  const exportRoot=()=>wire(portable(d,"a","1.1.1"));
+  const old=exportRoot();
+  assert.equal(old.format_version,1);
+  assert.throws(()=>checkedModel({...old,format_version:2}));
+  d.chains[2].actions.push(loop(undefined,[release]));
+  const next=exportRoot();
+  assert.equal(next.format_version,2);
+  assert(!JSON.stringify(next).includes("keyboard_output"));
+  assert.equal(checkedModel(next).chains.length,3);
+  assert.throws(()=>checkedModel({...next,format_version:1}));
 });

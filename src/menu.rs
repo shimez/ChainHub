@@ -103,7 +103,7 @@ fn palette(bg: u32, fg: u32, dpi: u32) -> Option<(bool, u32)> {
 }
 
 // Order matches native-map.json and scripts/prepare-icons.ps1.
-const POSITIONS: [u32; 7] = [3, 5, 6, 7, 8, 10, 11];
+const POSITIONS: [u32; 7] = [3, 5, 6, 7, 8, 11, 12];
 const SIZES: [usize; 4] = [16, 20, 24, 32];
 const PIXELS: &[u8; 126336] = include_bytes!("../assets/icons/tray/menu.bgra");
 
@@ -198,6 +198,7 @@ fn build(status: &MenuStatus) -> Option<Popup> {
     menu.append(MF_STRING, CONFIG_FOLDER, "Open Configuration Folder")?;
     menu.append(MF_STRING, LOG_FOLDER, "Open Log Folder")?;
     menu.append(MF_SEPARATOR, 0, "")?;
+    menu.append(MF_STRING, super::RELEASE_KEYS, "Release All Keys")?;
     menu.append(MF_STRING, STOP, "Stop All Chains")?;
     menu.append(MF_STRING, EXIT, "Exit")?;
     Some(menu)
@@ -263,11 +264,11 @@ mod tests {
             details: vec!["Error: invalid".into()],
             busy: false,
         };
-        // Two creates, three headings, one detail, attachment, separators and six commands.
-        for step in 0..=15 {
+        // Two creates, three headings, one detail, attachment, separators and seven commands.
+        for step in 0..=16 {
             FAIL_AT.set(Some(step));
             let result = build(&status);
-            assert_eq!(result.is_some(), step == 15);
+            assert_eq!(result.is_some(), step == 16);
             drop(result);
             for handle in HANDLES.take() {
                 assert_eq!(unsafe { IsMenu(handle) }, 0, "step {step}");
@@ -285,7 +286,8 @@ mod tests {
         };
         let menu = build(&status).unwrap();
         unsafe {
-            assert_eq!(GetMenuItemCount(menu.0), 12);
+            assert_eq!(GetMenuItemCount(menu.0), 13);
+            assert_eq!(GetMenuItemID(menu.0, 10), super::super::RELEASE_KEYS as u32);
             let sub = GetSubMenu(menu.0, 3);
             assert_eq!(GetMenuItemCount(sub), 2);
             let mut label = [0; 128];

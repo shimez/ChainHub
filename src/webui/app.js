@@ -2,14 +2,14 @@ import {tr, plural, htmlText, locale, joinNames} from "./i18n.js";
 import {refreshChoices} from "./config.js";
 import {mount} from "./language.js";
 import {knownMidi,midiState,describe,discovery} from "./messages.js";
-import {keyboardApi as api, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
+import {outputApi as api, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import * as Keyboard from "./keyboard.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
 import {obs,obsChoices,voices,midiFields,midiMatch,limits,midiAction} from "./config.js";
 import * as OBS from "./obs.js";
 import {editValue,reference,variableIcon,waitTime} from "./values.js";
 import {routeFields,routeInfo} from "./routes.js";
-import {transfer,checkRequest} from "./chain-file.js";
+import {transferV2 as transfer,checkRequest} from "./chain-file.js";
 
 // The server pins the editor contract at build time, never from a response.
 let migration = false, searchNumber = 0;
@@ -167,7 +167,9 @@ function sidebar() {
 }
 const importButton=()=>button("import",tr("file.import"),"import","plain file-import");
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
+const actionTitle=a=>a.kind==="Stop All Chains"?tr("chain.stopOthers"):a.kind;
 function summary(a) {
+  if(a.kind==="Keyboard")return Keyboard.outputSummary(a);
   const linked=parameters(a).filter(s=>s.v.source!=="Fixed Value");
   if (linked.length) {
     const s=linked.find(s=>s.v.convert) || linked[0];
@@ -274,6 +276,7 @@ function sendEditor(a,parent) {
 }
 function details(a, references, path) {
   const parent = parentPath(path);
+  if (a.kind === "Keyboard") return Keyboard.editor(a,field);
   if (a.kind === "OBS") return OBS.editor(a,path,field,button,valueGrid(a,parent));
   if(a.kind==="MIDI") return sendEditor(a,parent);
   if (a.kind === "Loop") {
@@ -304,7 +307,7 @@ function card(a,i,references,parent = "") {
       <span class="number">${position(path)}</span>
       <button data-action="expand:${path}" class="summary" aria-expanded="${open}">
         <span class="tile ${tile}">${icon(a.kind)}</span>
-        <b>${a.kind}</b><span class="detail${parameters(a).some(s=>s.v.source!=="Fixed Value")?" converted":""}">${esc(summary(a))}</span>
+        <b>${esc(actionTitle(a))}</b><span class="detail${parameters(a).some(s=>s.v.source!=="Fixed Value")?" converted":""}">${esc(summary(a))}</span>
       </button>
       ${tool(`duplicate:${path}`,a.kind === "Loop" ? tr("action.duplicateLoop") : tr("action.duplicate"),"duplicate")}
       ${tool(`up:${path}`,tr("action.up"),"moveUp",i === 0)}
@@ -856,7 +859,7 @@ async function signIn(action) {
     showSignIn();
   }
 }
-const categories = {General:"settings",OSC:"osc",OBS:"obs",MIDI:"midi",Diagnostics:"diagnostics"};
+const categories = {General:"settings",OSC:"osc",OBS:"obs",MIDI:"midi",Keyboard:"keyboard",Diagnostics:"diagnostics"};
 let category = "General";
 const folds = new Map();
 function selectCategory(name) {
@@ -885,6 +888,14 @@ function settingsEditor(s) {
     ${!s.obs.enabled?`<p class="hint">${icon("info")} ${htmlText("settings.obsHint")}</p>`:""}
     ${OBS.settings(s.obs,field,icon)}
     </section>${heading("MIDI")}${midiEditor(s.midi)}
+    </section>${heading("Keyboard")}
+    ${field(s,"output",tr("output.allow"))}
+    <p class="hint">${htmlText("output.caution")}</p>
+    <p>${htmlText("output.draft",{draft:s.output?"On":"Off",saved:saved.settings.output?"On":"Off"})}</p>
+    <p class="osc-hint" role="status" id="output-state">${esc(Keyboard.outputState(runtime?.keyboard?.output))}</p>
+    <div class="pills">${button("releaseKeys",tr("output.release"),"keyboard","danger")}${button("refreshKeys",tr("settings.refresh"),"refresh","mini")}</div>
+    <p class="hint">${htmlText("output.releaseHint")}</p>
+    <p>${htmlText("output.recovery")}</p>
     </section>${heading("Diagnostics")}
     <div class="row rule">${button("connections",tr("settings.refresh"),"refresh","mini")}${button("category:MIDI",tr("settings.midiBack"),"choose","mini")}</div>
     <p class="diagnostics" id="runtime-detail"></p>
@@ -903,7 +914,7 @@ function obsStatus() {
   if(keyboard) {
     $("#runtime-detail").textContent=runtime ? tr("settings.summary",{received:runtime.received,invalid:runtime.invalid,obs:OBS.diagnostic(runtime),log:runtime.log_error || tr("settings.ok"),dropped:runtime.log_drops,generation:runtime.generation ?? tr("midi.state.pending")}) : tr("midi.state.unknown");
     keyboard.textContent=Keyboard.diagnostic(runtime?.keyboard);
-    $("#keyboard-detail").textContent=Keyboard.diagnostic(runtime?.keyboard,true);
+    outputStatus();
   }
   midiStatus();
   if (tab === "settings" && draft) OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
@@ -1024,9 +1035,9 @@ function moveDialog(from) {
 }
 function addAction(parent = "") {
   showDialog(tr("chain.addAction"),"",null);
-  for (const action of [osc("/",fixed()),obs(),midiAction(),wait("500"),stop(),callChain(),loop()]) {
+  for (const action of [osc("/",fixed()),obs(),midiAction(),keyAction(),wait("500"),stop(),callChain(),loop()]) {
     const option = document.createElement("button");
-    option.innerHTML = icon(action.kind) + action.kind;
+    option.innerHTML = icon(action.kind) + esc(actionTitle(action));
     if (action.kind === "Loop" && depth(parent) >= maxDepth) {
       option.disabled = true;
       option.append(tr("move.maxDepth"));
@@ -1049,6 +1060,13 @@ $("nav").onclick = e => {
 };
 main.oninput = e => {
   outcome="";
+  if(e.target.dataset.mask){
+    const a=at(e.target.closest(".card").dataset.index),mask=Number(e.target.dataset.mask);
+    a.modifiers=e.target.checked?a.modifiers|mask:a.modifiers&~mask;
+    render();
+    cardAt(expanded).querySelector(`[data-mask="${mask}"]`)?.focus({preventScroll:true});
+    return;
+  }
   if(e.target.dataset.modifier){
     current().modifiers=Keyboard.modifiers.filter(m=>main.querySelector(`[data-modifier="${m}"]`).checked);
     render();
@@ -1101,6 +1119,7 @@ main.oninput = e => {
     obsStatus();
   }
   const card = e.target.closest(".card");
+  if(card&&obj.kind==="Keyboard"&&key==="message")Keyboard.changeOperation(obj);
   if(card && obj.kind==="MIDI" && key==="message") obj.values=midiAction(obj.message,obj.output,obj.values.channel).values;
   if (card && at(card.dataset.index).kind === "OBS") {
     if (key === "selected") {
@@ -1118,6 +1137,7 @@ main.oninput = e => {
     const path = e.target.closest(".card")?.dataset.index;
     if (path) {
       const action=at(path);
+      if(key==="hold_ms")card.querySelector(".hold-hint").textContent=Keyboard.holdHint(action);
       card.querySelector(".detail").textContent=summary(action);
       if (action.kind==="Wait") card.querySelector(".wait-time").textContent=waitTime(action.duration);
     }
@@ -1160,7 +1180,7 @@ function fileAction(importing) {
   const current=()=>operation===fileOperation&&revision===editRevision&&!blocked()&&
     original===draft&&generation===base&&root===selected.chains&&state===JSON.stringify(draft);
   const start=file=>transfer({
-    file,draft:original,root,version:productInfo?.version,dirty,icon,current,
+    file,draft:original,root,version:productInfo?.version,dirty,icon,current,applied:appliedSettings?.output,
     hint:output=>outputHint({output}),add:appendChains,
     done:count=>{
       notice(()=>count?plural("file.added",count):tr("file.download"));
@@ -1197,6 +1217,8 @@ main.onclick = e => {
   const i = Number(id), item = tab === "settings" ? null : current();
   if (["addPort","ports","connections","register","choose","manualPort","removePort","retryPort"].includes(action)) return editMidi(action,id,position);
   switch (action) {
+    case "releaseKeys": return releaseKeys();
+    case "refreshKeys": return status();
     case "import":return fileAction(true);
     case "export":return fileAction(false);
     case "chains": return navigate("chains");
@@ -1529,6 +1551,31 @@ document.addEventListener("visibilitychange", () => {
   clearTimeout(editionTimer);
   if (!document.hidden) syncEdition();
 });
+function outputStatus(){
+  const output=runtime?.keyboard?.output;
+  const d=output?.detail;
+  $("#output-state").textContent=Keyboard.outputState(output);
+  $("#keyboard-detail").textContent=Keyboard.diagnostic(runtime?.keyboard,true)+" · "+Keyboard.outputState(output)+
+    (output?` · ${tr("output.ready",{ready:output.ready?"On":"Off"})} · ${tr("status.generation",{generation:output.generation})}`:"")+
+    (d?` · ${tr("output.detail",{remaining:d.remaining,attempts:d.up_attempts,request:d.request??"—",run:d.run??"—",reason:d.last_error??"—"})}`:"");
+}
+async function releaseKeys(){
+  try{
+    const result=await api("keyboard/release","{}");
+    if(!result.accepted)throw new Error();
+    notice(()=>tr("output.accepted"));
+    for(let i=0;i<5;i++){
+      const s=await status();
+      if(!s)break;
+      if(s.keyboard.output.release!=="releasing"){
+        notice(()=>Keyboard.outputState(s.keyboard.output));
+        return;
+      }
+      await new Promise(resolve=>setTimeout(resolve,150));
+    }
+    notice(()=>tr("output.recovery"));
+  }catch{notice(()=>tr("output.recovery"));}
+}
 async function status(details = false) {
   const number = ++statusNumber;
   const edition = ++editionRequest;
@@ -1559,6 +1606,7 @@ async function status(details = false) {
       midiSummary(s.midi,settings),
       OBS.diagnostic(s),
       Keyboard.diagnostic(s.keyboard),
+      Keyboard.outputState(s.keyboard?.output),
       tr("status.running",{count:s.active}),
       s.log_error || s.log_drops ? tr("status.logWarning") : "",
       s.midi?.action_error ? tr("status.midiWarning") : "",
@@ -1784,12 +1832,13 @@ async function submit(retry) {
       }
       change = {format,base,config:encode(draft)};
       await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
+      if(change.config.keyboard_output.enabled)change.confirm_keyboard=true;
       updateBar(tr("save.saving"));
     }
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await (retry ? api("config/reapply",JSON.stringify({format,base})) : OBS.post("config/apply",change,api));
+      result = await (retry ? api("config/reapply",JSON.stringify({format,base,confirm_keyboard:saved.settings.output})) : OBS.post("config/apply",change,api));
       if (result.error!==null || result.saved!==!retry || !Number.isSafeInteger(result.applied_generation)) throw new Error(tr("save.noResponse"));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
@@ -1912,8 +1961,44 @@ function applyWarning() {
   return tr("save.stopWarning") +
     (manual ? `\n${tr("save.disconnectWarning")}` : "");
 }
-$("#save").onclick = () => showDialog(tr("save.confirm"),applyWarning(),"save.commit",() => submit(false));
-$("#retry").onclick = () => showDialog(tr("save.reapplySaved"),applyWarning(),"save.reapply",() => submit(true));
+function confirmApply(retry){
+  const candidate=()=>JSON.stringify([base,retry?saved:draft,OBS.intent()]);
+  const snapshot=candidate(),model=retry?saved:draft;
+  const has=actions=>actions.some(a=>a.kind==="Keyboard"||a.kind==="Loop"&&has(a.actions));
+  const enabled=model.settings.output;
+  let warning=applyWarning();
+  if(enabled||model.chains.some(c=>has(c.actions)))warning+="\n"+tr("output.compat");
+  if(enabled){
+    warning+="\n"+tr("output.confirm");
+    if(model.settings.receive!=="Local Only")warning+="\n"+tr("output.network");
+    const names=new Map(model.chains.map((c,i)=>[c.id,`#${i+1} ${c.name}`]));
+    const describe=actions=>actions.flatMap(a=>a.kind==="Loop"?describe(a.actions):
+      a.kind==="Call Chain"?["→ "+(names.get(a.target)||"?")]:
+      a.kind==="Keyboard"?[`${Keyboard.outputSummary(a)} ${Keyboard.shortcut(a)}`]:[]);
+    for(const c of model.chains){
+      const ops=describe(c.actions);
+      if(ops.length)warning+=`\n${names.get(c.id)}: ${ops.join(" · ")}`;
+    }
+    for(const t of model.triggers.filter(t=>t.enabled)){
+      const source=t.kind==="OSC"?t.address:t.kind==="Keyboard"?Keyboard.combination(t):t.message;
+      warning+=`\n${t.kind} ${t.name} (${source}) → ${names.get(t.target)||"?"}`;
+    }
+  }
+  showDialog(tr(retry?"save.reapplySaved":"save.confirm"),warning,retry?"save.reapply":"save.commit",()=>{
+    if(snapshot!==candidate())return notice(()=>tr("output.changed"));
+    submit(retry);
+  });
+  if(enabled){
+    const ok=$("dialog [value=ok]"),label=document.createElement("label");
+    label.className="choice";
+    label.innerHTML=`<input type="checkbox">${htmlText("output.agree")}`;
+    ok.disabled=true;
+    label.onchange=e=>ok.disabled=!e.target.checked;
+    $("#description").append(label);
+  }
+}
+$("#save").onclick = () => confirmApply(false);
+$("#retry").onclick = () => confirmApply(true);
 window.addEventListener("beforeunload", e => {
   if (dirty || busy) {
     e.preventDefault();
@@ -1967,7 +2052,7 @@ function redraw(){
   if(tab==="settings"){
     $("#runtime-detail").textContent=runtime?tr("settings.summary",{received:runtime.received,invalid:runtime.invalid,obs:OBS.diagnostic(runtime),log:runtime.log_error||tr("settings.ok"),dropped:runtime.log_drops,generation:runtime.generation??tr("midi.state.pending")}):tr("midi.state.unknown");
     $("#keyboard-state").textContent=Keyboard.diagnostic(runtime?.keyboard);
-    $("#keyboard-detail").textContent=Keyboard.diagnostic(runtime?.keyboard,true);
+    outputStatus();
     OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
   }
   $("#input-error")?.localize?.();

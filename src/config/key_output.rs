@@ -1,4 +1,57 @@
-//! Internal execution vocabulary. No wire representation until the editor contract is approved.
+//! Keyboard wire fields are operation-specific; decoding uses the shared raw-token parser.
+use serde::Serialize;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Permission {
+    pub enabled: bool,
+}
+impl Permission {
+    pub fn off(&self) -> bool {
+        !self.enabled
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    Legacy,
+    Input,
+    Output,
+    Confirmed,
+}
+impl Capability {
+    pub fn output(self) -> bool {
+        matches!(self, Self::Output | Self::Confirmed)
+    }
+}
+
+impl Serialize for KeyAction {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = s.serialize_map(None)?;
+        m.serialize_entry(
+            "message",
+            match self {
+                Self::Down(..) => "key_down",
+                Self::Up(_) => "key_up",
+                Self::Tap(..) => "key_down_up",
+                Self::Consumer(_) => "consumer",
+                Self::ReleaseAll => "release_all",
+            },
+        )?;
+        match self {
+            Self::Down(u, mods) | Self::Tap(u, mods, _) => {
+                m.serialize_entry("usage", u)?;
+                m.serialize_entry("modifiers", mods)?;
+                if let Self::Tap(_, _, ms) = self {
+                    m.serialize_entry("hold_ms", ms)?
+                }
+            }
+            Self::Up(u) | Self::Consumer(u) => m.serialize_entry("usage", u)?,
+            Self::ReleaseAll => {}
+        }
+        m.end()
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyAction {
     Down(u8, u8),

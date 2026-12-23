@@ -1,7 +1,64 @@
 import {tr, htmlText} from "./i18n.js";
-import {keyboardApi} from "./config.js";
+import {outputApi,validHold} from "./config.js";
 
 const series=(n,f)=>Array.from({length:n},(_,i)=>f(i));
+const media={233:"Volume Up",234:"Volume Down",226:"Mute",205:"Play/Pause",181:"Next",182:"Previous",183:"Stop"};
+const names={};
+function block(start,labels){labels.forEach((s,i)=>names[start+i]=s);}
+block(4,Array.from("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"));
+block(40,["Enter","Esc","Backspace","Tab","Space","-",["^","="],["@","["],["[","]"],"US Backslash",["]","Non-US #"],";",[":","'"]]);
+block(54,[",",".","/"]);
+block(58,series(11,i=>`F${i+1}`));
+block(73,["Insert","Home","Page Up","Delete","End","Page Down","Right","Left","Down","Up"]);
+block(84,["KP /","KP *","KP -","KP +","KP Enter",...series(10,i=>`KP ${(i+1)%10}`),"KP Decimal"]);
+names[101]="Menu";
+block(104,series(12,i=>`F${i+13}`));
+const masks=["L Ctrl","L Shift","L Alt","L Win","R Ctrl","R Shift","R Alt","R Win"];
+const operations=["key_down","key_up","key_down_up","consumer","release_all"];
+export function changeOperation(a){
+  if(!a.message.startsWith("key_"))a.usage="104";
+  if(a.message!=="consumer")a.consumer="233";
+  if(!["key_down","key_down_up"].includes(a.message))a.modifiers=0;
+  if(a.message!=="key_down_up")a.hold_ms="0";
+}
+export function shortcut(a){
+  if(!["key_down","key_down_up"].includes(a.message))return "";
+  const m=a.modifiers|(a.modifiers>>4),u=Number(a.usage);
+  if(((m&8)&&[15,24].includes(u))||((m&5)===5&&u===76))return tr("output.blocked");
+  if(m&8)return tr("output.win");
+  if(((m&4)&&[43,61].includes(u))||((m&5)&&u===41))return tr("output.system");
+  return "";
+}
+export const layout={display:"JIS"};
+const labelFor=u=>Array.isArray(names[u])?names[u][Number(layout.display==="ASCII")]:names[u];
+export function outputSummary(a){
+  const op=tr("output."+a.message);
+  if(a.message==="release_all")return op;
+  if(a.message==="consumer")return `${op} · ${media[a.consumer]}`;
+  const mods=a.message==="key_up"?[]:masks.filter((_,i)=>a.modifiers&(1<<i));
+  return `${op} · ${[...mods,labelFor(a.usage)].join(" + ")}${a.message==="key_down_up"?` · ${a.hold_ms} ms`:""}`;
+}
+export function holdHint(a){
+  return !validHold(a.hold_ms)?tr("output.invalid"):Number(a.hold_ms)>=60000?tr("output.long"):"";
+}
+export function editor(a,field){
+  const op=a.message, tap=op==="key_down_up",mods=tap||op==="key_down";
+  let html=field(a,"message",tr("output.operation"),operations.map(op=>[op,tr("output."+op)]));
+  if(op==="release_all")return html+`<p>${htmlText("output.releaseHint")}</p>`;
+  if(op==="consumer")html+=field(a,"consumer","Consumer",Object.entries(media));
+  else html+=`<div class="fields">${field(layout,"display",tr("output.layout"),["JIS","ASCII"])}
+    ${field(a,"usage",tr("keyboard.mainKey"),Object.keys(names).map(u=>[u,`${labelFor(u)} · ${u}`]))}</div>`;
+  if(mods)html+=`<div class="pills">${masks.map((m,i)=>`<label class="choice"><input type="checkbox" data-mask="${1<<i}" ${a.modifiers&(1<<i)?"checked":""}>${m}</label>`).join("")}</div>`;
+  if(tap)html+=field(a,"hold_ms",tr("output.hold"),null,false,'inputmode="numeric"')+`<p class="hold-hint" role="status">${holdHint(a)}</p>`;
+  if(op==="key_down")html+=`<p>${htmlText("output.down")}</p>`;
+  if(shortcut(a))html+=`<p role="alert">${shortcut(a)}</p>`;
+  return html+`<p class="hint">${htmlText("output.caution")}</p>`;
+}
+export function outputState(o){
+  if(!o)return tr("keyboard.unknown");
+  const state={idle:"output.idle",releasing:"output.releasing",released:"output.released",unconfirmed:"output.unconfirmed"};
+  return tr("output.state",{enabled:o.enabled?"On":"Off",held:o.held,state:tr(state[o.release]||"common.unknown")});
+}
 export const keys=[
   ...series(26,i=>String.fromCharCode(65+i)),...series(10,i=>`Digit${i}`),
   ...series(24,i=>`F${i+1}`).filter(k=>k!=="F12"),
@@ -49,16 +106,17 @@ export async function capture(generation,apply,notice){
   const box=document.createElement("dialog");
   box.innerHTML=`<h2>${htmlText("keyboard.captureTitle")}</h2>
     <p class="hint">${htmlText("keyboard.captureWarning")}</p>
-    <p tabindex="0" class="osc-hint" role="status">${htmlText("keyboard.pausing")}</p>
+    <p tabindex="-1" class="osc-hint" role="status">${htmlText("keyboard.pausing")}</p>
+    <button class="arm" disabled>${htmlText("output.arm")}</button>
     <div class="row"><button class="primary" disabled>${htmlText("keyboard.useDraft")}</button><button class="plain">${htmlText("dialog.cancel")}</button></div>`;
   const pad=box.querySelector("[role=status]");
-  const [ok,cancel]=box.querySelectorAll("button");
+  const [arm,ok,cancel]=box.querySelectorAll("button");
   const until=performance.now()+29500;
   let lease,held,choice,closed=false,aborted=false;
   const attempt=++serial;
   const send=async data=>{
     ++pendingCapture;
-    try{return await keyboardApi("keyboard/capture",JSON.stringify(data));}
+    try{return await outputApi("keyboard/capture",JSON.stringify(data));}
     finally{--pendingCapture;}
   };
   const valid=()=>attempt===serial&&!aborted&&performance.now()<until&&document.hasFocus()&&!document.hidden;
@@ -72,7 +130,7 @@ export async function capture(generation,apply,notice){
     if(closed)return;
     closed=true;
     ok.disabled=true;
-    pad.onkeydown=pad.onkeyup=null;
+    arm.onclick=arm.onkeyup=pad.onkeydown=pad.onkeyup=null;
     pad.textContent=tr("keyboard.finishing");
     if(!confirm)dismiss();
     try {
@@ -98,27 +156,40 @@ export async function capture(generation,apply,notice){
     if(closed){await send({action:"end",token:result.token});return;}
     lease=result.token;
     if(!valid())return abort();
-    pad.textContent=tr("keyboard.instructions");
-    pad.focus();
+    arm.disabled=false;
+    pad.textContent=tr("output.arm");
+    arm.focus();
+    const start=()=>{
+      if(!valid()||closed)return abort();
+      arm.hidden=true;
+      pad.textContent=tr("keyboard.instructions");
+      pad.focus();
+      listen(performance.now());
+    };
+    // Wait for a separate gesture after grant, including the activation key's Up.
+    arm.onclick=e=>{if(e.detail>0)start();};
+    arm.onkeyup=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();start();}};
+  }catch(e){
+    abort();
+    notice(tr("keyboard.captureFailed",{reason:e.message}));
+  }
+  function listen(armed){
     pad.onblur=()=>{if(!choice&&!closed)abort();};
     pad.onkeydown=e=>{
       if(!valid())return abort();
-      if(held||choice||e.repeat||["Shift","Control","Alt"].includes(e.key))return;
+      if(e.timeStamp<=armed||e.isTrusted===false||held||choice||e.repeat||["Shift","Control","Alt"].includes(e.key))return;
       const next=candidate(e);
       if(!next){pad.textContent=tr("keyboard.unsupported");return;}
       held={code:e.code,next};
       pad.textContent=tr("keyboard.release");
     };
     pad.onkeyup=e=>{
-      if(!held||held.code!==e.code||!valid())return;
+      if(e.timeStamp<=armed||e.isTrusted===false||!held||held.code!==e.code||!valid())return;
       choice=held.next;
       held=null;
       pad.textContent=combination(choice);
       ok.disabled=false;
     };
-  }catch(e){
-    abort();
-    notice(tr("keyboard.captureFailed",{reason:e.message}));
   }
 }
 let serial=0;

@@ -129,12 +129,16 @@ struct Sent {
     accepted_up: bool,
 }
 pub(super) struct Driver<D> {
+    pub up_attempts: u64,
     pub device: D,
     sent: Vec<Sent>,
     focus: Option<Focus>,
     watch: std::sync::Arc<Watch>,
 }
 impl<D: Device> Driver<D> {
+    pub fn remaining(&self) -> usize {
+        self.sent.len()
+    }
     pub fn focus_changed(&self) -> bool {
         self.focus.is_some() && self.device.focus() != self.focus
     }
@@ -143,6 +147,7 @@ impl<D: Device> Driver<D> {
     }
     pub fn new(device: D, watch: std::sync::Arc<Watch>) -> Self {
         Self {
+            up_attempts: 0,
             device,
             sent: Vec::with_capacity(15),
             focus: None,
@@ -184,6 +189,7 @@ impl<D: Device> Driver<D> {
                     continue;
                 }
                 attempts += 1;
+                self.up_attempts = self.up_attempts.saturating_add(1);
                 self.sent[i].accepted_up = self.device.send(k.code, true);
                 if self.sent[i].accepted_up
                     && !self.down(k)

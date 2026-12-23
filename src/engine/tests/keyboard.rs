@@ -37,7 +37,11 @@ fn call_loop_ownership_stop_other_and_tray() {
     let up = chain(vec![K(Up(4))]);
     let ids = [parent.id(), sleeper.id(), stop.id(), up.id()];
     let cfg = validated(vec![parent, child, sleeper, stop, up]);
-    assert!(cfg.to_json().is_err());
+    let encoded = cfg.to_json().unwrap();
+    assert_eq!(
+        ValidatedConfig::from_json(&encoded).unwrap().config(),
+        cfg.config()
+    );
     with_log(|log| {
         let k = Keyboard::new();
         let m = k.fake_output(0);

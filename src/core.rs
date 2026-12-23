@@ -527,7 +527,11 @@ type Candidate = (u64, u64, Result<Option<Prepared>, ApplyError>);
 enum Work {
     Reload,
     Save(String, tokio::sync::oneshot::Sender<io::Result<()>>),
-    Apply(String, Option<startup::Edit>, bool),
+    Apply(
+        String,
+        Option<startup::Edit>,
+        chainhub::config::key_output::Capability,
+    ),
 }
 struct Lifecycle {
     keyboard: Option<mpsc::Receiver<crate::keyboard::Ticket>>,
@@ -596,7 +600,7 @@ impl Lifecycle {
         );
         let work = match op {
             Request::Apply {
-                keyboard_v1,
+                capability,
                 base_generation,
                 revision,
                 json,
@@ -607,7 +611,7 @@ impl Lifecycle {
                     return;
                 }
                 self.reply = Some(reply);
-                Work::Apply(revision, json, keyboard_v1)
+                Work::Apply(revision, json, capability)
             }
             Request::Reload => Work::Reload,
             Request::Save {
@@ -636,8 +640,8 @@ impl Lifecycle {
             .name("ChainHub config".into())
             .spawn(move || {
                 let candidate = match work {
-                    Work::Apply(revision, json, keyboard_v1) => midi
-                        .prepare_for(&path, Some(&revision), json, keyboard_v1)
+                    Work::Apply(revision, json, capability) => midi
+                        .prepare_for(&path, Some(&revision), json, capability)
                         .map(Some),
                     Work::Reload => (|| {
                         if initial && !path.join("config.json").try_exists()? {

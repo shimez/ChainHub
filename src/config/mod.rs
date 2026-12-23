@@ -66,7 +66,6 @@ pub struct OscConfig {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
-    #[serde(skip)]
     Keyboard(key_output::KeyAction),
     Midi(midi::SendAction),
     Obs(ObsAction),
@@ -90,6 +89,13 @@ pub enum Action {
 }
 
 impl Action {
+    pub fn contains_keyboard(&self) -> bool {
+        match self {
+            Self::Keyboard(_) => true,
+            Self::Loop { actions, .. } => actions.iter().any(Self::contains_keyboard),
+            _ => false,
+        }
+    }
     pub fn osc(address: String) -> Self {
         Self::Osc {
             address,
@@ -178,6 +184,8 @@ impl Trigger {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RawConfig {
+    #[serde(skip_serializing_if = "key_output::Permission::off")]
+    pub keyboard_output: key_output::Permission,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyboard: Option<keyboard::Settings>,
     pub midi: midi::Settings,
@@ -192,6 +200,7 @@ impl Default for RawConfig {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            keyboard_output: Default::default(),
             keyboard: None,
             midi: midi::Settings::default(),
             obs: ObsConfig::default(),
@@ -301,6 +310,14 @@ fn walk_actions(
 }
 
 impl RawConfig {
+    pub fn has_keyboard_actions(&self) -> bool {
+        self.chains
+            .iter()
+            .any(|c| c.actions.iter().any(Action::contains_keyboard))
+    }
+    pub fn requires_keyboard_v2(&self) -> bool {
+        self.keyboard_output.enabled || self.has_keyboard_actions()
+    }
     pub fn from_editor(input: &str) -> Result<Self, ConfigError> {
         json::parse_editor(input)
     }

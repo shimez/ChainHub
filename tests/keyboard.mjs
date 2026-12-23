@@ -1,7 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {keys, candidate, reserved, capture, diagnostic} from "../src/webui/keyboard.js";
-import {api,keyboardApi,decode,encode} from "../src/webui/config.js";
+import {api,outputApi as keyboardApi,decode,encode} from "../src/webui/config.js";
 
 test("legacy boolean round trips with rows, resets on last deletion and first addition",()=>{
   for(const enabled of [true,false]){
@@ -32,6 +32,10 @@ test("keyboard status keeps warnings visible without exposing counters by defaul
 
 test("keyboard manual table and direct registration ambiguity",()=>{
   assert.equal(new Set(keys).size,89);
+  for(let i=13;i<=24;i++){
+    const key=`F${i}`;
+    assert.deepEqual(candidate({code:key,key}),{key,modifiers:[]});
+  }
   for(const key of ["Win","F12","NumLock","AltGraph"])assert(!keys.includes(key));
   for(const [code,key,main] of [["KeyA","a","A"],["Digit0","0","Digit0"],["Numpad1","1","Num1"],
     ["NumpadEnter","Enter","Enter"],["ArrowLeft","ArrowLeft","Left"],["F24","F24","F24"]]){
@@ -50,21 +54,23 @@ test("legacy caller does not advertise capability; missing echo or keyboard bloc
   let cap,echo=false,config={};
   globalThis.fetch=async(_,options)=>{
     cap=options.headers["X-ChainHub-Keyboard"];
-    return Response.json({config},{headers:echo?{"X-ChainHub-Keyboard":"keyboard_v1"}:{}});
+    return Response.json({config},{headers:echo?{"X-ChainHub-Keyboard":"keyboard_v2"}:{}});
   };
   await api("config");
   assert.equal(cap,undefined);
   await assert.rejects(keyboardApi("config"),/対応/);
-  assert.equal(cap,"keyboard_v1");
+  assert.equal(cap,"keyboard_v2");
   echo=true;
   await assert.rejects(keyboardApi("config"),/欠落/);
   config.keyboard={enabled:false};
+  await assert.rejects(keyboardApi("config"),/欠落/);
+  config.keyboard_output={enabled:false};
   assert.deepEqual((await keyboardApi("config")).config,config);
 });
 
 test("capture: no input before ack, late end, cancel, disconnect, timeout and privacy",async()=>{
   const sent=[],applied=[];
-  let box,pad,ok,cancel,expire;
+  let box,pad,arm,ok,cancel,expire;
   globalThis.window=new EventTarget();
   globalThis.document=Object.assign(new EventTarget(),{
     hidden:false,hasFocus:()=>true,body:{append(){}},
@@ -72,7 +78,8 @@ test("capture: no input before ack, late end, cancel, disconnect, timeout and pr
       pad={focus(){}};
       ok={disabled:true};
       cancel={};
-      box={showModal(){},close(){},remove(){},querySelector:()=>pad,querySelectorAll:()=>[ok,cancel]};
+      arm={focus(){}};
+      box={showModal(){},close(){},remove(){},querySelector:()=>pad,querySelectorAll:()=>[arm,ok,cancel]};
       return box;
     }
   });
@@ -81,7 +88,7 @@ test("capture: no input before ack, late end, cancel, disconnect, timeout and pr
   globalThis.setTimeout=(fn,n)=>{assert.equal(n,29500);expire=fn;};
   let begin,end;
   const deferred=()=>Promise.withResolvers();
-  const reply=data=>Response.json(data,{headers:{"X-ChainHub-Keyboard":"keyboard_v1"}});
+  const reply=data=>Response.json(data,{headers:{"X-ChainHub-Keyboard":"keyboard_v2"}});
   globalThis.fetch=async(url,options)=>{
     assert.equal(url,"/api/keyboard/capture");
     const body=JSON.parse(options.body);
@@ -108,9 +115,14 @@ test("capture: no input before ack, late end, cancel, disconnect, timeout and pr
         continue;
       }
       await pending;
+      assert(!pad.onkeydown);
+      arm.onclick({detail:1});
       pad.onkeydown({code:"Unidentified",key:"synthetic-private-marker"});
       assert(!pad.textContent.includes("synthetic-private-marker"));
       const event={code:"KeyM",key:"m",ctrlKey:true};
+      pad.onkeydown({...event,timeStamp:0});
+      pad.onkeyup(event);
+      assert(ok.disabled);
       pad.onkeydown(event);
       assert(ok.disabled);
       pad.onkeyup(event);

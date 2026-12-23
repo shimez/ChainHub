@@ -64,6 +64,9 @@ struct Native<'a> {
 }
 
 pub fn inspect(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    inspect_for(bytes, true)
+}
+pub fn inspect_for(bytes: &[u8], output: bool) -> Result<Vec<u8>, Error> {
     if bytes.len() > MAX_BYTES {
         return Err(Error::new("size", "$"));
     }
@@ -78,12 +81,20 @@ pub fn inspect(bytes: &[u8]) -> Result<Vec<u8>, Error> {
     if object.read::<String>("format")? != FORMAT {
         return Err(Error::new("format", "format"));
     }
+    let format_version = match object.take("format_version")?.text {
+        "1" => 1,
+        "2" if output => 2,
+        _ => return Err(Error::new("format_version", "format_version")),
+    };
     let (version, bundle) = native(object, native_issue)?;
     let root = bundle.root;
     let (validated, slots) = bundle.validate()?;
+    if validated.config().has_keyboard_actions() != (format_version == 2) {
+        return Err(Error::new("format_version", "format_version"));
+    }
     let result = serde_json::to_vec(&Native {
         format: FORMAT,
-        format_version: 1,
+        format_version,
         product_version: version,
         root_chain_id: root,
         chains: &validated.config().chains,
@@ -97,9 +108,6 @@ pub fn inspect(bytes: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 fn native(mut o: Object<'_>, issue: Option<Error>) -> Result<(String, Bundle), Error> {
-    if o.take("format_version")?.text != "1" {
-        return Err(Error::new("format_version", "format_version"));
-    }
     if let Some(e) = issue {
         return Err(e);
     }

@@ -92,6 +92,7 @@ const LOG_FOLDER: usize = 3;
 const STOP: usize = 4;
 const RELOAD: usize = 5;
 const OPEN_WEB: usize = 6;
+const RELEASE_KEYS: usize = 7;
 
 fn open_folder(logs: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -238,6 +239,12 @@ unsafe fn show_menu(hwnd: HWND) {
         let Some(status) = APP.with_borrow(|a| {
             let app = a.as_ref()?;
             let mut status = app.status.menu();
+            let keys = app.status.keyboard.snapshot();
+            status.details.push(format!(
+                "Keyboard output: {} held, {}",
+                keys["output"]["held"],
+                keys["output"]["release"].as_str().unwrap_or("unknown")
+            ));
             if let Some(error) = app.web_error {
                 status.summary.push_str(" | WebUI error");
                 status.details.push(error.into());
@@ -265,6 +272,12 @@ unsafe fn show_menu(hwnd: HWND) {
                     {
                         PostMessageW(hwnd, WEB_ERROR, 0, 0);
                     }
+                }
+            });
+        } else if command == RELEASE_KEYS as i32 {
+            APP.with_borrow(|app| {
+                if let Some(a) = app {
+                    a.status.keyboard.release()
                 }
             });
         } else if command == STOP as i32 {

@@ -323,7 +323,7 @@ impl Midi {
                 if tx.journal.r.revision != disk.revision {
                     let (reply, _) = tokio::sync::oneshot::channel();
                     let request = Request::Apply {
-                        keyboard_v1: true, // Internal reapply preserves the complete disk model.
+                        capability: chainhub::config::key_output::Capability::Confirmed, // Internal reapply preserves the complete disk model.
                         base_generation: generation,
                         revision: tx.journal.r.revision.clone(),
                         json: None,

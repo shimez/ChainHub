@@ -4,6 +4,53 @@ use chainhub::config::RawConfig;
 use std::fs;
 mod live;
 
+#[test]
+fn panic_preserves_ledger_for_emergency_retry() {
+    use chainhub::config::key_output::KeyAction::*;
+    for failed in [false, true] {
+        let k = Keyboard::new();
+        k.release();
+        assert_eq!(k.snapshot()["output"]["release"], "released");
+        let m = k.fake_output(1);
+        let root = output::Owner {
+            generation: 1,
+            serial: 1,
+        };
+        let run = |a| {
+            k.send_key(root, a, None)
+                .unwrap()
+                .1
+                .recv_timeout(Duration::from_secs(1))
+        };
+        run(Down(4, 1)).unwrap().unwrap();
+        {
+            let mut x = m.lock().unwrap();
+            x.panic_next = true;
+            x.fail_up = failed;
+        }
+        assert!(run(Down(5, 0)).is_err());
+        let until = Instant::now() + Duration::from_secs(2);
+        while !k.output_fault() || k.reset_deadline().is_some() {
+            assert!(Instant::now() < until);
+            std::thread::yield_now()
+        }
+        k.service_output();
+        assert!(k.send_key(root, Down(6, 0), None).is_err());
+        assert_eq!(m.lock().unwrap().held.is_empty(), !failed);
+        assert_eq!(k.snapshot()["output"]["release"], "unconfirmed");
+        m.lock().unwrap().fail_up = false;
+        k.release();
+        k.release();
+        while k.reset_deadline().is_some() {
+            assert!(Instant::now() < until);
+            k.service_output()
+        }
+        assert_eq!(k.snapshot()["output"]["release"], "released");
+        assert!(m.lock().unwrap().held.is_empty());
+        assert!(k.retire_output(until));
+    }
+}
+
 #[tokio::test]
 async fn output_capture_reset_and_generation() {
     use chainhub::config::key_output::KeyAction::*;

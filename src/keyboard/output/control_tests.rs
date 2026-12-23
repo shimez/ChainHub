@@ -4,10 +4,11 @@ use std::sync::{Arc, Mutex, mpsc};
 
 #[derive(Default)]
 pub(crate) struct Model {
+    pub panic_next: bool,
     pub events: Vec<(Code, bool)>,
     pub held: Vec<u8>,
     reject: Option<Code>,
-    fail_up: bool,
+    pub fail_up: bool,
     stuck: bool,
     inaccessible: bool,
     change: bool,
@@ -44,6 +45,10 @@ impl Device for Fake {
     }
     fn send(&mut self, c: Code, up: bool) -> bool {
         let mut x = self.0.lock().unwrap();
+        if std::mem::take(&mut x.panic_next) {
+            drop(x);
+            panic!("controlled keyboard device failure")
+        }
         x.events.push((c, up));
         if up && x.fail_up || !up && x.reject == Some(c) {
             return false;
@@ -184,9 +189,16 @@ fn stalled_queue_cut_and_late_down() {
         o.submit(root(34), Down(5, 0), None),
         Err(Error::QueueFull)
     ));
+    let full: Vec<_> = (0..32).map(|_| o.clear(false).unwrap()).collect();
+    assert!(matches!(o.clear(false), Err(Error::QueueFull)));
+    let emergency = o.emergency().unwrap();
     let clear = o.clear(true).unwrap();
     release.send(()).unwrap();
     wait(clear).unwrap();
+    wait(emergency).unwrap();
+    for reply in full {
+        wait(reply).unwrap();
+    }
     for reply in batch.into_iter().chain([first]) {
         assert_eq!(wait(reply), Ok(Outcome::Released))
     }

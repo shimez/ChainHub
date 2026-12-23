@@ -28,6 +28,30 @@ fn repeat(n: i32, a: Value) -> Value {
 fn stop() -> Value {
     json!({"kind":"stop_all_chains"})
 }
+#[test]
+fn keyboard_requires_exact_version_and_capability() {
+    let mut v = file(json!([repeat(2, call(2))]));
+    v["chains"].as_array_mut().unwrap().push(json!({"id":id(2),"name":"B","retrigger":"ignore","actions":[{"kind":"keyboard","message":"release_all"}]}));
+    bad(&v, "format_version");
+    v["format_version"] = json!(2);
+    round(&v);
+    assert!(chainhub::config::chain_file::inspect_for(v.to_string().as_bytes(), false).is_err());
+    for token in ["2.0", "2e0", "3"] {
+        assert!(
+            inspect(
+                v.to_string()
+                    .replace(
+                        "\"format_version\":2",
+                        &format!("\"format_version\":{token}")
+                    )
+                    .as_bytes()
+            )
+            .is_err()
+        );
+    }
+    v["chains"][1]["actions"][0]["usage"] = json!(4);
+    assert!(inspect(v.to_string().as_bytes()).is_err());
+}
 fn round(v: &Value) {
     let bytes = inspect(v.to_string().as_bytes()).unwrap();
     assert_eq!(&serde_json::from_slice::<Value>(&bytes).unwrap(), v);

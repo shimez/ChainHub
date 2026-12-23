@@ -49,6 +49,10 @@ async fn worker(
 }
 
 pub(super) async fn inspect(State(api): State<Api>, req: Request) -> Response {
+    let output = req
+        .extensions()
+        .get::<KeyboardV1>()
+        .is_some_and(|cap| cap.0.output());
     if !super::super::matches_one(req.headers(), header::CONTENT_TYPE, "application/json")
         || req.headers().contains_key(header::CONTENT_ENCODING)
     {
@@ -64,16 +68,18 @@ pub(super) async fn inspect(State(api): State<Api>, req: Request) -> Response {
         Ok(Err(e)) => return e,
         Ok(Ok(body)) => body,
     };
-    worker(permit, move || match chain_file::inspect(&bytes) {
-        Ok(data) => ([(header::CONTENT_TYPE, "application/json")], data).into_response(),
-        Err(e) => {
-            let status = match e.code {
-                "size" | "normalized_size" => StatusCode::PAYLOAD_TOO_LARGE,
-                "utf8" | "json" | "format" | "format_version" => StatusCode::BAD_REQUEST,
-                "serialize" => StatusCode::INTERNAL_SERVER_ERROR,
-                _ => StatusCode::UNPROCESSABLE_ENTITY,
-            };
-            error(status, e.code, &e.path)
+    worker(permit, move || {
+        match chain_file::inspect_for(&bytes, output) {
+            Ok(data) => ([(header::CONTENT_TYPE, "application/json")], data).into_response(),
+            Err(e) => {
+                let status = match e.code {
+                    "size" | "normalized_size" => StatusCode::PAYLOAD_TOO_LARGE,
+                    "utf8" | "json" | "format" | "format_version" => StatusCode::BAD_REQUEST,
+                    "serialize" => StatusCode::INTERNAL_SERVER_ERROR,
+                    _ => StatusCode::UNPROCESSABLE_ENTITY,
+                };
+                error(status, e.code, &e.path)
+            }
         }
     })
     .await

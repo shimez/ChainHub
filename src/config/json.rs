@@ -364,6 +364,27 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
     let mut o = node.object()?;
     let tag = o.take("kind")?;
     let action = match tag.read::<String>()?.as_str() {
+        "keyboard" => {
+            use key_output::KeyAction::*;
+            let message = o.take("message")?;
+            let op = match message.read::<String>()?.as_str() {
+                "key_down" => Down(o.read("usage")?, o.read("modifiers")?),
+                "key_up" => Up(o.read("usage")?),
+                "key_down_up" => Tap(o.read("usage")?, o.read("modifiers")?, o.read("hold_ms")?),
+                "consumer" => Consumer(o.read("usage")?),
+                "release_all" => ReleaseAll,
+                _ => {
+                    return Err(ConfigError::new(message.path, "unknown keyboard operation")
+                        .coded("validation.action"));
+                }
+            };
+            if !op.valid() {
+                return Err(
+                    ConfigError::new(&o.path, "invalid keyboard action").coded("validation.action")
+                );
+            }
+            Action::Keyboard(op)
+        }
         "obs" => Action::Obs(obs_action(&mut o)?),
         "midi" => {
             let output = o.read("output")?;
@@ -602,6 +623,13 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
         None
     };
     let config = RawConfig {
+        keyboard_output: if root.fields.contains_key("keyboard_output") {
+            let mut fields = root.take("keyboard_output")?.object()?;
+            let enabled = fields.read("enabled")?;
+            fields.finish(key_output::Permission { enabled })?
+        } else {
+            Default::default()
+        },
         keyboard,
         midi: if editor || root.fields.contains_key("midi") {
             midi_settings(root.take("midi")?, editor)?

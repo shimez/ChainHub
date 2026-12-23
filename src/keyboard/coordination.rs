@@ -2,19 +2,11 @@ use super::{
     output::{Error, Outcome, Owner, Receipt},
     *,
 };
-use chainhub::config::{Action, key_output::KeyAction};
+use chainhub::config::key_output::KeyAction;
 use std::sync::mpsc::{self as channel, TryRecvError};
 
-// No disk or editor decoder can construct this internal action in stage C.
 pub(super) fn needs_output(cfg: &ValidatedConfig) -> bool {
-    fn contains(actions: &[Action]) -> bool {
-        actions.iter().any(|a| match a {
-            Action::Keyboard(_) => true,
-            Action::Loop { actions, .. } => contains(actions),
-            _ => false,
-        })
-    }
-    cfg.config().chains.iter().any(|c| contains(&c.actions))
+    cfg.config().keyboard_output.enabled && cfg.config().has_keyboard_actions()
 }
 pub(super) struct Reset {
     done: Option<Receipt>,
@@ -53,6 +45,11 @@ impl Keyboard {
         previous: Option<u64>,
     ) -> Result<(u64, Receipt), Error> {
         let slot = self.gate.output.lock().unwrap();
+        if op == KeyAction::ReleaseAll && slot.is_none() {
+            let (tx, rx) = channel::sync_channel(1);
+            let _ = tx.send(Ok(Outcome::Done));
+            return Ok((0, rx));
+        }
         if !self.gate.ready() {
             return Err(Error::Closed);
         }
@@ -79,7 +76,14 @@ impl Keyboard {
         self.gate.output.lock().unwrap().is_some()
     }
     pub(crate) fn reset_deadline(&self) -> Option<Instant> {
-        let reset = self.control.lock().unwrap().reset.as_ref().map(|r| r.until);
+        let c = self.control.lock().unwrap();
+        let reset = c
+            .reset
+            .as_ref()
+            .map(|r| r.until)
+            .into_iter()
+            .chain(c.release.as_ref().map(|x| x.1))
+            .min();
         let busy = self
             .gate
             .output
@@ -88,6 +92,38 @@ impl Keyboard {
             .as_ref()
             .and_then(output::Output::deadline);
         reset.into_iter().chain(busy).min()
+    }
+    pub(crate) fn release(&self) {
+        let mut c = self.control.lock().unwrap();
+        if c.release.is_some() || c.reset.is_some() {
+            return;
+        }
+        let slot = self.gate.output.lock().unwrap();
+        let Some(o) = slot.as_ref() else {
+            c.release_state = if self.gate.retiring.load(SeqCst) {
+                "unconfirmed"
+            } else {
+                "released"
+            };
+            return;
+        };
+        let recovery = o.fault() || (!self.gate.ready() && c.lease.is_none());
+        let result = if recovery {
+            drop(slot);
+            drop(c);
+            let rx = self.stop_keys();
+            c = self.control.lock().unwrap();
+            rx
+        } else {
+            o.emergency().ok()
+        };
+        if let Some(rx) = result {
+            c.release = Some((rx, Instant::now() + Duration::from_millis(500)));
+            c.release_state = "releasing";
+        } else {
+            c.release_state = "unconfirmed"
+        }
+        self.gate.wake.notify_one()
     }
     pub(crate) fn stop_keys(&self) -> Option<Receipt> {
         let mut c = self.control.lock().unwrap();
@@ -181,6 +217,22 @@ impl Keyboard {
             if let Some(tx) = reset.issuer {
                 let _ = tx.send(result);
             }
+            c.release_state = if result.is_ok() {
+                "released"
+            } else {
+                "unconfirmed"
+            };
+        }
+        if let Some((rx, until)) = &c.release {
+            let state = match rx.try_recv() {
+                Ok(Ok(_)) => "released",
+                Err(TryRecvError::Empty) if Instant::now() < *until => "releasing",
+                _ => "unconfirmed",
+            };
+            c.release_state = state;
+            if state != "releasing" {
+                c.release = None
+            }
         }
         if self
             .gate
@@ -222,13 +274,16 @@ impl Keyboard {
         }
     }
     pub(crate) fn retire_output(&self, deadline: Instant) -> bool {
+        self.gate.retiring.store(true, SeqCst);
         let retiring = self.gate.output.lock().unwrap().take();
         if let Some(mut o) = retiring
             && !o.shutdown(deadline)
         {
             *self.gate.output.lock().unwrap() = Some(o);
+            self.gate.retiring.store(false, SeqCst);
             return false;
         }
+        self.gate.retiring.store(false, SeqCst);
         true
     }
     pub(crate) fn output_fault(&self) -> bool {

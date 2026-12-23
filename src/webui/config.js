@@ -13,6 +13,8 @@ export const osc = (address = "/", ...args) => ({
 });
 export const wait = ms => ({ kind:"Wait", duration:fixed("Int32", ms) });
 export const stop = () => ({ kind:"Stop All Chains" });
+export const keyAction = () => ({kind:"Keyboard",message:"key_down_up",usage:"104",consumer:"233",modifiers:0,hold_ms:"0"});
+export const validHold = s => /^(0|[1-9]\d{0,7})$/.test(s) && Number(s)<=86400000;
 export const callChain = (target = "") => ({ kind:"Call Chain", target });
 export const loop = (count = fixed("Int32","2"), actions = []) => ({ kind:"Loop", count, actions });
 
@@ -138,6 +140,14 @@ function readSource(v,initial = fixed()) {
 }
 function readAction(a) {
   switch (a.kind) {
+    case "keyboard": {
+      const item=keyAction();
+      item.message=a.message;
+      if(a.usage!==undefined)item[a.message==="consumer"?"consumer":"usage"]=text(a.usage);
+      if(a.modifiers!==undefined)item.modifiers=a.modifiers;
+      if(a.hold_ms!==undefined)item.hold_ms=text(a.hold_ms);
+      return item;
+    }
     case "obs": return readObs(a);
     case "midi": {
       const item=midiAction(a.message,a.output.mode==="default" ? "" : a.output.output_id);
@@ -178,6 +188,7 @@ export function decode(config) {
       args:t.match.arguments?.map(readValue) ?? []
     })),
     settings:{
+      output:config.keyboard_output?.enabled,
       keyboard:config.keyboard && {enabled:config.triggers.some(t=>t.match.mode==="keyboard") && config.keyboard.enabled},
       midi:{...config.midi,default_output_id:config.midi.default_output_id ?? ""},
       obs:{...config.obs,port:String(config.obs.port)},
@@ -230,6 +241,16 @@ function writeSource(arg) {
   }
 }
 function writeAction(a) {
+  if(a.kind==="Keyboard"){
+    const {message}=a, item={kind:"keyboard",message};
+    if(message!=="release_all")item.usage=Number(message==="consumer"?a.consumer:a.usage);
+    if(message==="key_down"||message==="key_down_up")item.modifiers=a.modifiers;
+    if(message==="key_down_up"){
+      if(!validHold(a.hold_ms))throw new Error(tr("output.invalid"));
+      item.hold_ms=Number(a.hold_ms);
+    }
+    return item;
+  }
   if(a.kind==="MIDI") {
     const output=a.output ? {mode:"device",output_id:a.output} : {mode:"default"};
     const item={kind:"midi",message:a.message,output};
@@ -257,6 +278,7 @@ export function encode(draft) {
   const s = draft.settings;
   return {
     schema_version:1,
+    keyboard_output:s.output===undefined?undefined:{enabled:s.output},
     // Preserve the legacy field only for wire compatibility. No runtime gate.
     keyboard:s.keyboard && {enabled:draft.triggers.some(t=>t.kind==="Keyboard") && s.keyboard.enabled},
     midi:{...s.midi,default_output_id:s.midi.default_output_id || null},
@@ -278,24 +300,24 @@ export function encode(draft) {
 
 // Only the matching app module imports this export. Older callers of api()
 // must never advertise keyboard support just because config.js is newer.
-export const keyboardApi = (path,body)=>api(path,body,path==="config"||path.startsWith("config/")||path==="keyboard/capture");
+export const outputApi = (path,body)=>api(path,body,path==="config"||path.startsWith("config/")||path.startsWith("keyboard/"));
 export async function api(path, body, keyboard=false) {
   const capability="X-ChainHub-Keyboard";
   const response = await fetch(`/api/${path}`, {
     method:body === undefined ? "GET" : "POST",
     headers:{Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`, "Content-Type":"application/json",
-      ...(keyboard ? {[capability]:"keyboard_v1"} : {})},
+      ...(keyboard ? {[capability]:"keyboard_v2"} : {})},
     body, credentials:"omit", redirect:"error", cache:"no-store",keepalive:path==="keyboard/capture"
   });
   if (response.status === 401 || response.status === 403) {
     throw new Error(tr("api.authentication"));
   }
   if (response.status === 413) throw new Error(tr("api.size"));
-  if (keyboard && response.headers.get(capability)!=="keyboard_v1") {
+  if (keyboard && response.headers.get(capability)!=="keyboard_v2") {
     throw new Error(tr("api.keyboardSupport"));
   }
   const result = parseWire(await response.text());
-  if(keyboard && ((result.saved && !result.config) || [result.config,result.applied].some(c=>c && typeof c.keyboard?.enabled!=="boolean"))){
+  if(keyboard && ((result.saved && !result.config) || [result.config,result.applied].some(c=>c && (typeof c.keyboard?.enabled!=="boolean"||typeof c.keyboard_output?.enabled!=="boolean")))){
     throw new Error(tr("api.keyboardMissing"));
   }
   if (!response.ok) {

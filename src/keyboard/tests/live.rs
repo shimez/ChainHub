@@ -8,6 +8,7 @@ use windows_sys::Win32::UI::{
 
 fn scenario() -> ValidatedConfig {
     let mut raw = fixture(&[], json!([])).config().clone();
+    raw.keyboard_output.enabled = true;
     let mut second = json!(raw);
     second["triggers"][0]["id"] = json!(Uuid::new_v4());
     second["triggers"][0]["match"]["key"] = json!("F13");

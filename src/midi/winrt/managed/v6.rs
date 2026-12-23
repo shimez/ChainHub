@@ -10,7 +10,7 @@ use axum::{
     routing::{get, post},
 };
 use chainhub::{
-    config::{ConfigError, RawConfig},
+    config::{ConfigError, RawConfig, key_output::Capability},
     startup::{self, SecretEdit},
 };
 use serde::{Deserialize, Serialize};
@@ -198,16 +198,37 @@ impl Editor {
         &self,
         disk: &Disk,
         config: Option<&RawValue>,
-        keyboard_v1: bool,
+        cap: Capability,
     ) -> Check<()> {
-        if !keyboard_v1 && (self.active.raw.keyboard.is_some() || disk.model.raw.keyboard.is_some())
+        if !cap.output()
+            && (self.active.raw.requires_keyboard_v2() || disk.model.raw.requires_keyboard_v2())
+        {
+            return Err(Error::Request);
+        }
+        if cap == Capability::Legacy
+            && (self.active.raw.keyboard.is_some() || disk.model.raw.keyboard.is_some())
         {
             return Err(Error::Request);
         }
         if let Some(config) = config {
             let fields: HashMap<String, &RawValue> = serde_json::from_str(config.get())?;
-            if fields.contains_key("keyboard") != keyboard_v1 {
+            if fields.contains_key("keyboard") != (cap != Capability::Legacy)
+                || fields.contains_key("keyboard_output") != cap.output()
+            {
                 return Err(Error::Request);
+            }
+            if !cap.output() {
+                fn contains(v: &Value) -> bool {
+                    v.as_array().is_some_and(|xs| {
+                        xs.iter()
+                            .any(|x| x["kind"] == "keyboard" || contains(&x["actions"]))
+                    })
+                }
+                if let Some(chains) = fields.get("chains")
+                    && contains(&serde_json::from_str(chains.get())?)
+                {
+                    return Err(Error::Request);
+                }
             }
         }
         Ok(())

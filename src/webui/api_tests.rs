@@ -233,6 +233,11 @@ async fn keyboard_browser() {
     drive_browser(true, true, false).await
 }
 #[tokio::test]
+#[ignore = "Isolated keyboard output editor; no trigger or real key input"]
+async fn output_browser() {
+    drive_browser(true, true, true).await
+}
+#[tokio::test]
 #[ignore = "Isolated language switching; no product configuration writes"]
 async fn language_browser() {
     #[cfg(feature = "trial")]
@@ -323,8 +328,10 @@ async fn drive_browser(simulate: bool, keyboard: bool, language: bool) {
             .unwrap()
             .port()
     );
-    doc["midi"]["inputs"] = json!([{"id":uuid::Uuid::new_v4(),"name":"Pad","binding":{"kind":"manual"},"route":{"mode":"off"}}]);
-    doc["midi"]["outputs"] = json!([{"id":uuid::Uuid::new_v4(),"name":"Synth","binding":{"kind":"interface","path":"old"}}]);
+    if !(keyboard && language) {
+        doc["midi"]["inputs"] = json!([{"id":uuid::Uuid::new_v4(),"name":"Pad","binding":{"kind":"manual"},"route":{"mode":"off"}}]);
+        doc["midi"]["outputs"] = json!([{"id":uuid::Uuid::new_v4(),"name":"Synth","binding":{"kind":"interface","path":"old"}}]);
+    }
     let original = doc.to_string();
     fs::write(dir.join("config.json"), &original).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -377,6 +384,23 @@ async fn drive_browser(simulate: bool, keyboard: bool, language: bool) {
     let (res, code) = tokio::join!(core, client);
     res.unwrap();
     assert!(code.success());
+    if keyboard && language {
+        let disk: Value =
+            serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();
+        assert_eq!(disk["keyboard_output"]["enabled"], true);
+        assert_eq!(disk["chains"][0]["actions"][0]["kind"], "keyboard");
+        if let Some(path) = std::env::var_os("CHAINHUB_OUTPUT_FIXTURE") {
+            assert_eq!(disk["osc"]["receive"]["interface"], "local_only");
+            std::fs::File::create_new(path)
+                .unwrap()
+                .write_all(&fs::read(dir.join("config.json")).unwrap())
+                .unwrap();
+        } else {
+            assert_eq!(disk["triggers"], json!([]));
+        }
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
     if language {
         assert_eq!(status.configuration().0, 1);
         assert_eq!(
@@ -448,6 +472,15 @@ async fn call_with(
     expected: u16,
     keyboard: bool,
 ) -> Value {
+    call_cap(app, path, body, expected, keyboard.then_some("keyboard_v1")).await
+}
+async fn call_cap(
+    app: &Router,
+    path: &str,
+    body: Option<String>,
+    expected: u16,
+    cap: Option<&'static str>,
+) -> Value {
     let req = if let Some(data) = body {
         Request::post(path)
             .header(header::ORIGIN, ORIGIN)
@@ -458,9 +491,9 @@ async fn call_with(
         Request::get(path).body(Body::empty())
     };
     let mut req = req.unwrap();
-    if keyboard {
+    if let Some(cap) = cap {
         req.headers_mut()
-            .insert("x-chainhub-keyboard", "keyboard_v1".parse().unwrap());
+            .insert("x-chainhub-keyboard", cap.parse().unwrap());
     }
     req.headers_mut()
         .insert(header::HOST, HOST.parse().unwrap());
@@ -471,8 +504,8 @@ async fn call_with(
         .await
         .unwrap();
     let status = response.status();
-    if keyboard {
-        assert_eq!(response.headers()["x-chainhub-keyboard"], "keyboard_v1");
+    if let Some(cap) = cap {
+        assert_eq!(response.headers()["x-chainhub-keyboard"], cap);
     }
     let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     assert_eq!(
@@ -975,6 +1008,115 @@ async fn editor_round_trip(expired: bool) {
     .unwrap();
     result.unwrap();
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[tokio::test]
+async fn keyboard_output_contract() {
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("config.json");
+    let mut raw = json!(chainhub::config::RawConfig::default());
+    raw["osc"]["receive"]["port"] = json!(
+        UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    );
+    fs::write(&file, raw.to_string()).unwrap();
+    let (exit, mut stop) = watch::channel(false);
+    let (_halt, mut halt) = mpsc::channel(1);
+    let (tx, rx) = mpsc::channel(1);
+    let status = Status::new(|| {});
+    let app = routes(api::Api::new(status.clone(), tx, dir.clone()));
+    let core = crate::core::run_in(dir.clone(), &status, &mut stop, &mut halt, rx);
+    let client = async {
+        while status.configuration().0 == 0 {
+            tokio::task::yield_now().await
+        }
+        let v2 = |path, body, code| call_cap(&app, path, body, code, Some("keyboard_v2"));
+        let get = "/api/config";
+        let apply = "/api/config/apply";
+        let release = "/api/keyboard/release";
+        let view = v2(get, None, 200).await;
+        let base = |v: &Value| json!({"revision":v["revision"],"generation":v["generation"]});
+        assert_eq!(view["config"]["keyboard_output"]["enabled"], false);
+        let mut body = json!({"format":"midi_v6","base":base(&view),"config":view["config"],"secret":{"action":"keep"}});
+        v2(apply, Some(body.to_string()), 200).await;
+        let original = fs::read(&file).unwrap();
+        assert!(!String::from_utf8_lossy(&original).contains("keyboard_output"));
+        let old = v2(get, None, 200).await;
+        body["base"] = base(&old);
+        let backup = dir.join(format!(
+            "config.pre-keyboard.{}.bak",
+            old["revision"].as_str().unwrap()
+        ));
+        assert!(!backup.exists());
+        body["config"]["chains"] = json!([{"id":uuid::Uuid::new_v4(),"name":"output","retrigger":"ignore","actions":[{"kind":"keyboard","message":"key_down","usage":4,"modifiers":1}]}]);
+        let mut missing = body.clone();
+        missing["config"]
+            .as_object_mut()
+            .unwrap()
+            .remove("keyboard_output");
+        v2(apply, Some(missing.to_string()), 400).await;
+        call_with(&app, apply, Some(missing.to_string()), 400, true).await;
+        fs::write(&backup, b"collision").unwrap();
+        v2(apply, Some(body.to_string()), 500).await;
+        assert_eq!(fs::read(&file).unwrap(), original);
+        fs::remove_file(&backup).unwrap();
+        v2(apply, Some(body.to_string()), 200).await;
+        assert_eq!(fs::read(&backup).unwrap(), original);
+        call_with(&app, get, None, 400, true).await;
+        call_with(
+            &app,
+            "/api/keyboard/capture",
+            Some(r#"{"action":"begin","generation":3}"#.into()),
+            400,
+            true,
+        )
+        .await;
+        let current = v2(get, None, 200).await;
+        body["base"] = base(&current);
+        body["config"]["keyboard_output"]["enabled"] = json!(true);
+        v2(apply, Some(body.to_string()), 400).await;
+        body["confirm_keyboard"] = json!(true);
+        body["config"]["triggers"] = json!([{"id":uuid::Uuid::new_v4(),"name":"key","enabled":true,
+          "chain_id":body["config"]["chains"][0]["id"],"match":{"mode":"keyboard","key":"F13","modifiers":[]}}]);
+        status
+            .keyboard
+            .deny_prepare
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let failed = v2(apply, Some(body.to_string()), 409).await;
+        assert_eq!(failed["saved"], true);
+        let pending = v2(get, None, 200).await;
+        assert_eq!(pending["generation"], current["generation"]);
+        assert_eq!(pending["applied"]["keyboard_output"]["enabled"], false);
+        assert_eq!(pending["config"]["keyboard_output"]["enabled"], true);
+        assert_eq!(status.keyboard.snapshot()["output"]["enabled"], false);
+        let retry = "/api/config/reapply";
+        let mut again = json!({"format":"midi_v6","base":base(&pending)});
+        v2(retry, Some(again.to_string()), 400).await;
+        again["confirm_keyboard"] = json!(true);
+        v2(retry, Some(again.to_string()), 200).await;
+        assert_eq!(status.keyboard.snapshot()["output"]["enabled"], true);
+        v2(release, Some(r#"{"usage":4}"#.into()), 400).await;
+        v2(release, Some("{}".into()), 202).await;
+        let current = v2(get, None, 200).await;
+        body["base"] = base(&current);
+        body["config"] = view["config"].clone();
+        v2(apply, Some(body.to_string()), 200).await;
+        assert_eq!(status.keyboard.snapshot()["output"]["enabled"], false);
+        assert_eq!(fs::read(&file).unwrap(), original);
+        call_with(&app, get, None, 200, true).await;
+        exit.send_replace(true);
+    };
+    let (result, ()) = timeout(Duration::from_secs(12), async {
+        tokio::join!(core, client)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[tokio::test]

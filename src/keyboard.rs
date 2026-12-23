@@ -40,6 +40,7 @@ struct Gate {
     watch: Arc<output::Watch>,
     output: Mutex<Option<output::Output>>,
     fenced: AtomicBool,
+    retiring: AtomicBool,
     session_change: AtomicBool,
     unavailable: AtomicBool,
     failed: AtomicBool,
@@ -63,6 +64,10 @@ impl Gate {
 
 #[derive(Default)]
 struct Control {
+    next_allowed: bool,
+    allowed: bool,
+    release: Option<(output::Receipt, Instant)>,
+    release_state: &'static str,
     output_next: bool,
     reset: Option<coordination::Reset>,
     active: Option<Arc<Table>>,
@@ -100,6 +105,7 @@ impl Keyboard {
                 watch: Arc::default(),
                 output: Mutex::default(),
                 fenced: AtomicBool::new(false),
+                retiring: AtomicBool::new(false),
                 session_change: AtomicBool::new(false),
                 unavailable: AtomicBool::new(false),
                 failed: AtomicBool::new(false),
@@ -161,6 +167,7 @@ impl Keyboard {
             }
             c.next = next;
             c.output_next = coordination::needs_output(cfg);
+            c.next_allowed = cfg.config().keyboard_output.enabled;
             #[cfg(test)]
             if c.next.is_some() && self.deny_prepare.swap(false, SeqCst) {
                 return Err(io::Error::other("Keyboard test refusal"));
@@ -247,6 +254,9 @@ impl Keyboard {
             task.abort();
         }
         c.active = c.next.take();
+        c.release = None;
+        c.release_state = "idle";
+        c.allowed = c.next_allowed;
         if c.output_next && !self.simulated() {
             let mut slot = self.gate.output.lock().unwrap();
             if slot.is_none() {
@@ -341,7 +351,20 @@ impl Keyboard {
         } else {
             "registered"
         };
+        let slot = self.gate.output.lock().unwrap();
+        let release = if slot.as_ref().is_some_and(output::Output::fault) && c.release.is_none() {
+            "unconfirmed"
+        } else if c.reset.is_some() {
+            "releasing"
+        } else if c.release_state.is_empty() {
+            "idle"
+        } else {
+            c.release_state
+        };
         json!({"state":state,"count":c.active.as_ref().map_or(0,|t|t.count),
+            "output":{"enabled":c.allowed,"held":slot.as_ref().map_or(0,output::Output::held),"release":release,
+            "generation":c.generation,"detail":slot.as_ref().map(output::Output::diagnostic),
+            "ready":self.gate.ready()&&slot.as_ref().is_some_and(|o|!o.paused()&&!o.fault())},
             "saturated":self.gate.saturated.load(SeqCst)})
     }
     pub async fn shutdown(&self, deadline: Instant) -> bool {

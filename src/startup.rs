@@ -19,7 +19,7 @@ pub enum Request {
         reply: tokio::sync::oneshot::Sender<io::Result<()>>,
     },
     Apply {
-        keyboard_v1: bool,
+        capability: crate::config::key_output::Capability,
         base_generation: u64,
         revision: String,
         // None means reapply exactly the file inspected by the editor.
@@ -338,6 +338,7 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
             })
         }
         cfg.keyboard.is_none()
+            && !cfg.keyboard_output.enabled
             && cfg.midi == Default::default()
             && cfg.obs == Default::default()
             && !cfg

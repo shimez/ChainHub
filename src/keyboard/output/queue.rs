@@ -22,6 +22,10 @@ struct Finish {
 }
 #[derive(Default)]
 struct Queue {
+    remaining: usize,
+    attempts: u64,
+    last_error: Option<&'static str>,
+    last_request: Option<(u64, u64)>,
     jobs: VecDeque<Job>,
     finishing: VecDeque<Finish>,
     clear: Vec<Reply>,
@@ -87,16 +91,47 @@ impl Output {
         let handle = thread::Builder::new()
             .name("ChainHub keyboard output".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    Pump::new(driver).run(&shared)
-                }));
+                let mut pump = Pump::new(driver);
+                let result = loop {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        pump.run(&shared)
+                    })) {
+                        Ok(ok) => break ok,
+                        Err(_) => {
+                            // Keep the physical ledger on this worker. Only an explicit
+                            // clear and resynchronization can reopen admission.
+                            shared.q.clear_poison();
+                            pump.fail(&shared);
+                            pump.ledger.0.clear();
+                            let recovered =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    pump.driver.trim(&[])
+                                }))
+                                .is_ok_and(|v| v.is_ok());
+                            let mut q = shared.q.lock().unwrap();
+                            q.last_error = Some("worker_panic");
+                            q.remaining = pump.driver.remaining();
+                            q.attempts = pump.driver.up_attempts;
+                            q.active = None;
+                            q.busy = None;
+                            q.owners.clear();
+                            if recovered {
+                                q.held = 0
+                            }
+                            if q.exit {
+                                break recovered;
+                            }
+                            shared.wake.notify_one();
+                        }
+                    }
+                };
                 let mut q = shared.q.lock().unwrap();
                 q.closed = true;
                 q.jobs.clear();
                 q.finishing.clear();
                 q.clear.clear();
                 shared.wake.notify_one();
-                result.unwrap_or(false)
+                result
             })?;
         Ok(Self {
             inner,
@@ -169,6 +204,12 @@ impl Output {
         Some(rx)
     }
     pub fn clear(&self, pause: bool) -> Result<Receipt> {
+        self.enqueue_clear(pause, false)
+    }
+    pub fn emergency(&self) -> Result<Receipt> {
+        self.enqueue_clear(false, true)
+    }
+    fn enqueue_clear(&self, pause: bool, emergency: bool) -> Result<Receipt> {
         let mut q = self.inner.q.lock().unwrap();
         if q.exit {
             return Err(Error::Closed);
@@ -176,7 +217,7 @@ impl Output {
         if pause {
             q.paused = true
         }
-        if q.clear.len() >= 32 + usize::from(pause) {
+        if q.clear.len() >= 32 + usize::from(pause || emergency) + usize::from(pause) {
             return Err(Error::QueueFull);
         }
         q.epoch = q.epoch.checked_add(1).ok_or(Error::Closed)?;
@@ -218,12 +259,21 @@ impl Output {
     pub fn fault(&self) -> bool {
         self.inner.q.lock().unwrap().closed
     }
+    pub fn held(&self) -> usize {
+        self.inner.q.lock().unwrap().held
+    }
+    pub fn diagnostic(&self) -> serde_json::Value {
+        let q = self.inner.q.lock().unwrap();
+        serde_json::json!({"remaining":q.remaining,"up_attempts":q.attempts,"last_error":q.last_error,
+          "request":q.last_request.map(|p|p.0),"run":q.last_request.map(|p|p.1),"busy":q.busy.is_some()})
+    }
     pub fn deadline(&self) -> Option<Instant> {
         self.inner.q.lock().unwrap().busy
     }
     pub fn check_timeout(&self, now: Instant) {
         let mut q = self.inner.q.lock().unwrap();
         if q.busy.is_some_and(|at| at <= now) {
+            q.last_error = Some("timeout");
             q.busy = None;
             q.closed = true;
             q.paused = true;
@@ -280,6 +330,8 @@ impl<D: Device> Pump<D> {
     }
     fn commit(&mut self, s: &Inner) {
         let mut q = s.q.lock().unwrap();
+        q.remaining = self.driver.remaining();
+        q.attempts = self.driver.up_attempts;
         q.held = self.ledger.0.len();
         q.owners = self.ledger.0.values().map(|h| h.id.root).collect();
         q.active = None;
@@ -303,6 +355,7 @@ impl<D: Device> Pump<D> {
     }
     fn fail(&mut self, s: &Inner) {
         let mut q = s.q.lock().unwrap();
+        q.last_error = Some("release_unconfirmed");
         q.closed = true;
         q.paused = true;
         for job in q.jobs.drain(..) {
@@ -315,6 +368,7 @@ impl<D: Device> Pump<D> {
     }
     fn job(&mut self, s: &Inner, j: Job) {
         if self.driver.focus_changed() {
+            s.q.lock().unwrap().last_error = Some("foreground_changed");
             self.ledger.0.clear();
             let result = self.driver.trim(&[]);
             if result.is_err() {
@@ -360,6 +414,18 @@ impl<D: Device> Pump<D> {
                 self.ledger = next
             }
             Err(e) => {
+                s.q.lock().unwrap().last_error = Some(match e {
+                    Error::Conflict => "conflict",
+                    Error::Rejected => "send_rejected",
+                    Error::Stale => "stale",
+                    Error::Capacity => "capacity",
+                    Error::Collision => "collision",
+                    Error::Reserved => "reserved",
+                    Error::Unconfirmed => "release_unconfirmed",
+                    Error::Invalid => "invalid",
+                    Error::QueueFull => "queue_full",
+                    Error::Closed => "closed",
+                });
                 let lost = self
                     .ledger
                     .keys()
@@ -388,7 +454,7 @@ impl<D: Device> Pump<D> {
         self.commit(s);
         s.post(j.reply, result)
     }
-    fn run(mut self, s: &Inner) -> bool {
+    fn run(&mut self, s: &Inner) -> bool {
         loop {
             let mut q = s.q.lock().unwrap();
             if q.exit {
@@ -467,6 +533,7 @@ impl<D: Device> Pump<D> {
                 {
                     s.begin(&mut q);
                     q.active = Some(j.id.root);
+                    q.last_request = Some((j.id.request, j.id.root.serial));
                     drop(q);
                     self.job(s, j);
                     continue;

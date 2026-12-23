@@ -127,8 +127,14 @@ pub(super) fn save(
         Ok(f)
     };
     let descriptor = security(&check()?)?;
-    let backup = if old.model.legacy {
-        let bak = dir.join(format!("config.pre-4.1.{}.bak", old.revision));
+    let mut backups = vec![];
+    let first_output =
+        !old.model.raw.requires_keyboard_v2() && Model::disk(next)?.raw.requires_keyboard_v2();
+    for (needed, label) in [(old.model.legacy, "4.1"), (first_output, "keyboard")] {
+        if !needed {
+            continue;
+        }
+        let bak = dir.join(format!("config.pre-{label}.{}.bak", old.revision));
         let mut f = match open(&bak, true) {
             Ok(mut f) => {
                 same(&f, &descriptor)?;
@@ -159,10 +165,8 @@ pub(super) fn save(
             return Err(Error::Save);
         }
         same(&f, &descriptor)?;
-        Some(f)
-    } else {
-        None
-    };
+        backups.push(f)
+    }
     let revision = startup::revision(next)?;
     let tmp = dir.join(format!("{}.tmp", Uuid::new_v4()));
     let mut file = open(&tmp, true)?;
@@ -171,7 +175,7 @@ pub(super) fn save(
         file.write_all(next)?;
         file.sync_all()?;
         drop(file);
-        if let Some(bak) = backup.as_ref() {
+        for bak in &backups {
             same(bak, &descriptor)?
         }
         #[cfg(test)]
