@@ -10,7 +10,7 @@ ChainHubは、Windowsの通知領域に常駐する軽量なオープンソー�
 
 「何をするか」を **Action Chain** にまとめ、「いつ実行するか」を **Trigger** で決めます。同じ手順をMIDIパッドとキーボードのどちらからでも呼び出せます。
 
-![OSC・Keyboard・MIDI入力からTriggerを経てAction Chainを起動。出力はOSC・OBS・Keyboard・MIDI。MIDI転送は別経路](docs/assets/flow.svg)
+![OSC・Keyboard・MIDI入力からTriggerを経てAction Chainを起動。出力はOSC・OBS・Keyboard・MIDI。MIDI転送は別経路](docs/assets/flow-ja.svg)
 
 ## 主な特徴
 
