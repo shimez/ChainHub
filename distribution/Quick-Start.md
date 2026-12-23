@@ -150,6 +150,15 @@ This is how ChainHub lets you combine several actions and execute them from a si
 2. On the receiving PC, choose **Import** below the list and open the `.chainhub.json` file. Reassign individual MIDI outputs, confirm OSC overrides and review OBS actions and input arguments.
 3. Choose **Add**. The copies are independent and unsaved. Duplicate names get a number such as `(2)`. Triggers, device registrations and connection settings are excluded. Set up a Trigger if needed, then choose **Save and apply**.
 
+### Send a key to the active app
+
+1. In **Action Chains**, add **Keyboard**. Choose **Key Down/Up**, a shortcut your app accepts, and a hold time (for example, 50 ms). JIS and ASCII only change the labels.
+2. Check which triggers can start the chain. **All Interfaces** allows OSC from the network to trigger keystrokes. Keep **Local Only** unless you need remote control.
+3. Under **Settings → Keyboard**, select **Allow keyboard output**, save and apply, then confirm. Output starts off. Permission survives restarts, so review later edits and imports before saving. Importing a chain never grants permission.
+4. Activate the intended app before triggering the chain. **Key Down** can stay held after the chain ends. Pair it with **Key Up**. Use **Release All Keys** in the tray for emergency release. Chains can press keys again.
+
+Before upgrading, keep a copy of `%LOCALAPPDATA%\ChainHub`. Version 1.1.1 and earlier cannot load settings containing Keyboard actions or enabled output. To roll back, exit ChainHub and restore your previous settings.
+
 ## 9. Stop or Exit ChainHub
 
 Right-click the ChainHub system tray icon to access the following options:
@@ -158,7 +167,8 @@ Right-click the ChainHub system tray icon to access the following options:
 |---|---|
 | Open WebUI | Open the configuration interface |
 | Status Details | View the current operating status |
-| Stop All Chains | Stop all running Action Chains |
+| Release All Keys | Release keys held by ChainHub and let chains continue |
+| Stop All Chains | Stop all running Action Chains and release held keys |
 | Exit | Quit ChainHub |
 
 ChainHub continues running even after you close your browser.

@@ -137,7 +137,8 @@ Confirm that **Saved and applied** is displayed before testing your configuratio
 | Wait | Wait for a specified duration |
 | Loop | Repeat the enclosed actions a specified number of times |
 | Call Chain | Call another Action Chain |
-| Stop All Chains | Stop all other running sequences |
+| Keyboard | Send a key combination, control media or release keys |
+| Stop Other Chains | Stop other sequences and release all keys held by ChainHub |
 
 Actions are executed from top to bottom. Drag actions or use the arrows to reorder them, and duplicate similar actions to reuse their settings. Before deleting a chain, change or remove all triggers and Call Chain actions that reference it, including disabled triggers.
 
@@ -203,13 +204,13 @@ Ignore also retains the original input values. Restart ends the entire current s
 
 This setting applies to the chain started directly by a trigger. The retrigger setting of a chain called through Call Chain is not used. Sequences started by separate triggers may run concurrently, and their relative order is not guaranteed.
 
-### 3.6 Stop All Chains
+### 3.6 Stop Other Chains
 
-When added as an action, **Stop All Chains** stops all other running Action Chains. The chain executing this action does not stop; it continues with its next action.
+**Stop Other Chains** stops other running chains. ChainHub releases all keys it holds, including those held by the current chain. Once release and keyboard synchronization succeed, the current chain continues.
 
-If Stop All Chains is used inside a chain called through Call Chain, the entire calling sequence, including the caller, continues running.
+Inside a called chain, the caller also continues.
 
-Selecting **Stop All Chains** from the system tray menu instead stops all running Action Chains.
+**Stop All Chains** in the system tray stops every chain and releases all keys held by ChainHub.
 
 Stopping a chain does not undo OSC or MIDI messages that have already been sent or OBS operations that have already been performed.
 
@@ -231,7 +232,7 @@ Check the root and total count, then choose **Export** to download. This include
 
 ![A single chain will be added as Fade (2)](assets/1.1.0/simple-en.png)
 
-In this example, `Opening` calls `Lights` twice. Both chains are added together. Expand **Actions** and the sections below it to check what will run, including any Stop All Chains action.
+In this example, `Opening` calls `Lights` twice. Both chains are added together. Expand **Actions** to check what will run, including any Stop Other Chains action.
 
 ![Opening and its dependency Lights before assignment](assets/1.1.0/show-en.png)
 
@@ -256,7 +257,7 @@ In this example, `Opening` calls `Lights` twice. Both chains are added together.
 5. Check **Enable this Trigger**.
 6. Save and apply your changes.
 
-There is no global Keyboard enable setting. Manage hotkeys by enabling or disabling individual triggers. A Keyboard trigger created by adding, duplicating, or changing the type of a trigger is disabled by default. Enable only the triggers you intend to use.
+Keyboard output permission is separate from hotkeys. New, duplicated or converted Keyboard triggers start disabled. Enable only the triggers you intend to use.
 
 ChainHub monitors keyboard input only while at least one enabled Keyboard trigger is present. Monitoring stops when all Keyboard triggers are disabled.
 
@@ -272,7 +273,7 @@ ChainHub monitors keyboard input only while at least one enabled Keyboard trigge
 4. Click **Confirm**.
 5. Check whether the trigger is enabled, then save and apply your changes.
 
-During capture, only the starting of chains from Keyboard triggers is temporarily suspended. Other triggers and normal keyboard input remain available. You can cancel capture or interrupt it by moving focus away. If a key cannot be captured, select it manually.
+Release held keys before capture. Capture temporarily suspends Keyboard triggers and blocks keyboard output. Other triggers and normal typing remain available. Cancel or move focus away to interrupt capture. You can also select keys manually.
 
 ![Capture hotkey dialog waiting for a key combination](assets/1.0.0/G02-en.png)
 
@@ -305,6 +306,32 @@ A hotkey may match while you are entering a password. Avoid single letter keys, 
 Hotkeys may not work in certain situations because of OS or application shortcut handling, differences in privileges, the lock screen, secure desktops, or recovery from Modern Standby. If a hotkey does not respond, release all keys and check the detailed Keyboard diagnostics in Diagnostics. If needed, disable the trigger and apply the configuration, then enable it again and apply, or restart ChainHub.
 
 ChainHub does not record normal input or send unmatched keystrokes externally. Key information is not passed to Action Chains as input arguments.
+
+### 4.5 Keyboard output
+
+Add **Keyboard** to a chain. For a single press, try **Key Down/Up** with a key the target app recognizes. Windows sends input to the active app at the time of each event. A focus change can redirect input. ChainHub's own keystrokes do not start Keyboard triggers.
+
+![A 50 ms F13 press](assets/1.2.0/keyboard-en.png)
+
+| Operation | What happens |
+|---|---|
+| Key Down/Up | Press and release. The next action waits for release. Set 0–86,400,000 ms; 0 adds no delay. |
+| Key Down | Hold the key and modifiers, even after the chain finishes. |
+| Key Up | Release the specified held key, including one held by another chain. |
+| Consumer Control | Send one volume, mute or playback command to Windows. The media session determines its target. |
+| Release All | Release all keys held by ChainHub. Chains can press keys again. |
+
+**Permission.** In **Settings → Keyboard**, select **Allow keyboard output**, save and apply, then check the permission box. Output starts off. Sending while off stops that sequence. Permission persists across restarts. Review triggers and called chains before saving later edits: there is no repeat consent prompt. With OSC **All Interfaces**, network messages can trigger shortcuts. Prefer **Local Only**.
+
+![First save with keyboard output enabled](assets/1.2.0/permission-en.png)
+
+**Keys and layout.** See [supported keys](keyboard-keys.md). English defaults to ASCII and Japanese to JIS. A manual choice overrides language changes across actions, restarts and browsers for this Windows user. Reload other tabs to see it. The labels do not change the sent key, Windows layout, IME or Num Lock. F13–F24, media commands and simulated input may be ignored, especially by elevated apps. Ctrl+Alt+Delete, Win+L and Win+U are blocked.
+
+**Recovery.** Up to six main keys can be held across chains. A shared modifier stays down until its last key is released and can affect other typing. Avoid pressing the same physical keys. Use **Emergency key release** in Settings or **Release All Keys** in the tray. To stop further actions, use **Stop All Chains**. If release is unconfirmed, release physical keys, check the status and retry. Forced termination cannot guarantee release. At Trial expiry, holds from completed chains are released; running chains continue and release remaining keys when they finish.
+
+**Sharing and rollback.** Export uses JSON v2 if any reachable action is Keyboard, including inside loops or called chains. Otherwise it uses v1. Import leaves permission unchanged. Check the actions before adding triggers, especially if output is already on.
+
+Version 1.1.1 and earlier cannot load settings with output enabled or any Keyboard action. Before the first such save, ChainHub backs up the previous configuration. Exit ChainHub, keep a separate copy of `%LOCALAPPDATA%\ChainHub`, then copy the appropriate `config.pre-keyboard.<revision>.bak` to `config.json` in that folder before starting the older version. Later edits will be absent. Older versions may reject `ui-preferences.json` with a layout choice. Set it aside and select the language again.
 
 ## 5. OSC
 
@@ -669,7 +696,8 @@ If a configuration conflict occurs, make a note of your edits before using **Fet
 | Reload Configuration | Reload and apply the saved configuration |
 | Open Configuration Folder | Open the configuration folder |
 | Open Log Folder | Open the log folder |
-| Stop All Chains | Stop all running Action Chains |
+| Release All Keys | Release held keys without stopping chains |
+| Stop All Chains | Stop all running Action Chains and release held keys |
 | Exit | Quit ChainHub |
 
 When the configuration is applied using Reload Configuration, running chains stop.
@@ -698,7 +726,7 @@ Windows may delay or disable the startup operation. Remove the registration befo
 | File or folder | Purpose |
 |---|---|
 | config.json | Action Chains, triggers, and other settings |
-| ui-preferences.json | WebUI language preference |
+| ui-preferences.json | WebUI language and key labels |
 | loopback-management.json | Virtual MIDI port management records |
 | logs/ | Operational logs |
 

@@ -16,6 +16,7 @@ Automate streaming workflows, integrate with VRChat, and connect MIDI controller
 
 - **Action Chains** — Combine multiple actions into reusable sequences.
 - **Triggers** — Start Action Chains from OSC, MIDI, or global keyboard shortcuts.
+- **Keyboard output** — Send a shortcut to the active app, hold or release keys, or adjust volume and media playback. [Enable output in Settings](docs/user-guide.md#45-keyboard-output) only after reviewing your triggers. Output is off by default.
 - **OBS WebSocket** — Control scenes, audio levels, streaming, recording, and more.
 - **MIDI Pass Through** — Forward MIDI messages independently of Action Chain execution.
 - **Flexible Execution** — Use Wait, Loop, Call Chain, and input value conversions.
@@ -108,6 +109,7 @@ See the [Quick Start](distribution/Quick-Start.md) for detailed instructions.
 |---|---|---|
 | Action Chains | Yes | Yes |
 | OSC, MIDI, and Keyboard Triggers | Yes | Yes |
+| Keyboard output and emergency key release | Yes | Yes |
 | OBS WebSocket | Yes | Yes |
 | MIDI Pass Through | Yes | Yes |
 | Japanese and English WebUI | Yes | Yes |
@@ -139,7 +141,8 @@ For MIDI, we used separate instrumented builds with keyboard monitoring off and 
 
 - [Quick Start](distribution/Quick-Start.md)
 - [User Guide](docs/user-guide.md)
-- [Action Chain JSON format v1 (Japanese)](docs/chain-file-v1.md)
+- [Keyboard output: supported keys](docs/keyboard-keys.md)
+- [Action Chain JSON formats v1 and v2](docs/chain-file.md)
 - [Changelog](CHANGELOG.md)
 
 ## Building from Source

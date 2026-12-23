@@ -1,4 +1,22 @@
-# ChainHub Action Chain JSON 交換形式 v1
+# ChainHub Action Chain JSON 交換形式 v1・v2
+
+[English](chain-file.md) · [対応キー](keyboard-keys.ja.md)
+
+起点と、Loop内を含むすべての呼び出し先に `keyboard` が1件でもあればv2、なければv1です。全解除だけでもv2です。無関係なChainや出力許可は判定に含みません。版と内容が一致しないファイルは全体を拒否します。1.1.1以前はv2を読めません。取込時に出力許可は変更されません。
+
+## Keyboard Action（v2のみ）
+
+`kind` は `keyboard`。以下の各行のキーだけを追加します。数値は固定整数です。
+
+|`message`|追加フィールド|
+|---|---|
+|`key_down`|`usage`, `modifiers`|
+|`key_up`|`usage`|
+|`key_down_up`|`usage`, `modifiers`, `hold_ms`（0～86,400,000）|
+|`consumer`|`usage`（Consumerページ0C）|
+|`release_all`|なし|
+
+キー操作の `usage` はページ07の対応番号です。`modifiers` は0～255、下位ビットから左Ctrl・Shift・Alt・Win、右Ctrl・Shift・Alt・Winです。禁止組み合わせは不可。例：`{"kind":"keyboard","message":"key_down_up","usage":104,"modifiers":0,"hold_ms":50}`。表示配列は含めません。以下の共通構造・上限は両版に適用します。
 
 `.chainhub.json` は、1件の起点から呼び出す処理をまとめて移すためのファイルです。通常の `config.json`（設定Schema Version 1）とは別の形式です。Trigger、Settings、MIDI登録・端点識別情報・転送、OBS接続・認証情報は収録しません。Chain名、出力の表示名、送信先、対象名、引数の文字列は共有されます。操作は[利用ガイド](user-guide.ja.md#37-action-chainを共有する)を参照してください。
 
@@ -9,7 +27,7 @@ UTF-8のJSONオブジェクトを1件だけ格納します。出力はBOMなし�
 |キー|型・意味|
 |---|---|
 |`format`|文字列 `chainhub.action-chains`|
-|`format_version`|整数トークン `1`。`1.0` や文字列は不可|
+|`format_version`|整数トークン `1` または `2`。`1.0` や文字列は不可|
 |`product_version`|作成製品の版を表す文字列。ピリオドで区切ったASCII数字3組、各1～10桁、単独の0を除き先頭ゼロ不可。形式の互換判定には使わない|
 |`root_chain_id`|起点のChain ID。配列の先頭かどうかで判定しない|
 |`chains`|1～128件。各要素は `id`、`name`、`retrigger`（`ignore` または `restart`）、`actions`（実行順の配列、空も可）|
@@ -24,7 +42,7 @@ IDはファイル内だけで有効な小文字ハイフン付きUUID（8-4-4-4-
 |`kind`|追加キー|
 |---|---|
 |`wait`|`duration_ms`: V、Int32で1～3,600,000 ms|
-|`stop_all_chains`|なし|
+|`stop_all_chains`|なし。画面上は「他のChainを停止」。発行元は全自製キーの解除・再同期後に続行|
 |`loop`|`count`: V、Int32で1～10,000。`actions`: 空でないAction配列。反復回数分の複製はしない|
 |`call_chain`|`chain_id`: 同じファイルのChain ID。Loop内も同じ|
 |`osc`|`address`: `/` で始まる文字列。`arguments`: Vの配列。任意の `destination_override` は `ip`（IPv4文字列）と `port`（整数1～65535）。省略時は受け手の既定。Addressと固定文字列引数にNUL不可|

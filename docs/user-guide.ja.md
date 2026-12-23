@@ -137,7 +137,8 @@ WebUI右上の地球儀アイコンから日本語またはEnglishを選択し�
 | Wait | 指定時間だけ待機する |
 | Loop | 内側の処理を指定回数繰り返す |
 | Call Chain | 別のAction Chainを呼び出す |
-| Stop All Chains | 自分以外の実行中の処理を停止する |
+| Keyboard | キー送信、音量・メディア操作、保持キーの解除 |
+| 他のChainを停止 | 他の実行を停止し、ChainHubの保持キーをすべて解除する |
 
 Actionは上から順番に実行されます。ドラッグや矢印で並べ替えたり、似た処理を複製したりできます。Chainを削除する場合は、無効なTriggerも含め、そのChainを参照しているTriggerやCall Chainを変更するか削除してください。
 
@@ -203,13 +204,13 @@ Ignoreでは最初の入力値も維持します。Restartでは呼び出したC
 
 この設定はTriggerから直接開始したChainに適用されます。Call Chainで呼び出した先の再実行設定は使用されません。別々のTriggerから開始した処理は並行して実行されることがあり、処理同士の順序は保証されません。
 
-### 3.6 Stop All Chains
+### 3.6 他のChainを停止
 
-Actionとして追加した **Stop All Chains** は、実行中の他のAction Chainをすべて停止します。このActionを実行したChainは停止せず、次のActionへ進みます。
+Actionの **他のChainを停止** は、他の実行を停止します。実行元の分も含めてChainHubが保持するキーをすべて解除し、キーボードの再同期に成功すると、実行元は次のActionへ進みます。
 
 Call Chainで呼び出されたChain内で実行した場合も、呼び出し元を含む一連の処理は継続します。
 
-タスクトレイの **Stop All Chains** は、実行中のすべてのAction Chainを停止します。
+タスクトレイの **Stop All Chains** は、実行中のすべてのAction Chainを停止し、ChainHubの保持キーをすべて解除します。
 
 停止しても、それまでに送信されたOSC・MIDIメッセージやOBSの操作は取り消されません。
 
@@ -231,7 +232,7 @@ Full EditionとTrial Editionで同じ `.chainhub.json` を使えます。Trial�
 
 ![単独のChainをFade (2)として追加する例](assets/1.1.0/simple-ja.png)
 
-次の例では `Opening` が `Lights` を2か所から呼び出します。2件は一緒に追加されます。**Actions** やその下の詳細を開き、Stop All Chainsなど実行時に影響する操作を確認します。
+次の例では `Opening` が `Lights` を2か所から呼び出します。2件は一緒に追加されます。**Actions** やその下の詳細を開き、「他のChainを停止」など実行時に影響する操作を確認します。
 
 ![割り当て前のOpeningと呼び出し先Lights](assets/1.1.0/show-ja.png)
 
@@ -256,7 +257,7 @@ Full EditionとTrial Editionで同じ `.chainhub.json` を使えます。Trial�
 5. **このTriggerを有効にする** にチェックを入れます。
 6. 保存・適用します。
 
-Keyboardには全体を有効にする設定はありません。個別Triggerの有効・無効によって使用するホットキーを管理します。新規作成・複製・種別変更でKeyboard Triggerを作ったときは無効になっているため、必要な登録だけ有効にしてください。
+ホットキーは出力許可とは独立して、Triggerごとに管理します。新規作成・複製・種別変更でKeyboard Triggerを作ったときは無効になっているため、必要な登録だけ有効にしてください。
 
 有効なKeyboard Triggerがある場合だけ監視を行い、すべて無効にすると監視を終了します。
 
@@ -272,7 +273,7 @@ Keyboardには全体を有効にする設定はありません。個別Trigger�
 4. **決定** を押します。
 5. Triggerの有効状態を確認して保存・適用します。
 
-登録中はKeyboard Triggerによる起動だけが一時停止します。他のTriggerや通常のキー入力は使用できます。取消やフォーカス移動で登録を中断できます。登録できないキーは手動で選択してください。
+保持キーを解除してから登録してください。登録中はKeyboard Triggerによる起動とキーボード出力を制限します。他のTriggerや通常のキー入力は使用できます。取消やフォーカス移動で登録を中断できます。登録できないキーは手動で選択してください。
 
 ![ホットキーの直接登録でキー入力を待つ画面](assets/1.0.0/G02-ja.png)
 
@@ -305,6 +306,32 @@ Keyboard Triggerは入力引数を持ちません。ホットキーから実行�
 OSや他のアプリによるショートカット処理、権限の違い、ロック画面やセキュア画面、Modern Standby復帰時などでは動作しない場合があります。反応しないときは全キーを離し、DiagnosticsのKeyboardの詳細診断を確認してください。必要に応じてTriggerを無効にして適用し、再度有効にして適用するか、ChainHubを再起動します。
 
 通常の入力内容や一致しなかったキーは記録・外部送信しません。キー情報はAction Chainの入力引数として渡されません。
+
+### 4.5 キーボード出力
+
+Action Chainに **Keyboard** を追加します。1回だけ押すには「キーを押して離す」を選び、対象アプリで認識できるキーを指定します。送信のたびに、その時点でアクティブなアプリが入力先になります。途中でアプリを切り替えると入力先も変わるので注意してください。ChainHub自身の送信でKeyboard Triggerが再発火することはありません。
+
+![F13を50 ms押して離す設定](assets/1.2.0/keyboard-ja.png)
+
+|操作|動作|
+|---|---|
+|キーを押して離す|解除してから次へ進みます。保持時間は0～86,400,000 ms。0は待ち時間を追加しません。|
+|キーを押す|Chainが終了しても主キーと修飾キーを押したままにします。|
+|キーを離す|指定した保持キーを離します。別のChainが押したキーも対象です。|
+|音量・メディア操作|音量、ミュート、再生などを1回操作します。対象はWindowsやメディアセッションが決めます。|
+|すべてのキーを解除|ChainHubの保持キーをすべて解除します。Chainは続行し、再び押すことがあります。|
+
+**許可するには**、**Settings → Keyboard** で「キーボード出力を許可する」を選び、「保存・適用」の確認欄にもチェックします。初期状態は無効で、無効のまま送信するとその実行は停止します。再起動後も許可は続き、以後の編集で再同意は求められません。起点と呼び出し先も確認してください。OSCの **All Interfaces** ではネットワーク経由でキー操作が実行され得ます。通常は **Local Only** を使います。
+
+![キーボード出力の初回許可](assets/1.2.0/permission-ja.png)
+
+**配列と対応キー**は[一覧](keyboard-keys.ja.md)を参照してください。未選択時は日本語ならJIS、英語ならASCIIです。手動選択は言語変更後も優先され、同じWindows利用者の全Action・別ブラウザー・再起動後も共通です。開いている別画面は再読込してください。表示を変えても送信キー、Windows配列、IME、NumLockは変わりません。F13～F24やメディア操作、合成入力への対応はアプリや権限に依存します。Ctrl+Alt+Delete、Win+L、Win+Uは使えません。
+
+**解除と復旧**：全Chainで主キーを最大6個保持できます。共有する修飾キーは最後の主キーまで残り、他の入力にも作用します。同じ物理キーを同時に押さないでください。Settingsの「緊急キー解除」またはトレイの **Release All Keys** で解除します。後続の操作も止めるには **Stop All Chains** を使います。解除未確認の場合は物理キーを離し、状態を確認して解除を再試行してください。強制終了時の解除は保証できません。Trial満了時は完了済みの保持を解除し、実行中の分はその実行が終わると解除します。
+
+**共有と旧版への復元**：Loop内や呼び出し先を含めてKeyboard ActionがあればJSON v2、なければv1で書き出します。取込で許可は変わりません。すでに許可している場合は特に、起点を追加する前に操作内容を確認してください。
+
+Keyboard Actionがある設定、または出力を許可した設定は1.1.1以前で読めません。この状態へ変わる保存時に変更前の設定が退避されます。旧版へ戻すにはChainHubを終了し、`%LOCALAPPDATA%\ChainHub` を別にコピーしてから、同フォルダーの該当する `config.pre-keyboard.<revision>.bak` を `config.json` にコピーして旧版を起動します。退避後の編集は反映されません。表示配列を保存した `ui-preferences.json` は旧版で読めない場合があります。別に退避して表示言語を選び直してください。
 
 ## 5. OSC
 
@@ -669,7 +696,8 @@ Quick StartのVRChatジャンプと、OBSのシーン切替などを同じAction
 | Reload Configuration | 保存済み設定を再読み込み・適用する |
 | Open Configuration Folder | 設定フォルダーを開く |
 | Open Log Folder | ログフォルダーを開く |
-| Stop All Chains | すべての実行中のChainを停止する |
+| Release All Keys | Chainを止めずに保持キーを解除する |
+| Stop All Chains | すべての実行中のChainを停止し、保持キーを解除する |
 | Exit | ChainHubを終了する |
 
 Reload Configurationで設定が適用されると、実行中のChainは停止します。
@@ -698,7 +726,7 @@ Windowsによって起動が遅延または無効化される場合がありま�
 | ファイル・フォルダー | 用途 |
 |---|---|
 | config.json | Action Chain・Trigger・各種設定 |
-| ui-preferences.json | WebUIの表示言語設定 |
+| ui-preferences.json | WebUIの表示言語とキーの表示配列 |
 | loopback-management.json | 仮想MIDIポート管理記録 |
 | logs/ | 動作ログ |
 

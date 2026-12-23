@@ -16,6 +16,7 @@ OSC送信、MIDI送信、OBSの操作などを「Action Chain」として自由�
 
 - **Action Chain** — 複数の操作を自由に組み合わせて実行
 - **Triggers** — OSC・MIDI・グローバルホットキーからAction Chainを起動
+- **キーボード出力** — アクティブなアプリへのショートカット送信、キーの保持・解除、音量や再生の操作ができます。初期状態は無効です。起点を確認してから[設定で許可](docs/user-guide.ja.md#45-キーボード出力)してください。
 - **OBS WebSocket** — シーン切替、音量調整、配信・録画などを制御
 - **MIDI Pass Through** — Action Chainとは独立したMIDIメッセージの転送
 - **柔軟な実行制御** — Wait、Loop、Call Chain、入力値の変換に対応
@@ -108,6 +109,7 @@ Full Edition（有償）とTrial Edition（無償）は、それぞれ日本語�
 |---|---|---|
 | Action Chain | 対応 | 対応 |
 | OSC・MIDI・Keyboard Trigger | 対応 | 対応 |
+| キーボード出力・緊急キー解除 | 対応 | 対応 |
 | OBS WebSocket | 対応 | 対応 |
 | MIDI Pass Through | 対応 | 対応 |
 | 日本語・英語WebUI | 対応 | 対応 |
@@ -139,7 +141,8 @@ MIDIは別の計測用ビルドで、Keyboard監視を停止し、Windows標準L
 
 - [はじめに（Quick Start）](distribution/Quick-Start.ja.md)
 - [利用ガイド](docs/user-guide.ja.md)
-- [Action ChainのJSON交換形式 v1](docs/chain-file-v1.md)
+- [キーボード出力の対応キー](docs/keyboard-keys.ja.md)
+- [Action ChainのJSON交換形式 v1・v2](docs/chain-file-v1.md)
 - [変更履歴](CHANGELOG.md)
 
 ## ソースコードからのビルド
