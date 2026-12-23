@@ -28,7 +28,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 - Windows 11 (64-bit, x64)
 - Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-The 1.2.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it. [BOOTH](https://shimez.booth.pm/items/9451683) offers a free Trial Edition and a paid Full Edition.
+See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.2.1 executable is unsigned. Verify where it came from before running it.
 
 Before launching ChainHub, download and install the required runtime:
 
@@ -36,7 +36,7 @@ Before launching ChainHub, download and install the required runtime:
 
 You do not need to install the x86 or ARM64 versions in addition. If a compatible version is already installed, you can skip this step. If the runtime is missing or outdated, ChainHub may fail to start before its system tray icon appears.
 
-Installing the runtime may require administrator privileges, but ChainHub itself runs with standard user permissions. No development environment is required. ChainHub neither bundles nor automatically installs the runtime.
+Installing the runtime may require administrator privileges, but ChainHub itself runs with standard user permissions. You don't need development tools to run the executable. ChainHub neither bundles nor automatically installs the runtime.
 
 Reference: [Official Microsoft runtime information](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
@@ -48,7 +48,7 @@ Virtual port management requires compatible Windows MIDI Services and tools to b
 
 ### 1.3 Starting and Exiting ChainHub
 
-1. Extract the entire distribution ZIP file to a folder you intend to keep using.
+1. Locate `chainhub.exe` in the build output for your edition or extract the entire prebuilt ZIP. If you plan to start ChainHub at sign-in, choose a folder you intend to keep using.
 2. Run `chainhub.exe`.
 3. Right-click the Ch icon in the Windows system tray and select **Open WebUI**.
 
@@ -94,6 +94,7 @@ Settings contains the following categories.
 | OSC | OSC reception and destinations |
 | OBS | OBS WebSocket connection settings |
 | MIDI | Input and output devices, forwarding, and virtual MIDI ports |
+| Keyboard | Keyboard output permission, held keys and emergency release |
 | Diagnostics | Logs and detailed diagnostic information |
 
 Your edits are retained when switching between categories or tabs.
@@ -118,7 +119,7 @@ The system tray menu uses English labels.
 4. Select the target Action Chain and enable the trigger.
 5. Click **Save and apply** to apply your configuration.
 
-See the [Quick Start](../distribution/Quick-Start.md) for a 15-second timer that requires no external devices and a VRChat jump example.
+See the [Quick Start](../distribution/Quick-Start.md) for a chain that waits 15 seconds without using external devices and a VRChat jump example.
 
 ### 2.4 Saving and Applying Changes
 
@@ -161,7 +162,7 @@ The converted duration may not be displayed for an out-of-range value or a durat
 
 ![Wait displays 15000 ms as 15 seconds](assets/1.0.0/Q03-en.png)
 
-*A 15-second timer*
+*A 15-second wait*
 
 ### 3.3 Loop
 
@@ -217,9 +218,7 @@ Stopping a chain does not undo OSC or MIDI messages that have already been sent 
 
 ### 3.7 Share Action Chains
 
-Use the same `.chainhub.json` file in Full Edition and Trial Edition. You can edit and share chains after the Trial time limit, but the limit on starting new chains still applies.
-
-See [JSON formats and examples](chain-file.md). Any Keyboard action, even Release All inside a loop or a called chain, requires v2. Versions through 1.1.1 cannot read it. All other chains use v1.
+Export an Action Chain to a `.chainhub.json` file to keep a copy, reuse it on another PC or share it with someone else. Import a file you receive and adapt it to your setup.
 
 **Export.** Select the starting chain in **Action Chains**. Choose the up arrow (**Export**) just left of the trash icon. **Import** is below **Add Action Chain**.
 
@@ -229,7 +228,7 @@ Check the root and total count, then choose **Export** to download. This include
 
 ![Export confirmation for Fade with two Actions](assets/1.1.0/export-en.png)
 
-**Before sharing**, check the file for names, MIDI output labels, OSC addresses, explicit IP addresses and ports, OBS targets and argument values. Text you entered can contain private information. Triggers, device registrations, connection settings and credentials are excluded. Keep a separate backup of your configuration.
+**Before sharing**, check the file for names, MIDI output labels, OSC addresses, explicit IP addresses and ports, OBS targets and argument values. Text you entered can contain private information. Triggers, device registrations, connection settings, credentials and keyboard output permission are excluded. Keep a separate [backup of your full configuration](#105-updating-backing-up-and-restoring).
 
 **Import.** Select **Import** and open one file. Check the proposed names. If `Fade` already exists, the new copy may be called `Fade (2)`. Importing again creates another independent group. Calls point to the new copies.
 
@@ -247,6 +246,10 @@ In [this example](examples/show.chainhub.json), `Opening` calls `Lights` at two 
 ![Stage MIDI assigned to Lights and the OSC destination confirmed; MIDI is disabled in this example](assets/1.1.0/assign-en.png)
 
 **Finish.** Choose **Add** to select the new root. Nothing has been saved or started. Review the Actions, add a Trigger if needed, then choose **Save and apply**. This saves all pending edits across tabs. Cancel before adding to leave your edits intact.
+
+**Compatibility.** Both editions read the same files. Switching editions under the same Windows account requires no import. After the Trial time limit you can still edit and share chains, but new starts from triggers remain restricted.
+
+Any Keyboard action, even Release All inside a loop or a called chain, requires v2. Versions through 1.1.1 cannot read it. All other chains use v1. See [JSON formats and examples](chain-file.md).
 
 **If the file is rejected**, no chains are added. Use a ChainHub export, not `config.json`. For a broken reference, unsupported version or incomplete download, ask for a fresh export. For files over 512 KiB, export a smaller starting chain. Shorten names if numbering makes them too long. If communication fails, check that ChainHub is running and retry.
 
@@ -435,7 +438,7 @@ Automatic connection is used when a connected device can be uniquely identified 
 
 For manually connected devices, search for and select the port again after restarting ChainHub or disconnecting the device. Selecting the port again through **Edit registration** retains existing references from triggers and actions.
 
-If a registration from an older development version indicates that a port must be selected again, use the same procedure. Registrations that are not selected again can be saved in a dormant state. During the initial migration, the original configuration is backed up as `config.pre-4.1.*.bak`.
+Follow the same steps if prompted to select a port again on first use. Registrations that are not selected again can be saved in a dormant state. During the initial migration, the original configuration is backed up as `config.pre-4.1.*.bak`.
 
 ### 6.3 MIDI Trigger
 
@@ -751,16 +754,16 @@ You can open these locations from the system tray menu. We recommend using the W
 1. Select **Open Configuration Folder** to open the storage location.
 2. Quit ChainHub using **Exit**.
 3. Keep a backup of the old executable and configuration folder in a secure location.
-4. Extract the new ZIP file to a separate folder.
+4. Put the newly built `chainhub.exe` in a separate folder or extract the entire new distribution ZIP there.
 5. Launch the new executable and check your configuration, startup registration, and MIDI and OBS connection status.
 
 Run only one edition at a time.
 
 To roll back, exit ChainHub and restore the matching old executable and configuration. However, do not overwrite current virtual MIDI port management records with an outdated backup. If the management state or device identity is uncertain, check the actual port state before taking further action. Check your OBS credentials as well.
 
-If the global Keyboard setting in an older development version was disabled but individual Keyboard triggers were enabled, those individual triggers will be active in the current version. The old global switch is no longer used, so disable any triggers you do not need.
+If the global Keyboard setting in a previous configuration was disabled but individual Keyboard triggers were enabled, those individual triggers will be active in the current version. The old global switch is no longer used, so disable any triggers you do not need.
 
-For older development builds, use a backup that the target version can read. See [keyboard output and rollback](#45-keyboard-output) if you used that feature.
+If you used keyboard output, see [compatibility and rollback](#45-keyboard-output).
 
 ### 10.6 Troubleshooting
 

@@ -2,7 +2,9 @@
 
 [日本語](Quick-Start.ja.md) · [User Guide (online)](https://github.com/shimez/ChainHub/blob/main/docs/user-guide.md)
 
-[Get a prebuilt ZIP on BOOTH](https://shimez.booth.pm/items/9451683): Trial Edition is free and Full Edition is paid. Follow steps 1–7 for a 15-second timer. Leave keyboard output off for this test. Upgrading? Read step 11 first.
+In steps 1–7, you'll use a hotkey to start a chain that waits 15 seconds. You don't need external devices or keyboard output permission. Upgrading? Read step 11 first.
+
+If you don't have `chainhub.exe` yet, the [project overview on GitHub](https://github.com/shimez/ChainHub) explains how to build it yourself or get a prebuilt copy.
 
 ## 1. System Requirements and Prerequisites
 
@@ -23,11 +25,11 @@ If the runtime is missing or outdated, ChainHub may fail to start.
 
 Windows MIDI Services Tools are required only for managing virtual MIDI ports. You do not need them for normal use.
 
-The 1.2.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
+The prebuilt 1.2.1 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
 
 ## 2. Launch ChainHub
 
-1. Extract the downloaded ZIP file to a folder of your choice.
+1. If you built ChainHub yourself, open the output folder for your edition. If you have a prebuilt ZIP, extract the entire archive and open the resulting folder.
 2. Double-click `chainhub.exe`.
 3. The ChainHub icon will appear in the Windows system tray.
 4. Right-click the ChainHub icon and select **Open WebUI**.
@@ -40,7 +42,7 @@ If you cannot find the ChainHub icon, check the hidden icons in the system tray.
 
 Use the globe icon in the upper-right corner of the WebUI to switch between Japanese and English.
 
-Your language preference is retained for future sessions. Both editions and all browsers for this Windows user share your language and any key labels you select.
+Your language and any key labels you select persist across restarts and are shared by both editions and all browsers for this Windows user.
 
 The following instructions assume that English is selected.
 
@@ -72,8 +74,6 @@ Configure a keyboard shortcut to start your Action Chain.
 7. Check **Enable this Trigger**.
 
 In this example, Ctrl + Shift + F8 will start the Action Chain. Other apps still receive the shortcut. Pick a different combination if it conflicts.
-
-Keyboard shortcuts are also passed to other applications. Choose a key combination that does not conflict with your usual shortcuts.
 
 ## 6. Save and Apply Your Configuration
 
@@ -150,17 +150,19 @@ This is how ChainHub lets you combine several actions and execute them from a si
 
 *Note: If the chain is stopped midway, the final 0 may not be sent. If this happens, send 0 to `/input/Jump` to release the input.*
 
-### Share a chain between Full and Trial editions
+### Share an Action Chain
+
+Save a sequence as a file to keep for later, reuse on another PC or send to someone else. If someone sent you a file, start at step 2.
 
 1. In **Action Chains**, select a chain and choose **Export** to the left of the trash icon. Check the names, OSC destinations and arguments, then confirm the download. The file includes unsaved edits and all chains called through Call Chain, even inside loops.
-2. On the receiving PC, choose **Import** below the list and open the `.chainhub.json` file. Reassign individual MIDI outputs, confirm OSC overrides and review OBS actions and input arguments. For keyboard actions, review the keys and current permission and tick the acknowledgment box. Permission stays unchanged.
-3. Choose **Add**. The copies are independent and unsaved. Duplicate names get a number such as `(2)`. Triggers, device registrations and connection settings are excluded. Set up a Trigger if needed, then choose **Save and apply**.
+2. In **Action Chains**, choose **Import** below the list and open the `.chainhub.json` file. Reassign individual MIDI outputs, confirm OSC overrides and review OBS actions and input arguments. For keyboard actions, review the keys and current permission and tick the acknowledgment box.
+3. Choose **Add**. The copies are independent and unsaved. Duplicate names get a number such as `(2)`. Set up a Trigger if needed, then choose **Save and apply**.
 
-If the chain or any chain it calls contains a Keyboard action, the file uses v2 and the recipient needs 1.2.0 or later. Other files use v1.
+An export is not a full configuration backup. It excludes triggers, device registrations, connection settings and keyboard output permission. Import leaves local permission unchanged. If the chain or any chain it calls contains a Keyboard action, the file uses v2 and the recipient needs 1.2.0 or later. Other files use v1.
 
 ### Send a key to the active app
 
-1. In **Action Chains**, add **Keyboard**. Choose **Key Down/Up**, a main key and any modifiers your app accepts, and a hold time (for example, 50 ms). JIS and ASCII only change the labels.
+1. In **Action Chains**, create a chain and choose **Add Action → Keyboard**. Select **Key Down/Up**, a shortcut you can safely test in your app, and a hold time (for example, 50 ms). JIS and ASCII only change the labels.
 2. Follow [step 5](#5-add-a-keyboard-trigger) to create a trigger. Select the Action Chain containing the Keyboard action from step 1 as the target and check **Enable this Trigger**. Review any other triggers that can start this chain. **All Interfaces** allows OSC from the network to trigger keystrokes. Keep **Local Only** unless you need remote control.
 3. Under **Settings → Keyboard**, select **Allow keyboard output** and choose **Save and apply**. Check the permission box in the dialog, then choose **Save and apply** again. Output starts off. Permission persists across restarts, so review later edits before saving.
 4. Activate the intended app before triggering the chain. **Key Down** can stay held after the chain ends. Pair it with **Key Up**. Use **Release All Keys** in the tray for emergency release. Chains can press keys again.
@@ -187,7 +189,7 @@ To exit ChainHub, select **Exit** from the system tray menu.
 
 The Trial Edition provides access to all features for the first 60 minutes after launch.
 
-After 60 minutes, starting new Action Chains from triggers is restricted. Keys held by completed chains are released then. Running chains release remaining keys when they finish. Editing, sharing and emergency release remain available.
+After 60 minutes, starting new Action Chains from triggers is restricted. Keys held by completed chains are released then. Running chains release remaining keys when they finish. Sharing and emergency release remain available.
 
 The following remain available:
 
@@ -199,7 +201,7 @@ Time spent in sleep mode counts toward the time limit. Exiting and restarting Ch
 
 The Full Edition has no time limit.
 
-Both editions share the same configuration and require no online activation.
+Both editions share settings for the same Windows user. Exit one before starting the other. You don't need to import settings or activate either edition online.
 
 ## 11. Update ChainHub
 
@@ -208,7 +210,7 @@ Version 1.1.1 and earlier cannot load settings containing Keyboard actions or en
 1. Select **Open Configuration Folder** from the system tray menu.
 2. Select **Exit** to quit ChainHub.
 3. Back up your current executable and configuration folder.
-4. Extract the new ZIP file to a separate folder.
+4. Put the newly built `chainhub.exe` in a separate folder or extract the entire new distribution ZIP there.
 5. Launch the new `chainhub.exe` and check your configuration and connection status.
 
 Your configuration is stored in:
@@ -221,4 +223,4 @@ Refer to the [User Guide](https://github.com/shimez/ChainHub/blob/main/docs/user
 
 ---
 
-For license information, see the included `LICENSE`, `THIRD-PARTY-NOTICES.md`, and `licenses/` folder.
+For license information, see `LICENSE`, `THIRD-PARTY-NOTICES.md` and `licenses/` in the source tree or distribution ZIP.

@@ -6,98 +6,83 @@
 
 **One input. A sequence of actions.**
 
-ChainHub is a lightweight macro tool that runs in the Windows system tray. Use an OSC message, a MIDI event or a keyboard shortcut to send OSC and MIDI messages, press keys and control OBS in sequence. Build Action Chains in a browser on the same PC and share them as JSON files.
+ChainHub is a lightweight, open-source macro tool that runs in the Windows system tray. Use an OSC message, a MIDI event or a hotkey to send OSC and MIDI messages, press keys and control OBS in any order.
 
-**[Get ChainHub on BOOTH](https://shimez.booth.pm/items/9451683)** · Choose the free Trial Edition or the paid Full Edition. Both come ready to run. You can also [build Full Edition from source](#building-from-source) for free.
-
-## What can you do with ChainHub?
-
-| Input | Example sequence |
-|---|---|
-| Tap a MIDI pad | Switch scenes in OBS and send a MIDI program change. Assign a different macro to each pad. |
-| Press a button on an OSC device | Send a shortcut to the active app. Switching windows changes where the keys go. |
-| Press a hotkey | Send an avatar parameter to VRChat over OSC, wait a moment, then switch scenes in OBS. |
-
-Set up the relevant apps and devices first. Available OSC addresses depend on the avatar, and some apps ignore simulated keystrokes.
-
-## Key features
+An **Action Chain** defines what happens. A **Trigger** determines when it runs. You can start the same sequence from both a MIDI pad and a keyboard shortcut.
 
 ![OSC, Keyboard and MIDI inputs trigger an Action Chain with OSC, OBS, Keyboard and MIDI outputs. MIDI forwarding runs independently.](docs/assets/flow.svg)
 
-- **Triggers and Action Chains** — Decide when to start a sequence separately from what it does. Several buttons can run the same sequence.
-- **Timing and reuse** — Pause with Wait, repeat steps with Loop and reuse a sequence with Call Chain. You can also convert incoming values.
-- **OSC, MIDI and OBS** — Combine OSC messages and MIDI commands with scene changes or volume adjustments over OBS WebSocket.
-- **[VRChat OSC Address Catalog](docs/user-guide.md#54-vrchat-osc-address-catalog)** — Search 112 entries across 11 categories and select an operation to set up an OSC action without memorizing addresses.
-- **[Keyboard output](docs/user-guide.md#45-keyboard-output)** — Press, hold or release keys and control volume or playback. Output is off by default. Check the triggers and the active window before enabling it.
-- **[Action Chain sharing](docs/user-guide.md#37-share-action-chains)** — Export a chain with the chains it calls and reuse it on another PC or in the other edition.
-- **MIDI Pass Through** — Forward supported messages independently of chain execution. Full forwards all of them. Filtered excludes messages that match an enabled MIDI trigger.
+## Key features
 
-## Get started
+- **Control the sequence** — Pause with Wait, repeat steps with Loop, reuse a sequence with Call Chain and stop other running chains with Stop Other Chains.
+- **Use incoming values** — Convert input values to control an action, such as adjusting OBS volume with a MIDI fader.
+- **[VRChat OSC Address Catalog](docs/user-guide.md#54-vrchat-osc-address-catalog)** — Search 112 entries across 11 categories and select an operation without memorizing addresses.
+- **Connect MIDI apps** — Link apps on the same PC with virtual MIDI ports. MIDI Pass Through runs independently of chains. Full forwards all supported messages. Filtered excludes messages that match an enabled MIDI trigger.
+- **[Share and reuse chains](docs/user-guide.md#37-share-action-chains)** — Use Import and Export to save a chain and its dependencies in one JSON file for another PC or another user.
 
-1. On Windows 11 (x64), install the [latest Microsoft Visual C++ Redistributable v14 for x64](https://aka.ms/vc14/vc_redist.x64.exe) if you don't already have a compatible version.
-2. Extract the entire ZIP for your edition from [BOOTH](https://shimez.booth.pm/items/9451683) and run `chainhub.exe`. The 1.2.0 executable is unsigned.
-3. Right-click ChainHub in the Windows system tray and choose **Open WebUI**. Choose English or Japanese in the browser.
-4. Try the 15-second timer in the [Quick Start](distribution/Quick-Start.md). You don't need external devices or keyboard output permission.
+## Examples
 
-Creating or deleting virtual MIDI ports requires compatible Windows MIDI Services and [Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases). Ordinary MIDI input and output work without the Tools package.
+| Input | Example sequence |
+|---|---|
+| Tap a MIDI pad | Switch scenes in OBS and send a MIDI program change to a synthesizer. |
+| Press a button on an OSC device | Send a shortcut to the active app. |
+| Press a hotkey | Send an avatar parameter to VRChat over OSC, wait a moment, then switch scenes in OBS. |
 
-**Trial or Full?** After 60 minutes, Trial stops accepting new starts from triggers. Running chains and MIDI forwarding continue, and you can still edit, save and share chains. Restarting resets the timer. Full has no time limit. Neither edition requires online activation. The editions share settings for the same Windows user. Exit one before starting the other.
+Available actions depend on your apps and devices. [Keyboard output](docs/user-guide.md#45-keyboard-output) is off by default. Check the triggers and the active window before enabling it.
 
-## Configure a keystroke in your browser
+## WebUI
 
-![A Keyboard action set to press F13 for 50 ms](docs/assets/1.2.0/keyboard-en.png)
+Open the editor in a browser on the same PC and choose English or Japanese.
 
-With **Key Down/Up**, the chain waits for the key to be released before moving to the next step. Choosing JIS or ASCII changes only the labels. Some apps ignore F13, the key in this example. [Learn how to enable output and release keys in an emergency](docs/user-guide.md#45-keyboard-output).
+**Action Chains** — Add and reorder actions. Here, Fade waits 250 ms before sending an OSC message.
 
-## Share a workflow
+![Wait and OSC actions in Fade](docs/assets/1.1.0/buttons-en.png)
 
-![Editing Fade, with Import below the list and Export at the top right](docs/assets/1.1.0/buttons-en.png)
+**Triggers** — Link an input condition to a chain. Here, Ctrl + Shift + F8 starts Pause.
 
-For example, send a teammate your opening sequence along with the lighting cues it calls. **Export** includes unsaved edits in the `.chainhub.json` file. Check names and destinations before sharing.
+![A hotkey and its target chain](docs/assets/1.0.0/Q04-en.png)
 
-During **Import**, the recipient reassigns MIDI outputs and reviews OSC destinations, OBS actions and keystrokes. The new copies are independent and unsaved. Triggers and keyboard output permission stay local. [See the illustrated walkthrough](docs/user-guide.md#37-share-action-chains).
+**Settings** — Configure OSC, MIDI, Keyboard and OBS and check their status. This example changes the OSC receive port from the default of 19000 to 9001.
 
-## Executable size and memory at idle
+![OSC configured to receive messages from this PC only](docs/assets/1.2.0/settings-osc-en.png)
 
-The 1.2.0 executable (`chainhub.exe`) is about 5.7 MiB in both Full and Trial editions.
+## Requirements and ways to get ChainHub
 
-In a Full Edition development build for 1.2.0, private bytes were about 2.43 MiB and the working set was 16.05 MiB with keyboard output enabled. These readings come from the end of a roughly 30-second idle test on one PC with local OSC, no triggers, OBS and MIDI off, and the WebUI closed throughout. They do not predict performance or long-term stability of the distributed build. [Test conditions and historical results](docs/measurements.md)
+You need Windows 11 (x64) and a compatible [Microsoft Visual C++ Redistributable v14 for x64](https://aka.ms/vc14/vc_redist.x64.exe). Creating or deleting virtual MIDI ports also requires compatible Windows MIDI Services and [Windows MIDI Services Tools](https://github.com/microsoft/MIDI/releases).
 
+- **Build it yourself** — This GitHub repository hosts the source code, user guides and technical documentation. Follow the [build instructions](#building-from-source) to build both editions for free.
+- **Get a prebuilt copy** — On [BOOTH](https://shimez.booth.pm/items/9451683), you can buy Full Edition or download Trial Edition for free.
+
+Either way, run `chainhub.exe`, right-click the Ch icon in the system tray and select **Open WebUI**. Try the 15-second wait in the [Quick Start](distribution/Quick-Start.md) without external devices.
+
+## Full Edition and Trial Edition
+
+Full has no time limit. After 60 minutes, Trial stops accepting new starts from triggers. Running chains and MIDI forwarding continue, and you can still edit, save and share chains. Restarting the app resets the timer. Neither edition requires online activation. The editions share settings for the same Windows user. Exit one before starting the other.
+
+<a name="phase-4の測定結果"></a>
+
+## Performance
+
+The 1.2.0 executable (`chainhub.exe`) is about 5.7 MiB in both editions.
+
+In a Full Edition development build for 1.2.0, private bytes were about 2.43 MiB and the working set was 16.05 MiB at idle. These readings come from the end of a roughly 30-second test on one PC with local OSC, keyboard output on, no triggers, OBS and MIDI off, and the WebUI unopened. They do not predict performance or long-term stability of the distributed build. [Test conditions and historical results](docs/measurements.md)
 
 ## Documentation
 
-- [Quick Start](distribution/Quick-Start.md)
-- [User Guide](docs/user-guide.md)
-- [Keyboard output: supported keys](docs/keyboard-keys.md)
-- [Action Chain JSON formats v1 and v2](docs/chain-file.md)
+- [Quick Start](distribution/Quick-Start.md) · [User Guide](docs/user-guide.md)
+- [Keyboard output: supported keys](docs/keyboard-keys.md) · [Action Chain JSON formats v1 and v2](docs/chain-file.md)
 - [Changelog](CHANGELOG.md)
 
 ## Building from Source
 
-Required tools:
-
-- Git
-- Rust stable (x64 MSVC)
-- Visual Studio C++ Build Tools
-- Windows SDK
-- PowerShell 7.2 or later
-
-Run the following command from the repository root with a clean working tree, including no untracked files:
+Install Git, Rust stable (x64 MSVC), Visual Studio C++ Build Tools, the Windows SDK and PowerShell 7.2 or later. Run this command from the repository root with a clean working tree, including no untracked files:
 
 ```powershell
 ./scripts/build-editions.ps1
 ```
 
-The Full and Trial Edition builds are generated under `target/editions/`.
+Both Full and Trial Edition builds are generated under `target/editions/`.
 
 ## License
 
-ChainHub's original work is licensed under the [MIT License](LICENSE). You can build ChainHub from the source code on GitHub without purchasing Full Edition.
-
-See the [Third-Party Notices](THIRD-PARTY-NOTICES.md) for license information covering external libraries, icons, catalog data, and other third-party resources.
-
-<a name="phase-4の測定結果"></a>
-
-### Phase 4 archive
-
-[Historical Phase 4 measurements](docs/measurements.md#phase-4)
+ChainHub's original work is licensed under the [MIT License](LICENSE). See the [Third-Party Notices](THIRD-PARTY-NOTICES.md) for license information covering external libraries, icons, catalog data and other third-party resources.

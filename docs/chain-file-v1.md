@@ -42,7 +42,7 @@ IDはファイル内だけで有効な小文字ハイフン付きUUID（8-4-4-4-
 |`kind`|追加キー|
 |---|---|
 |`wait`|`duration_ms`: V、Int32で1～3,600,000 ms|
-|`stop_all_chains`|なし。画面上は「他のChainを停止」。発行元はChainHubが保持する全キーの解除・再同期成功後に続行|
+|`stop_all_chains`|なし。画面上は **Stop Other Chains**。他の実行を停止し、発行元の分も含めてChainHubが保持する全キーを解除。再同期に成功すると発行元が続行|
 |`loop`|`count`: V、Int32で1～10,000。`actions`: 空でないAction配列。反復回数分の複製はしない|
 |`call_chain`|`chain_id`: 同じファイルのChain ID。Loop内も同じ|
 |`osc`|`address`: `/` で始まる文字列。`arguments`: Vの配列。任意の `destination_override` は `ip`（IPv4文字列）と `port`（整数1～65535）。省略時は受け手の既定。Addressと固定文字列引数にNUL不可|

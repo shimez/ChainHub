@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1 — Unreleased / 公開日未定
+
+- The Japanese WebUI now calls the action **Stop Other Chains**, matching the English name, and clarifies which keys it releases. / 日本語WebUIのAction名を英語と同じ **Stop Other Chains** に統一し、解除するキーの説明を明確にしました。
+- Updated the README, Quick Start and User Guide to explain how to get started and share chains. / README、Quick Start、利用ガイドで、製品の紹介や使い始め方、Chainの共有手順を整理しました。
+- Execution behavior and the configuration and exchange formats are unchanged. / 実行動作と設定・交換形式の仕様に変更はありません。
+
 ## 1.2.0 — 2026-12-23
 
 - Send keystrokes to the active app, hold and release keys, and control media or volume. Keyboard output starts off and requires confirmation. / アクティブなアプリへのキー送信、押し続け・解除、音量・メディア操作に対応しました。キーボード出力は初期状態で無効で、有効化時に確認が必要です。

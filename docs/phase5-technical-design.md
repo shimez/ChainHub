@@ -1,5 +1,9 @@
 # ChainHub Phase 5 技術設計・調査結果
 
+v0.2.10｜製品1.2.1 用語追補｜2026年12月23日｜人間承認範囲：以下の用語方針のみ
+
+基本仕様の用語追補に従い、Action・Trigger種別名は原則日英共通、設定項目・動作説明・状態表示は翻訳する。C-J01のAction表示は両言語とも `Stop Other Chains`（`chain.stopOthers`、共有警告 `file.stop`）。トレイの `Stop All Chains`、`Release All Keys` と区別する。内部識別子 `stop_all_chains`、実行・解除・再同期、設定・交換形式および他の設計は維持する。以下の旧表記は当時の記録。
+
 v0.2.9｜製品1.2.0向け改訂｜2026年12月23日｜Approved
 
 末尾のKeyboard出力追補は1.2.0の変更範囲で継承元に優先する。Phase 5完了、ゲートA、MS関連判定、権利条件・既存HOLDと受容済み制約を維持。
