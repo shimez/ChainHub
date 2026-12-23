@@ -1976,38 +1976,31 @@ function applyWarning() {
 function confirmApply(retry){
   const candidate=()=>JSON.stringify([base,retry?saved:draft,OBS.intent()]);
   const snapshot=candidate(),model=retry?saved:draft;
-  const has=actions=>actions.some(a=>a.kind==="Keyboard"||a.kind==="Loop"&&has(a.actions));
-  const enabling=model.settings.output&&(!saved.settings.output||!appliedSettings?.output);
-  const incompatible=m=>m.settings.output||m.chains.some(c=>has(c.actions));
-  let warning=applyWarning();
-  if(incompatible(model)&&!incompatible(saved))warning+="\n"+tr("output.compat");
-  if(enabling){
-    warning+="\n"+tr("output.confirm")+"\n"+tr("output.caution");
-    if(model.settings.receive!=="Local Only")warning+="\n"+tr("output.network");
-    const names=new Map(model.chains.map((c,i)=>[c.id,`#${i+1} ${c.name}`]));
-    const describe=actions=>actions.flatMap(a=>a.kind==="Loop"?describe(a.actions):
-      a.kind==="Call Chain"?["→ "+(names.get(a.target)||"?")]:
-      a.kind==="Keyboard"?[`${Keyboard.outputSummary(a)} ${Keyboard.shortcut(a)}`]:[]);
-    for(const c of model.chains){
-      const ops=describe(c.actions);
-      if(ops.length)warning+=`\n${names.get(c.id)}: ${ops.join(" · ")}`;
-    }
-    for(const t of model.triggers.filter(t=>t.enabled)){
-      const source=t.kind==="OSC"?t.address:t.kind==="Keyboard"?Keyboard.combination(t):t.message;
-      warning+=`\n${t.kind} ${t.name} (${source}) → ${names.get(t.target)||"?"}`;
-    }
-  }
-  showDialog(tr(retry?"save.reapplySaved":"save.confirm"),warning,retry?"save.reapply":"save.commit",()=>{
+  const {enabling,network,compatibility,warnings}=Keyboard.applyNotices(model,saved,appliedSettings);
+  showDialog(tr(retry?"save.reapplySaved":"save.confirm"),applyWarning(),retry?"save.reapply":"save.commit",()=>{
     if(snapshot!==candidate())return notice(()=>tr("output.changed"));
     submit(retry,enabling);
   });
+  const description=$("#description");
+  if(network)warnings.add(tr("output.network"));
+  if(enabling||network){
+    const block=document.createElement("div");
+    block.className="apply-keys";
+    if(enabling)block.innerHTML=`<strong>${htmlText("output.permission")}</strong>${htmlText("output.confirm")}`;
+    for(const warning of warnings){
+      block.insertAdjacentHTML("beforeend",`<div class="apply-risk">${icon("warning")}<span>${esc(warning)}</span></div>`);
+    }
+    description.append(block);
+  }
   if(enabling){
-    const ok=$("dialog [value=ok]"),label=document.createElement("label");
-    label.className="choice";
-    label.innerHTML=`<input type="checkbox">${htmlText("output.agree")}`;
+    const ok=$("dialog [value=ok]");
+    description.querySelector(".apply-keys").insertAdjacentHTML("beforeend",
+      `<label class="choice"><input type="checkbox">${htmlText("output.allow")}</label>`);
     ok.disabled=true;
-    label.onchange=e=>ok.disabled=!e.target.checked;
-    $("#description").append(label);
+    description.querySelector("input").onchange=e=>ok.disabled=!e.target.checked;
+  }
+  if(compatibility){
+    description.insertAdjacentHTML("beforeend",`<div class="apply-compat"><strong>${icon("warning")}${htmlText("output.compatTitle")}</strong>${htmlText("output.compat")}</div>`);
   }
 }
 $("#save").onclick = () => confirmApply(false);

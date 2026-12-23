@@ -31,6 +31,26 @@ export function shortcut(a){
   if(((m&4)&&[43,61].includes(u))||((m&5)&&u===41))return tr("output.system");
   return "";
 }
+export function applyNotices(model,saved,applied){
+  const enabling=model.settings.output&&(!saved.settings.output||!applied?.output);
+  const network=model.settings.output&&model.settings.receive==="All Interfaces"&&
+    (enabling||saved.settings.receive==="Local Only"||applied?.receive==="Local Only");
+  const has=actions=>actions.some(a=>a.kind==="Keyboard"||a.kind==="Loop"&&has(a.actions));
+  const incompatible=m=>m.settings.output||m.chains.some(c=>has(c.actions));
+  const compatibility=incompatible(model)&&!incompatible(saved);
+  const warnings=new Set();
+  function collect(actions){
+    for(const a of actions){
+      if(a.kind==="Loop")collect(a.actions);
+      if(a.kind==="Keyboard"){
+        const warning=shortcut(a);
+        if(warning)warnings.add(warning);
+      }
+    }
+  }
+  if(enabling)for(const c of model.chains)collect(c.actions);
+  return {enabling,network,compatibility,warnings};
+}
 const labelFor=u=>Array.isArray(names[u])?names[u][Number(layout.display==="ASCII")]:names[u];
 export function outputSummary(a){
   const op=tr("output."+a.message);

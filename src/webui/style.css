@@ -396,6 +396,19 @@ aside .file-import { width:100%; justify-content:center }
   .picker-search { grid-template-columns:1fr }
 }
 #description { white-space:pre-line; margin:18px 0; color:#c7d2e2; overflow-wrap:anywhere }
+#description .apply-keys { margin-top:16px; padding-top:14px; border-top:1px solid var(--line) }
+#description .apply-keys strong { display:block; margin-bottom:6px; color:var(--text) }
+#description .apply-keys .choice { margin:12px 0 0; font-weight:600 }
+#description .apply-keys input { flex:none }
+#description .apply-risk,.apply-compat strong { display:flex; align-items:flex-start; gap:8px; color:#ffce88 }
+#description .apply-risk:not(:first-child) { margin-top:10px }
+#description .apply-compat { margin-top:16px; padding:12px 14px; border:1px solid #805f35; background:#3e3428; border-radius:8px; color:var(--text) }
+#description .apply-compat strong { margin-bottom:5px }
+#description :is(.apply-risk,.apply-compat) svg { flex:none; width:18px; height:18px; margin-top:2px }
+@media (max-width:420px) {
+  dialog:has(.apply-keys,.apply-compat) { padding:16px }
+  dialog:has(.apply-keys,.apply-compat) form { justify-content:flex-end }
+}
 #description button { width:100%; margin-top:8px; justify-content:start }
 @media(min-width:741px) and (max-height:800px) {
   .top { height:54px }
