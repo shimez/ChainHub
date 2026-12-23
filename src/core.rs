@@ -865,6 +865,16 @@ struct Dispatch<'a> {
     targets: Vec<ChainId>,
     scanned: bool,
 }
+#[cfg(test)]
+pub(crate) fn dispatch_test_datagram(
+    config: &ValidatedConfig,
+    engine: &mut Engine<'_>,
+    log: &mut Log,
+    packet: &[u8],
+) {
+    let mut dispatch = Dispatch::new(config, osc::decode(packet).unwrap());
+    while !dispatch.step(config, engine, log) {}
+}
 impl<'a> Dispatch<'a> {
     fn new(config: &'a ValidatedConfig, message: osc::Message) -> Self {
         Self {
@@ -925,6 +935,11 @@ async fn listen(
     engine.attach_obs(lifecycle.obs.clone(), lifecycle.generation);
     engine.midi = Some(status.midi.clone());
     engine.keyboard = Some(status.keyboard.clone());
+    let has_output = status.keyboard.has_output();
+    #[cfg(feature = "trial")]
+    let mut key_expiry = has_output.then(|| {
+        Instant::now() + Duration::from_millis(crate::trial::sample().remaining_ms.into())
+    });
     let mut completing = false;
     let mut terminal = None;
     let mut dispatch = None;
@@ -949,9 +964,27 @@ async fn listen(
             if let Some(result) = candidate.take().or_else(|| lifecycle.rx.try_recv().ok())
                 && let Some(next) = lifecycle.candidate(result, true, status, log)
             {
+                if !status.keyboard.before_switch() {
+                    engine.cancel_key_waits(log);
+                    lifecycle.failure(
+                        true,
+                        io::Error::other("Keyboard release unconfirmed"),
+                        status,
+                        log,
+                    );
+                    continue;
+                }
                 match receiver.rebind(next.config().osc.receive.clone()) {
                     Ok(()) if !*stop.borrow() => {
                         if status.midi.activate(lifecycle.router.take()) {
+                            if !status
+                                .keyboard
+                                .retire_output(Instant::now() + Duration::from_millis(500))
+                            {
+                                break 'service Err(io::Error::other(
+                                    "Keyboard worker exit unconfirmed",
+                                ));
+                            }
                             break 'service Ok(Some(next));
                         }
                         if let Err(e) = receiver.rebind(config.config().osc.receive.clone()) {
@@ -981,8 +1014,19 @@ async fn listen(
                     }
                     Err(error) => break 'service Err(error),
                 }
+                engine.cancel_key_waits(log);
+                status.keyboard.switch_failed();
             }
             let mut progress = false;
+            if has_output {
+                status.keyboard.service_output();
+                #[cfg(feature = "trial")]
+                if key_expiry.is_some() && crate::trial::sample().remaining_ms == 0 {
+                    status.keyboard.expire_output();
+                    key_expiry = None;
+                }
+                progress = engine.poll_keys(log);
+            }
             if let Some(rx) = &mut lifecycle.keyboard
                 && let Ok(ticket) = rx.try_recv()
             {
@@ -1098,7 +1142,17 @@ async fn listen(
                 .active
                 .store(engine.active_count() as u64, Ordering::Relaxed);
             if !progress {
-                let deadline = engine.deadline();
+                let deadline = engine
+                    .deadline()
+                    .into_iter()
+                    .chain(if has_output {
+                        status.keyboard.reset_deadline()
+                    } else {
+                        None
+                    })
+                    .min();
+                #[cfg(feature = "trial")]
+                let deadline = deadline.into_iter().chain(key_expiry).min();
                 let writing = engine.has_pending_send();
                 let observing = engine.has_obs();
                 tokio::select! {biased;

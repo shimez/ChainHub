@@ -38,7 +38,7 @@ pub(super) struct Worker {
     pub stopping: bool,
 }
 impl Worker {
-    pub fn start(gate: Arc<Gate>) -> io::Result<(Self, mpsc::Receiver<bool>)> {
+    pub fn start(gate: Arc<Gate>, hook_needed: bool) -> io::Result<(Self, mpsc::Receiver<bool>)> {
         let shared = Arc::new(Shared {
             gate,
             desired: Mutex::default(),
@@ -50,11 +50,12 @@ impl Worker {
         let handle = thread::Builder::new()
             .name("ChainHub Keyboard".into())
             .spawn(move || {
-                let released = run(&copy, tx);
+                let released = run(&copy, tx, hook_needed);
                 copy.thread.store(0, SeqCst);
                 copy.gate.close();
                 if !released || !copy.quit.load(SeqCst) {
                     copy.gate.failed.store(true, SeqCst);
+                    copy.gate.session(false);
                 }
                 released
             })?;
@@ -201,6 +202,15 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         LOCAL.with_borrow_mut(|slot| {
             let Some(local) = slot else { return };
+            if k.flags & LLKHF_INJECTED != 0 && k.dwExtraInfo == local.own {
+                return;
+            }
+            if k.vkCode <= 255 {
+                local
+                    .gate
+                    .watch
+                    .observe(k.vkCode as u8, k.flags & LLKHF_UP == 0)
+            }
             let epoch = local.gate.epoch.load(SeqCst);
             if k.vkCode > 255 {
                 return;
@@ -245,7 +255,11 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             }
             local.gate.close();
             local.input = None;
-            local.session.ready()
+            let ready = local.session.ready();
+            if local.gate.session(ready) {
+                return false;
+            }
+            ready
         });
         if resume {
             unsafe {
@@ -258,7 +272,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 }
 
 // A zero asynchronous key state alone is not evidence of an unlocked desktop.
-fn available() -> bool {
+pub(super) fn available() -> bool {
     unsafe {
         let mut ptr = null_mut();
         let mut len = 0;
@@ -302,15 +316,32 @@ fn available() -> bool {
 fn synchronize(shared: &Shared) {
     let (table, epoch) = {
         let requested = shared.desired.lock().unwrap();
+        // A duplicate UPDATE must never snapshot our own held modifiers.
+        if shared
+            .gate
+            .output
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|o| !o.paused())
+        {
+            return;
+        }
         shared.gate.close();
         (requested.clone(), shared.gate.epoch.load(SeqCst))
     };
+    if !shared.gate.ready() {
+        return;
+    }
     let Some(table) = table else {
         LOCAL.with_borrow_mut(|s| {
             if let Some(l) = s {
                 l.input = None;
             }
         });
+        if available() {
+            shared.gate.resume_output()
+        }
         return;
     };
     if !available() {
@@ -336,6 +367,7 @@ fn synchronize(shared: &Shared) {
                 .is_ok()
             {
                 shared.gate.failed.store(false, SeqCst);
+                shared.gate.resume_output();
             } else {
                 // Stop may advance the epoch during the snapshot.
                 unsafe {
@@ -346,7 +378,7 @@ fn synchronize(shared: &Shared) {
     });
 }
 
-fn run(shared: &Shared, ready: mpsc::Sender<bool>) -> bool {
+fn run(shared: &Shared, ready: mpsc::Sender<bool>, hook_needed: bool) -> bool {
     // The hidden top-level window receives power broadcasts even without WebUI.
     unsafe {
         let module = GetModuleHandleW(null());
@@ -380,20 +412,35 @@ fn run(shared: &Shared, ready: mpsc::Sender<bool>) -> bool {
         LOCAL.set(Some(Local {
             gate: shared.gate.clone(),
             input: None,
-            own: uuid::Uuid::new_v4().as_u128() as usize | 1,
+            own: super::output::tag(),
             session: Session::default(),
         }));
         let registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) != 0;
-        let h = if registered && !shared.quit.load(SeqCst) {
+        let mut h = if registered && hook_needed && !shared.quit.load(SeqCst) {
             SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0)
         } else {
             null_mut()
         };
         shared.thread.store(GetCurrentThreadId(), SeqCst);
-        if ready.send(!h.is_null()).is_ok() && !h.is_null() {
+        let ok = registered && (!hook_needed || !h.is_null());
+        if ready.send(ok).is_ok() && ok {
             let mut msg = MSG::default();
             while !shared.quit.load(SeqCst) && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 if msg.hwnd.is_null() && msg.message == UPDATE {
+                    if !shared.gate.fenced.load(SeqCst) {
+                        let need = shared.desired.lock().unwrap().is_some();
+                        if need && h.is_null() {
+                            h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0);
+                            if h.is_null() {
+                                break;
+                            }
+                        } else if !need && !h.is_null() {
+                            if UnhookWindowsHookEx(h) == 0 {
+                                break;
+                            }
+                            h = null_mut();
+                        }
+                    }
                     synchronize(shared);
                 } else {
                     DispatchMessageW(&msg);

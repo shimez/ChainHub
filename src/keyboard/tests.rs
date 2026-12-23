@@ -2,6 +2,67 @@ use super::state::{Event, State};
 use super::*;
 use chainhub::config::RawConfig;
 use std::fs;
+mod live;
+
+#[tokio::test]
+async fn output_capture_reset_and_generation() {
+    use chainhub::config::key_output::KeyAction::*;
+    let k = Keyboard::new();
+    let cfg = fixture(&[], json!([]));
+    k.prepare(&cfg, 1).unwrap();
+    k.publish(1);
+    let m = k.fake_output(1);
+    let root = output::Owner {
+        generation: 1,
+        serial: 1,
+    };
+    let send = |op| {
+        k.send_key(root, op, None)
+            .map(|(_, r)| r.recv_timeout(Duration::from_secs(1)).unwrap().unwrap())
+    };
+    send(Down(4, 1)).unwrap();
+    assert!(k.begin(1).is_none());
+    let reset = k.stop_keys().unwrap();
+    let until = Instant::now() + Duration::from_secs(2);
+    while k.reset_deadline().is_some() {
+        assert!(Instant::now() < until);
+        k.service_output()
+    }
+    reset.recv().unwrap().unwrap();
+    assert!(m.lock().unwrap().held.is_empty());
+    let mut rx = k.receiver();
+    k.simulate_press(b'K');
+    assert!(rx.try_recv().is_ok());
+    let token = k.begin(1).unwrap();
+    assert_eq!(send(Down(4, 0)), Err(output::Error::Closed));
+    assert!(k.end(token));
+    assert!(m.lock().unwrap().held.is_empty());
+    send(Down(4, 1)).unwrap();
+    assert!(k.gate.session(false));
+    k.service_output();
+    while k.reset_deadline().is_some() {
+        assert!(Instant::now() < until);
+        k.service_output()
+    }
+    assert!(send(Down(5, 1)).is_err());
+    k.gate.session(true);
+    k.service_output();
+    while k.reset_deadline().is_some() {
+        assert!(Instant::now() < until);
+        k.service_output()
+    }
+    send(Down(5, 1)).unwrap();
+    assert!(k.before_switch());
+    assert!(m.lock().unwrap().held.is_empty());
+    assert!(send(Down(4, 1)).is_err());
+    assert!(k.retire_output(until));
+    let m = k.fake_output(2);
+    k.prepare(&cfg, 2).unwrap();
+    k.publish(2);
+    assert_eq!(send(Down(4, 1)), Err(output::Error::Stale));
+    assert!(m.lock().unwrap().held.is_empty());
+    assert!(k.shutdown(until).await)
+}
 
 impl Keyboard {
     pub(crate) fn simulate_press(&self, vk: u8) {

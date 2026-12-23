@@ -1,5 +1,7 @@
 //! Keyboard ingress. Only the core consumes tickets. The hook never takes
 //! the control lock or retains a reference to a configuration document.
+mod coordination;
+pub(crate) mod output;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -34,7 +36,12 @@ struct Gate {
     epoch: AtomicU64,
     saturated: AtomicU64,
     tx: mpsc::Sender<Ticket>,
-    wake: tokio::sync::Notify,
+    wake: Arc<tokio::sync::Notify>,
+    watch: Arc<output::Watch>,
+    output: Mutex<Option<output::Output>>,
+    fenced: AtomicBool,
+    session_change: AtomicBool,
+    unavailable: AtomicBool,
     failed: AtomicBool,
 }
 impl Gate {
@@ -56,6 +63,8 @@ impl Gate {
 
 #[derive(Default)]
 struct Control {
+    output_next: bool,
+    reset: Option<coordination::Reset>,
     active: Option<Arc<Table>>,
     next: Option<Arc<Table>>,
     worker: Option<worker::Worker>,
@@ -68,6 +77,8 @@ struct Control {
 
 pub struct Keyboard {
     #[cfg(test)]
+    live: AtomicBool,
+    #[cfg(test)]
     pub deny_prepare: AtomicBool,
     gate: Arc<Gate>,
     control: Mutex<Control>,
@@ -78,12 +89,19 @@ impl Keyboard {
         let (tx, rx) = mpsc::channel(CAPACITY);
         Arc::new(Self {
             #[cfg(test)]
+            live: AtomicBool::new(false),
+            #[cfg(test)]
             deny_prepare: AtomicBool::new(false),
             gate: Arc::new(Gate {
                 epoch: AtomicU64::new(0),
                 saturated: AtomicU64::new(0),
                 tx,
-                wake: tokio::sync::Notify::new(),
+                wake: Arc::default(),
+                watch: Arc::default(),
+                output: Mutex::default(),
+                fenced: AtomicBool::new(false),
+                session_change: AtomicBool::new(false),
+                unavailable: AtomicBool::new(false),
                 failed: AtomicBool::new(false),
             }),
             receiver: Mutex::new(Some(rx)),
@@ -142,11 +160,12 @@ impl Keyboard {
                 return Err(io::Error::other("Keyboard exiting"));
             }
             c.next = next;
+            c.output_next = coordination::needs_output(cfg);
             #[cfg(test)]
             if c.next.is_some() && self.deny_prepare.swap(false, SeqCst) {
                 return Err(io::Error::other("Keyboard test refusal"));
             }
-            if c.next.is_none() || cfg!(test) {
+            if (c.next.is_none() && !c.output_next) || self.simulated() {
                 return Ok(());
             }
             Self::reap(&mut c);
@@ -157,7 +176,7 @@ impl Keyboard {
                 return Ok(());
             }
             self.gate.failed.store(false, SeqCst);
-            let (worker, ready) = worker::Worker::start(self.gate.clone())?;
+            let (worker, ready) = worker::Worker::start(self.gate.clone(), c.next.is_some())?;
             c.worker = Some(worker);
             ready
         };
@@ -183,22 +202,33 @@ impl Keyboard {
     pub fn discard(&self) {
         let mut c = self.control.lock().unwrap();
         c.next = None;
+        c.output_next = false;
         if c.active.is_none()
+            && self.gate.output.lock().unwrap().is_none()
             && let Some(w) = &mut c.worker
         {
             w.stop();
         }
     }
+    fn simulated(&self) -> bool {
+        #[cfg(test)]
+        return !self.live.load(SeqCst);
+        #[cfg(not(test))]
+        false
+    }
     fn refresh(&self, c: &mut Control) {
         self.close();
-        if cfg!(test) {
-            if c.active.is_some() && c.lease.is_none() && !c.exiting {
-                self.gate.epoch.fetch_or(1, SeqCst);
+        if self.simulated() {
+            if c.lease.is_none() && !c.exiting && self.gate.ready() {
+                self.gate.resume_output();
+                if c.active.is_some() {
+                    self.gate.epoch.fetch_or(1, SeqCst);
+                }
             }
             return;
         }
         if let Some(w) = &mut c.worker {
-            if c.active.is_none() || c.exiting {
+            if (c.active.is_none() && self.gate.output.lock().unwrap().is_none()) || c.exiting {
                 w.stop();
             } else if !w.stopping {
                 w.update(if c.lease.is_some() {
@@ -217,16 +247,50 @@ impl Keyboard {
             task.abort();
         }
         c.active = c.next.take();
+        if c.output_next && !self.simulated() {
+            let mut slot = self.gate.output.lock().unwrap();
+            if slot.is_none() {
+                match output::Output::start(
+                    generation,
+                    self.gate.wake.clone(),
+                    self.gate.watch.clone(),
+                ) {
+                    Ok(o) => {
+                        o.pause_idle();
+                        *slot = Some(o)
+                    }
+                    Err(_) => {
+                        self.gate.failed.store(true, SeqCst);
+                        self.gate.fenced.store(true, SeqCst);
+                        return;
+                    }
+                }
+            }
+        }
+        self.gate.fenced.store(false, SeqCst);
         self.refresh(&mut c);
     }
     pub fn begin(self: &Arc<Self>, generation: u64) -> Option<Uuid> {
         let mut c = self.control.lock().unwrap();
-        if c.exiting || generation != c.generation || c.lease.is_some() {
+        if c.exiting
+            || generation != c.generation
+            || c.reset.is_some()
+            || c.lease.is_some()
+            || !self.gate.ready()
+            || self
+                .gate
+                .output
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|o| !o.pause_idle())
+        {
             return None;
         }
         let token = Uuid::new_v4();
         let deadline = Instant::now() + LEASE;
         c.lease = Some((token, deadline));
+        self.gate.fenced.store(true, SeqCst);
         self.refresh(&mut c);
         let weak = Arc::downgrade(self);
         // A failed HTTP server must not cancel the lease timer on the core.
@@ -255,13 +319,16 @@ impl Keyboard {
             task.abort();
         }
         c.lease = None;
+        if c.reset.is_none() {
+            self.gate.fenced.store(false, SeqCst)
+        }
         self.refresh(&mut c);
         Instant::now() < deadline
     }
     pub fn snapshot(&self) -> Value {
         let mut c = self.control.lock().unwrap();
         Self::reap(&mut c);
-        let state = if c.worker.as_ref().is_some_and(|w| w.stopping) {
+        let state = if c.worker.as_ref().is_some_and(|w| w.stopping) || self.output_fault() {
             "release_unconfirmed"
         } else if c.lease.is_some() {
             "registering"
@@ -278,6 +345,9 @@ impl Keyboard {
             "saturated":self.gate.saturated.load(SeqCst)})
     }
     pub async fn shutdown(&self, deadline: Instant) -> bool {
+        self.gate.fenced.store(true, SeqCst);
+        self.gate.close();
+        let output_ok = self.retire_output(deadline);
         {
             let mut c = self.control.lock().unwrap();
             c.exiting = true;
@@ -294,7 +364,7 @@ impl Keyboard {
                 let mut c = self.control.lock().unwrap();
                 Self::reap(&mut c);
                 if c.worker.is_none() {
-                    return true;
+                    return output_ok;
                 }
             }
             if Instant::now() >= deadline {

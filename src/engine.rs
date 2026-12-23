@@ -1,5 +1,7 @@
+use crate::keyboard::output::{Outcome as KeyOutcome, Owner, Receipt as KeyReceipt};
 use crate::logging::Log;
 use crate::midi::{Midi, Outcome, Receipt, Request};
+use chainhub::config::key_output::KeyAction;
 use chainhub::{
     config::{Action, Chain, ChainId, Endpoint, LogMode, Retrigger, ValidatedConfig},
     obs, osc,
@@ -29,6 +31,7 @@ pub(super) struct Ticket {
 // the same callee and action. Retries keep the original registration.
 type Registration = Rc<Ticket>;
 enum Phase {
+    Keyboard(KeyReceipt, bool),
     Ready,
     Midi(Receipt),
     Obs(Registration, obs::Key, u64, obs::Cancellation),
@@ -79,13 +82,36 @@ impl<'a> Frame<'a> {
     }
 }
 struct Run<'a> {
+    keys: Option<KeyGuard>,
     current: Frame<'a>,
     parents: Vec<Frame<'a>>,
     key: Ticket,
     input: Rc<[Value]>,
     phase: Phase,
 }
+// Errors have many exits (including nested frames and asynchronous completions).
+// Only the root's successful end disarms cancellation.
+struct KeyGuard {
+    keyboard: Arc<crate::keyboard::Keyboard>,
+    owner: Owner,
+    previous: HashMap<u8, u64>,
+    finished: bool,
+}
+impl KeyGuard {
+    fn finish(&mut self, success: bool) -> Option<KeyReceipt> {
+        self.finished = true;
+        self.keyboard.finish_keys(self.owner, success)
+    }
+}
+impl Drop for KeyGuard {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish(false);
+        }
+    }
+}
 pub struct Engine<'a> {
+    key_wait: Vec<Ticket>,
     config: &'a ValidatedConfig,
     session: Uuid,
     next: u64,
@@ -115,6 +141,7 @@ impl<'a> Engine<'a> {
     }
     pub fn resume(config: &'a ValidatedConfig, session: Uuid, next: u64) -> Self {
         Self {
+            key_wait: vec![],
             config,
             session,
             next,
@@ -413,6 +440,7 @@ impl<'a> Engine<'a> {
             return;
         }
         let chain = self.config.chain(id).expect("validated trigger reference");
+        let mut restarting = None;
         if let Some(old) = self.runs.get(&id) {
             if chain.retrigger == Retrigger::Ignore {
                 if self.debug() {
@@ -420,8 +448,18 @@ impl<'a> Engine<'a> {
                 }
                 return;
             }
-            let old = self.runs.remove(&id).unwrap();
+            let mut old = self.runs.remove(&id).unwrap();
+            restarting = old.keys.as_mut().and_then(|k| k.finish(false));
             match old.phase {
+                Phase::Keyboard(_, waiting) => {
+                    self.key_wait.retain(|k| *k != old.key);
+                    if waiting
+                        && let Phase::Keyboard(r, _) =
+                            std::mem::replace(&mut old.phase, Phase::Ready)
+                    {
+                        restarting = Some(r)
+                    }
+                }
                 Phase::Midi(ref r) => {
                     self.pending_midi.remove(&(r.deadline(), old.key.serial));
                     self.cancel_midi(&old, log);
@@ -450,17 +488,25 @@ impl<'a> Engine<'a> {
             serial: self.next,
         };
         let run = Run {
+            keys: None,
             current: Frame::start(chain),
             parents: Vec::new(),
             key,
             input,
             phase: Phase::Ready,
         };
+        if let Some(r) = restarting {
+            self.wait_keys(run, r, true);
+            return;
+        }
         self.event(log, "INFO", &run, "started");
         self.schedule(run, log);
     }
     fn schedule(&mut self, mut run: Run<'a>, log: &mut Log) {
         if run.parents.is_empty() && run.current.pc == run.current.actions.len() {
+            if let Some(k) = run.keys.as_mut() {
+                k.finish(true);
+            }
             self.event(log, "INFO", &run, "completed");
             return;
         }
@@ -475,10 +521,69 @@ impl<'a> Engine<'a> {
         run.current.pc += 1;
         self.schedule(run, log);
     }
-    pub fn stop(&mut self, reason: &str, exiting: impl Fn() -> bool, log: &mut Log) {
-        if let Some(k) = &self.keyboard {
-            k.invalidate();
+    fn wait_keys(&mut self, mut run: Run<'a>, receipt: KeyReceipt, restart: bool) {
+        run.phase = Phase::Keyboard(receipt, restart);
+        self.key_wait.push(run.key);
+        self.runs.insert(run.key.chain, run);
+    }
+    pub fn poll_keys(&mut self, log: &mut Log) -> bool {
+        if !self.key_wait.is_empty() && self.keyboard.as_ref().is_some_and(|k| k.output_fault()) {
+            self.cancel_key_waits(log);
+            return true;
         }
+        let ready = self.key_wait.iter().enumerate().find_map(|(i, k)| {
+            let run = self.runs.get(&k.chain)?;
+            if run.key != *k {
+                return None;
+            }
+            let Phase::Keyboard(r, restart) = &run.phase else {
+                return None;
+            };
+            let result = match r.try_recv() {
+                Ok(v) => v,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                Err(_) => Err(crate::keyboard::output::Error::Closed),
+            };
+            Some((i, *restart, result))
+        });
+        let Some((i, restart, result)) = ready else {
+            return false;
+        };
+        let ticket = self.key_wait.swap_remove(i);
+        let run = self.runs.remove(&ticket.chain).unwrap();
+        match result {
+            Ok(_) if restart => {
+                self.event(log, "INFO", &run, "started");
+                self.schedule(run, log)
+            }
+            Ok(outcome) => {
+                if outcome != KeyOutcome::Done {
+                    self.event(log, "WARN", &run, format_args!("keyboard {outcome:?}"))
+                }
+                self.advance(run, log)
+            }
+            Err(e) => self.event(log, "ERROR", &run, format_args!("keyboard {e:?}")),
+        }
+        true
+    }
+    pub fn cancel_key_waits(&mut self, log: &mut Log) {
+        for key in std::mem::take(&mut self.key_wait) {
+            if let Some(run) = self.runs.remove(&key.chain) {
+                self.event(log, "ERROR", &run, "keyboard request invalidated");
+            }
+        }
+    }
+    pub fn stop(&mut self, reason: &str, exiting: impl Fn() -> bool, log: &mut Log) {
+        self.stop_others(reason, exiting, log);
+    }
+    fn stop_others(
+        &mut self,
+        reason: &str,
+        exiting: impl Fn() -> bool,
+        log: &mut Log,
+    ) -> Option<KeyReceipt> {
+        let reset = self.keyboard.as_ref().and_then(|k| k.stop_keys());
+        self.key_wait.clear();
         for key in self.pending_midi.values() {
             self.cancel_midi(&self.runs[&key.chain], log);
         }
@@ -498,6 +603,7 @@ impl<'a> Engine<'a> {
             self.exiting |= exiting();
             self.event(log, "INFO", &run, format_args!("stopped: {reason}"))
         }
+        reset
     }
     pub fn terminate(&mut self, reason: &str, log: &mut Log) {
         self.exiting = true;
@@ -626,6 +732,34 @@ impl<'a> Engine<'a> {
             self.event(log, "DEBUG", &run, "action started")
         }
         match action {
+            Action::Keyboard(op) => {
+                let Some(k) = &self.keyboard else {
+                    return self.event(log, "ERROR", &run, "keyboard disabled");
+                };
+                let guard = run.keys.get_or_insert_with(|| KeyGuard {
+                    keyboard: k.clone(),
+                    owner: Owner {
+                        generation: self.settings,
+                        serial: key.serial,
+                    },
+                    previous: HashMap::new(),
+                    finished: false,
+                });
+                let previous = if let KeyAction::Up(u) = op {
+                    guard.previous.get(u).copied()
+                } else {
+                    None
+                };
+                match k.send_key(guard.owner, *op, previous) {
+                    Ok((id, r)) => {
+                        if let KeyAction::Down(u, _) = op {
+                            guard.previous.insert(*u, id);
+                        }
+                        self.wait_keys(run, r, false)
+                    }
+                    Err(e) => self.event(log, "ERROR", &run, format_args!("keyboard {e:?}")),
+                }
+            }
             Action::Midi(action) => {
                 let word = match action.resolve(&run.input, run.current.index()) {
                     Ok(w) => w,
@@ -747,10 +881,12 @@ impl<'a> Engine<'a> {
             }
             Action::StopAllChains => {
                 // The issuing slot is held locally until all other slots are gone.
-                self.stop("stop action", &exiting, log);
+                let released = self.stop_others("stop action", &exiting, log);
                 if self.exiting || exiting() {
                     self.exiting = true;
                     self.event(log, "INFO", &run, "stopped: exit")
+                } else if let Some(r) = released {
+                    self.wait_keys(run, r, false)
                 } else {
                     self.advance(run, log);
                 }

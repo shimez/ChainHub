@@ -328,7 +328,7 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
                 )
             };
             actions.iter().any(|a| match a {
-                Action::Obs(_) | Action::Midi(_) => true,
+                Action::Obs(_) | Action::Midi(_) | Action::Keyboard(_) => true,
                 Action::Loop { count, actions } => {
                     converted(count) || needs_versioned_update(actions)
                 }

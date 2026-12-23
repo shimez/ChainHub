@@ -1,5 +1,6 @@
 mod calls;
 mod json;
+pub mod key_output;
 pub use json::chain_file;
 pub mod keyboard;
 pub use json::preview;
@@ -65,6 +66,8 @@ pub struct OscConfig {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
+    #[serde(skip)]
+    Keyboard(key_output::KeyAction),
     Midi(midi::SendAction),
     Obs(ObsAction),
     Osc {
@@ -370,6 +373,12 @@ impl RawConfig {
             check_name(&chain.name, format!("{p}.name"))?;
             walk_actions(&chain.actions, &p, 0, &mut |action, p, depth| {
                 match action {
+                    Action::Keyboard(op) => {
+                        if !op.valid() {
+                            return Err(ConfigError::new(p, "invalid keyboard output")
+                                .coded("validation.action"));
+                        }
+                    }
                     Action::Midi(a) => a.validate(&self.midi, p, depth)?,
                     Action::Obs(action) => action.validate(p)?,
                     Action::CallChain { chain_id } => {
