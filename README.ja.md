@@ -63,7 +63,7 @@ Fullは時間制限なし。Trialは起動から60分後、Triggerによる新�
 
 ## パフォーマンス
 
-1.2.0の実行ファイル `chainhub.exe` は両Editionとも約5.7 MiBです。
+1.2.1の実行ファイル `chainhub.exe` は両Editionとも約5.7 MiBです。
 
 1.2.0開発時のFull Editionで、待機時のPrivate Bytesは約2.43 MiB、Working Setは約16.05 MiBでした。単一PCで約30秒観測した区間末の値です（WebUI未起動、ローカルOSC、キーボード出力有効、Triggerなし、OBS・MIDI無効）。配布版の性能や長期安定性を保証する値ではありません。[測定条件と過去の記録](docs/measurements.ja.md)
 

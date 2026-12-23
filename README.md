@@ -63,7 +63,7 @@ Full has no time limit. After 60 minutes, Trial stops accepting new starts from 
 
 ## Performance
 
-The 1.2.0 executable (`chainhub.exe`) is about 5.7 MiB in both editions.
+The 1.2.1 executable (`chainhub.exe`) is about 5.7 MiB in both editions.
 
 In a Full Edition development build for 1.2.0, private bytes were about 2.43 MiB and the working set was 16.05 MiB at idle. These readings come from the end of a roughly 30-second test on one PC with local OSC, keyboard output on, no triggers, OBS and MIDI off, and the WebUI unopened. They do not predict performance or long-term stability of the distributed build. [Test conditions and historical results](docs/measurements.md)
 

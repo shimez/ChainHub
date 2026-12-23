@@ -1,6 +1,8 @@
 # ChainHub Phase 5 基本仕様書
 
-v0.2.9｜製品1.2.1 用語追補｜2026年12月23日｜人間承認範囲：以下の用語方針のみ
+v0.2.9｜製品1.2.1 用語追補｜2026年12月23日｜Approved
+
+承認履歴（1.2.1）：Advisor最終評価PASS、人間のA案採用により、用語追補を含む本版を正式承認。製品ビルド元 `bff802c2d47a5de172532b1ac347602b74b05781` のFull／Trialを技術的に正式採用。外部公開は別判断。
 
 Action種別名（OSC、OBS、MIDI、Keyboard、Wait、Stop Other Chains、Call Chain、Loop）とTrigger種別名（OSC、MIDI、Keyboard）は原則として日英共通とする。設定項目・動作説明・状態表示は翻訳する。種別を指す場合は追加・編集・概要・共有・警告・診断・利用者文書で同じ表記を使う。
 
