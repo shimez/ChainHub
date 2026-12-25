@@ -7,6 +7,7 @@ use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 
 pub mod chain_file;
+mod request;
 
 struct Fields<'a>(BTreeMap<String, &'a RawValue>);
 impl<'de> Deserialize<'de> for Fields<'de> {
@@ -48,7 +49,7 @@ impl<'a> Node<'a> {
     }
     fn array<T>(
         &self,
-        parse: impl Fn(Node<'a>) -> Result<T, ConfigError>,
+        mut parse: impl FnMut(Node<'a>) -> Result<T, ConfigError>,
     ) -> Result<Vec<T>, ConfigError> {
         self.read::<Vec<&RawValue>>()?
             .into_iter()
@@ -385,7 +386,14 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
             }
             Action::Keyboard(op)
         }
-        "obs" => Action::Obs(obs_action(&mut o)?),
+        "obs" => Action::Obs {
+            stop_on_failure: request::policy(&mut o)?,
+            action: obs_action(&mut o)?,
+        },
+        "http_request" => Action::HttpRequest(Box::new(
+            request::parse(&mut o)
+                .map_err(|_| ConfigError::new(&o.path, "invalid HTTP request"))?,
+        )),
         "midi" => {
             let output = o.read("output")?;
             let message: midi::Voice = o.read("message")?;
@@ -623,6 +631,12 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
         None
     };
     let config = RawConfig {
+        http: if root.fields.contains_key("http") {
+            request::settings(root.take("http")?)
+                .map_err(|_| ConfigError::new("http", "invalid HTTP settings"))?
+        } else {
+            Default::default()
+        },
         keyboard_output: if root.fields.contains_key("keyboard_output") {
             let mut fields = root.take("keyboard_output")?.object()?;
             let enabled = fields.read("enabled")?;
@@ -651,5 +665,8 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
         triggers,
         chains: root.take("chains")?.array(chain)?,
     };
+    if editor && config.requires_http_v1() {
+        return Err(ConfigError::new("http", "new editor required"));
+    }
     root.finish(config)
 }

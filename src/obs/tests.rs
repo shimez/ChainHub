@@ -126,6 +126,47 @@ fn program(client: &Client, generation: u64, n: u64) -> Ticket {
         .unwrap()
 }
 
+#[tokio::test]
+async fn unavailable_requires_current_registration_and_failed_get_never_sets() {
+    let (client, listener, config) = setup().await;
+    client.apply(1, Some(config));
+    let generation = client.snapshot().generation;
+    let op = || Operation::Program("one".into());
+    assert!(matches!(
+        client.submit(key(1), generation, op()),
+        Err(Failure::Unavailable)
+    ));
+    assert!(matches!(
+        client.submit(key(1), generation + 1, op()),
+        Err(Failure::NotReady)
+    ));
+    assert!(matches!(
+        client.submit(
+            Key {
+                settings: 2,
+                ..key(1)
+            },
+            generation,
+            op()
+        ),
+        Err(Failure::NotReady)
+    ));
+    let (mut ws, g) = ready(&client, &listener).await;
+    let t = client
+        .submit(key(2), g, Operation::AdjustVolume("one".into(), 1.0))
+        .unwrap();
+    let get = read(&mut ws).await;
+    assert_eq!(get["d"]["requestType"], "GetInputVolume");
+    let other = program(&client, g, 3);
+    send(&mut ws, reply(&get, 600)).await;
+    assert_eq!(t.wait().await.outcome, Outcome::Rejected(600));
+    let next = read(&mut ws).await;
+    assert_eq!(next["d"]["requestType"], "SetCurrentProgramScene");
+    send(&mut ws, reply(&next, 100)).await;
+    assert_eq!(other.wait().await.outcome, Outcome::Success);
+    client.shutdown().await;
+}
+
 fn reply(request: &Value, code: u32) -> Value {
     assert_eq!(request["op"], 6);
     json!({"op":7,"d":{
@@ -457,6 +498,42 @@ async fn disconnect_does_not_replay_and_stale_generation_cannot_submit() {
 }
 
 #[tokio::test]
+async fn only_unexplained_foreign_id_protects_on_disconnect() {
+    for foreign in [false, true] {
+        let (client, _listener, mut ws, g) = online().await;
+        let first = program(&client, g, 1);
+        let old = read(&mut ws).await;
+        send(&mut ws, reply(&old, 100)).await;
+        assert_eq!(first.wait().await.outcome, Outcome::Success);
+        let next = program(&client, g, 2);
+        read(&mut ws).await;
+        let mut late = reply(&old, 100);
+        if foreign {
+            late["d"]["requestId"] = json!(Uuid::new_v4());
+        }
+        send(&mut ws, late).await;
+        // An abrupt TCP drop is itself a WebSocket protocol error; use an
+        // ordinary Close to isolate the effect of the preceding response ID.
+        ws.close(Some(CloseFrame {
+            code: 1000.into(),
+            reason: "".into(),
+        }))
+        .await
+        .unwrap();
+        let result = next.wait().await.outcome;
+        assert_eq!(
+            result,
+            Outcome::Unknown(if foreign {
+                Failure::Malformed
+            } else {
+                Failure::Close(1000)
+            })
+        );
+        client.shutdown().await;
+    }
+}
+
+#[tokio::test]
 async fn response_timeout_and_queued_deadline() {
     let (client, _listener, mut ws, g) = online().await;
     let first = program(&client, g, 1);
@@ -623,6 +700,7 @@ async fn cancellation_on_both_sides_of_start_send_before_flush() {
     for cancel_first in [true, false] {
         let (tx, rx) = oneshot::channel();
         let cancel = Cancellation(Arc::new(Mutex::new(Progress {
+            unmatched: false,
             key: key(1),
             generation: 1,
             request: None,

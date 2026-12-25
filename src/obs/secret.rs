@@ -36,6 +36,11 @@ impl<'de> serde::Deserialize<'de> for Password {
     }
 }
 impl Password {
+    pub(crate) fn seal_for(self, entropy: Vec<u8>, header: bool) -> Result<Protected, Failure> {
+        check_secret(&self.0, header)?;
+        let blob = bound(entropy, self.0, true)?;
+        Ok(Protected(BASE64_STANDARD.encode(&blob.0)))
+    }
     pub(crate) fn is_empty(&self) -> bool {
         self.0.0.is_empty()
     }
@@ -112,7 +117,34 @@ pub(super) async fn response(
     .map_err(|_| Failure::Unprotect)?
 }
 
-fn crypt(endpoint: SocketAddrV4, mut input: Bytes, protect: bool) -> Result<Bytes, Failure> {
+fn check_secret(value: &Bytes, header: bool) -> Result<(), Failure> {
+    if value.0.is_empty()
+        || value.0.len() > 4096
+        || value
+            .0
+            .iter()
+            .any(|b| b.is_ascii_control() || header && !b.is_ascii_graphic())
+    {
+        return Err(Failure::Protect);
+    }
+    Ok(())
+}
+impl Protected {
+    pub(crate) fn verify_for(&self, entropy: Vec<u8>, header: bool) -> Result<(), Failure> {
+        let bytes = BASE64_STANDARD
+            .decode(&self.0)
+            .map_err(|_| Failure::InvalidBlob)?;
+        check_secret(&bound(entropy, Bytes(bytes), false)?, header)
+    }
+}
+fn crypt(endpoint: SocketAddrV4, input: Bytes, protect: bool) -> Result<Bytes, Failure> {
+    bound(
+        format!("ChainHub:obs:{endpoint}").into_bytes(),
+        input,
+        protect,
+    )
+}
+fn bound(mut entropy: Vec<u8>, mut input: Bytes, protect: bool) -> Result<Bytes, Failure> {
     let error = if protect {
         Failure::Protect
     } else {
@@ -121,7 +153,6 @@ fn crypt(endpoint: SocketAddrV4, mut input: Bytes, protect: bool) -> Result<Byte
     if input.0.is_empty() {
         return Err(error);
     }
-    let mut entropy = format!("ChainHub:obs:{endpoint}").into_bytes();
     let blob = |data: &mut [u8]| -> Result<_, Failure> {
         Ok(CRYPT_INTEGER_BLOB {
             cbData: data.len().try_into().map_err(|_| error)?,

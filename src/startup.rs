@@ -227,7 +227,10 @@ fn prepare_with(
     let disk = ValidatedConfig::from_json(text).map_err(ApplyError::Invalid)?;
     if let Some(edit) = json {
         let mut raw = RawConfig::from_editor(&edit.config).map_err(ApplyError::Invalid)?;
-        if disk.config().keyboard.is_some() || raw.keyboard.is_some() {
+        if disk.config().requires_http_v1()
+            || disk.config().keyboard.is_some()
+            || raw.keyboard.is_some()
+        {
             return Err(ApplyError::Request);
         }
         resolve_secret(edit.secret, disk.config(), &mut raw, seal)?;
@@ -328,7 +331,10 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
                 )
             };
             actions.iter().any(|a| match a {
-                Action::Obs(_) | Action::Midi(_) | Action::Keyboard(_) => true,
+                Action::Obs { .. }
+                | Action::HttpRequest(_)
+                | Action::Midi(_)
+                | Action::Keyboard(_) => true,
                 Action::Loop { count, actions } => {
                     converted(count) || needs_versioned_update(actions)
                 }
@@ -337,7 +343,8 @@ pub fn save(folder: &Path, json: &str) -> io::Result<()> {
                 Action::CallChain { .. } | Action::StopAllChains => false,
             })
         }
-        cfg.keyboard.is_none()
+        !cfg.requires_http_v1()
+            && cfg.keyboard.is_none()
             && !cfg.keyboard_output.enabled
             && cfg.midi == Default::default()
             && cfg.obs == Default::default()

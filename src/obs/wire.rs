@@ -289,7 +289,12 @@ fn decode(text: &str) -> Result<Response, Failure> {
     Ok(r)
 }
 
-async fn receive(socket: &mut Socket, frame: &Frame) -> Result<Response, Failure> {
+async fn receive(
+    socket: &mut Socket,
+    frame: &Frame,
+    register: Option<&Register>,
+    recent: Option<&VecDeque<Uuid>>,
+) -> Result<Response, Failure> {
     static PARSER: Semaphore = Semaphore::const_new(1);
     loop {
         let body = text(socket).await?;
@@ -300,7 +305,7 @@ async fn receive(socket: &mut Socket, frame: &Frame) -> Result<Response, Failure
         let parse_reply = move || {
             let mut reply = decode(&body)?;
             if reply.request_id != id.to_string() {
-                return Ok(None);
+                return Ok(Err(reply.request_id));
             }
             if reply.request_type != kind {
                 return Err(Failure::Malformed);
@@ -313,7 +318,7 @@ async fn receive(socket: &mut Socket, frame: &Frame) -> Result<Response, Failure
                     .take()
                     .and_then(|data| list.parse(&data).ok());
             }
-            Ok(Some(reply))
+            Ok(Ok(reply))
         };
         let reply = if offload {
             let slot = PARSER.acquire().await.map_err(|_| Failure::Lost)?;
@@ -326,8 +331,22 @@ async fn receive(socket: &mut Socket, frame: &Frame) -> Result<Response, Failure
         } else {
             parse_reply()?
         };
-        if let Some(reply) = reply {
-            return Ok(reply);
+        match reply {
+            Ok(reply) => {
+                if let Some(r) = register {
+                    r.lock().unwrap().unmatched = false;
+                }
+                return Ok(reply);
+            }
+            Err(other) => {
+                if let Some(r) = register
+                    && !recent.is_some_and(|ids| {
+                        Uuid::parse_str(&other).is_ok_and(|id| id != frame.id && ids.contains(&id))
+                    })
+                {
+                    r.lock().unwrap().unmatched = true;
+                }
+            }
         }
     }
 }
@@ -368,6 +387,7 @@ async fn exchange(
     register: &Register,
     start_by: Instant,
     until: Instant,
+    recent: &mut VecDeque<Uuid>,
 ) -> Result<Option<Response>, Failure> {
     let ready = poll_fn(|cx| Pin::new(&mut *socket).poll_ready(cx));
     match timeout_at(start_by, ready).await {
@@ -380,10 +400,15 @@ async fn exchange(
     let Some(deadline) = begin(socket, frame, register, start_by, until)? else {
         return Ok(None);
     };
+    // One in-flight frame per connection. Retain only IDs, across reconnects.
+    if recent.len() == 32 {
+        recent.pop_front();
+    }
+    recent.push_back(frame.id);
     let result = timeout_at(deadline, async {
         socket.flush().await.map_err(transport)?;
         register.lock().unwrap().stage = Stage::Awaiting;
-        receive(socket, frame).await
+        receive(socket, frame, Some(register), Some(recent)).await
     })
     .await
     .map_err(|_| Failure::Timeout)??;
@@ -393,11 +418,22 @@ async fn exchange(
     Ok(Some(result))
 }
 
-pub(super) async fn execute(socket: &mut Socket, job: &mut Job) -> Result<(), Failure> {
+pub(super) async fn execute(
+    socket: &mut Socket,
+    job: &mut Job,
+    recent: &mut VecDeque<Uuid>,
+) -> Result<(), Failure> {
     let mut start_by = job.start_by;
     loop {
-        let Some(reply) =
-            exchange(socket, &mut job.first, &job.register, start_by, job.until).await?
+        let Some(reply) = exchange(
+            socket,
+            &mut job.first,
+            &job.register,
+            start_by,
+            job.until,
+            recent,
+        )
+        .await?
         else {
             return Ok(());
         };
@@ -487,7 +523,7 @@ pub(super) async fn probe(config: Connection) -> Result<Version, Failure> {
                 .send(frame.message.take().unwrap())
                 .await
                 .map_err(transport)?;
-            let r = receive(&mut socket, &frame).await?;
+            let r = receive(&mut socket, &frame, None, None).await?;
             if !r.request_status.result {
                 return Ok(Version {
                     info_error: Some(Failure::Status(r.request_status.code)),

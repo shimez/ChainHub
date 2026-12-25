@@ -18,6 +18,60 @@ type Peer = WebSocketStream<TcpStream>;
 mod edition;
 
 #[tokio::test]
+async fn obs_failure_policy_controls_one_step_and_ignores_consumed_ticket() {
+    for stop in [true, false] {
+        let mut f = Fixture::new().await;
+        f.chain("/control","ignore",json!([{"kind":"obs","operation":"pause_record","stop_on_failure":stop},{"kind":"obs","operation":"resume_record"}]));
+        f.save();
+        let status = Status::new(|| {});
+        let (_tx, rx) = mpsc::channel(1);
+        let mut lifecycle = Lifecycle::new(f.folder.clone(), rx);
+        let mut log = Log::open(f.folder.join("logs"), |_| {}).unwrap();
+        let cfg = lifecycle.applied(&status, &mut log, startup::read(&f.folder).unwrap());
+        timeout(Duration::from_secs(6), async {
+            let mut peer = f.peer(&status).await;
+            let mut engine = Engine::resume(&cfg, Uuid::new_v4(), 0);
+            engine.attach_obs(lifecycle.obs.clone(), 1);
+            engine.request(cfg.config().chains[0].id(), Rc::from([]), &mut log);
+            let drain = |e: &mut Engine<'_>, l: &mut Log| {
+                while e.has_ready() {
+                    e.step(Instant::now(), || false, |_, _| panic!(), l);
+                }
+            };
+            drain(&mut engine, &mut log);
+            let first = read(&mut peer).await;
+            respond(&mut peer, &first, 600, json!({})).await;
+            let (reg, r) = engine.next_obs().await;
+            let copy = obs::Completion {
+                key: r.key,
+                generation: r.generation,
+                request: r.request,
+                stage: r.stage,
+                outcome: r.outcome,
+                candidates: None,
+            };
+            engine.finish_obs((reg.clone(), r), &mut log);
+            engine.finish_obs((reg, copy), &mut log);
+            assert_eq!(engine.has_ready(), !stop);
+            drain(&mut engine, &mut log);
+            assert_eq!(engine.has_obs(), !stop);
+            if !stop {
+                let next = read(&mut peer).await;
+                assert_eq!(next["d"]["requestType"], "ResumeRecord");
+                respond(&mut peer, &next, 100, json!({})).await;
+                let done = engine.next_obs().await;
+                engine.finish_obs(done, &mut log);
+                assert!(!engine.has_ready() && !engine.has_obs());
+            }
+            engine.terminate("exit", &mut log);
+        })
+        .await
+        .unwrap();
+        log.finish(Duration::from_secs(1));
+    }
+}
+
+#[tokio::test]
 async fn consumed_terminal_cannot_complete_a_new_registration_at_the_same_position() {
     let mut f = Fixture::new().await;
     f.chain(

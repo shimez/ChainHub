@@ -4,6 +4,42 @@ use super::super::{
 };
 use super::*;
 mod revision;
+#[test]
+fn http_first_incompatible_save_and_offline_restore() {
+    for inject in [
+        Inject::Short,
+        Inject::Corrupt,
+        Inject::Protection,
+        Inject::Conflict,
+        Inject::Replace,
+        Inject::None,
+    ] {
+        let mut v = json!(RawConfig::default());
+        let dir = folder(&v);
+        let old = Disk::load(&dir).unwrap();
+        v["chains"] = json!([{"id":id(1),"name":"A","retrigger":"ignore","actions":[{"kind":"obs","operation":"pause_record","stop_on_failure":false}]}]);
+        let result = store::save(&dir, &old, v.to_string().as_bytes(), inject, || Ok(()));
+        let bak = dir.join(format!("config.pre-http.{}.bak", old.revision));
+        if inject == Inject::None {
+            let next = result.unwrap();
+            assert_eq!(fs::read(&bak).unwrap(), old.bytes);
+            assert!(restore_http(&dir, &old.revision, &old.revision).is_err());
+            assert_eq!(
+                restore_http(&dir, &next, &old.revision).unwrap(),
+                old.revision
+            );
+            assert_eq!(fs::read(&bak).unwrap(), old.bytes);
+        } else {
+            assert!(result.is_err())
+        }
+        let mut expected = old.bytes;
+        if inject == Inject::Conflict {
+            expected.push(b' ')
+        }
+        assert_eq!(fs::read(dir.join("config.json")).unwrap(), expected);
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
 fn id(n: u128) -> Uuid {
     Uuid::from_u128(n)
 }

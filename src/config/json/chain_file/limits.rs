@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 #[derive(Default)]
 struct Budget {
+    has_policy: bool,
     values: usize,
     actions: usize,
     path: String,
@@ -43,7 +44,7 @@ impl Budget {
     }
 }
 
-pub(super) fn check(input: &str) -> Result<Option<Error>, Error> {
+pub(super) fn check(input: &str) -> Result<(Option<Error>, bool), Error> {
     let mut budget = Budget::default();
     let mut de = serde_json::Deserializer::from_str(input);
     Scan {
@@ -54,7 +55,7 @@ pub(super) fn check(input: &str) -> Result<Option<Error>, Error> {
     .deserialize(&mut de)
     .and_then(|_| de.end())
     .map_err(|_| Error::new(budget.error.unwrap_or("json"), budget.location()))?;
-    Ok(budget.native_error)
+    Ok((budget.native_error, budget.has_policy))
 }
 
 struct Scan<'a> {
@@ -79,7 +80,7 @@ impl Scan<'_> {
         // In particular, do not accept serde's alternate enum or UUID forms.
         if matches!(
             self.field,
-            "id" | "chain_id" | "root_chain_id" | "output_id" | "message" | "mode"
+            "id" | "chain_id" | "root_chain_id" | "output_id" | "profile_id" | "message" | "mode"
         ) {
             self.budget.native_issue("invalid_value");
         }
@@ -112,14 +113,18 @@ impl<'de> Visitor<'de> for Scan<'_> {
         self.scalar()
     }
     fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
-        self.budget.native_issue("invalid_value");
+        // Only HTTP body / typed JSON nodes admit null. The native parser
+        // still checks every field, including array members.
+        if !matches!(self.field, "body" | "root" | "node" | "") {
+            self.budget.native_issue("invalid_value");
+        }
         Ok(())
     }
     fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<(), E> {
         self.budget.string(value)?;
         if matches!(
             self.field,
-            "id" | "chain_id" | "root_chain_id" | "output_id"
+            "id" | "chain_id" | "root_chain_id" | "output_id" | "profile_id"
         ) && !Uuid::parse_str(value).is_ok_and(|id| !id.is_nil() && id.to_string() == value)
         {
             self.budget.native_issue("uuid");
@@ -130,6 +135,7 @@ impl<'de> Visitor<'de> for Scan<'_> {
         self.container()?;
         let mut keys = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
+            self.budget.has_policy |= key == "stop_on_failure";
             self.budget.string(&key)?;
             if !keys.insert(key.clone()) {
                 return Err(self.budget.reject("duplicate_key"));
@@ -190,6 +196,7 @@ impl<'de> Visitor<'de> for Scan<'_> {
             match self.field {
                 "chains" if i > 128 => return Err(self.budget.reject("chains")),
                 "midi_outputs" if i > 16 => return Err(self.budget.reject("outputs")),
+                "http_profiles" if i > 16 => return Err(self.budget.reject("profiles")),
                 "actions" => {
                     self.budget.actions += 1;
                     if self.budget.actions > 2048 {

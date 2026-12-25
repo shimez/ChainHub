@@ -185,6 +185,9 @@ impl Editor {
     }
     fn view(&self) -> Check<Value> {
         let disk = Disk::load(&self.folder)?;
+        if disk.model.raw.requires_http_v1() || self.active.raw.requires_http_v1() {
+            return Err(Error::Request);
+        }
         let public = Some((disk.revision.as_str(), self.salt));
         Ok(
             json!({"format":FORMAT,"generation":self.generation,"revision":disk.revision,
@@ -200,6 +203,9 @@ impl Editor {
         config: Option<&RawValue>,
         cap: Capability,
     ) -> Check<()> {
+        if self.active.raw.requires_http_v1() || disk.model.raw.requires_http_v1() {
+            return Err(Error::Request);
+        }
         if !cap.output()
             && (self.active.raw.requires_keyboard_v2() || disk.model.raw.requires_keyboard_v2())
         {

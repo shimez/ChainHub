@@ -134,6 +134,19 @@ fn volume(value: &Value, mode: Volume) -> Result<f64, &'static str> {
 }
 
 impl ObsAction {
+    pub fn read_label(&self) -> Option<&'static str> {
+        match self {
+            Self::SetSceneItemVisibility {
+                visibility: Visibility::Toggle,
+                ..
+            } => Some("GetSceneItemEnabled"),
+            Self::SetInputVolume {
+                mode: Volume::Relative,
+                ..
+            } => Some("GetInputVolume"),
+            _ => None,
+        }
+    }
     pub(super) fn validate(&self, path: &str) -> Result<(), ConfigError> {
         let check = |field: &str,
                      source: &ValueSource,

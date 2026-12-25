@@ -224,7 +224,7 @@ impl<'a> Engine<'a> {
         outcome: Option<serde_json::Value>,
         reason: impl fmt::Display,
     ) {
-        let Action::Obs(action) = &run.current.actions[run.current.pc] else {
+        let Action::Obs { action, .. } = &run.current.actions[run.current.pc] else {
             unreachable!()
         };
         let text = format!(
@@ -243,6 +243,33 @@ impl<'a> Engine<'a> {
             ),
             outcome,
         ));
+    }
+    fn failed_obs(
+        &mut self,
+        mut run: Run<'a>,
+        log: &mut Log,
+        outcome: obs::Outcome,
+        reason: impl fmt::Display,
+    ) {
+        let Action::Obs {
+            stop_on_failure, ..
+        } = run.current.actions[run.current.pc]
+        else {
+            unreachable!()
+        };
+        let proceed = stop_on_failure.continues(outcome.failure_class()) && !self.exiting;
+        let decision = if proceed { "continued" } else { "stopped" };
+        self.obs_error(
+            &run,
+            log,
+            Some(outcome.detail()),
+            format_args!("{reason} decision={decision}"),
+        );
+        if proceed {
+            // Do not report a successful action. Preserve the current run's key owner.
+            run.current.pc += 1;
+            self.schedule(run, log);
+        }
     }
     pub fn finish_obs(
         &mut self,
@@ -264,21 +291,29 @@ impl<'a> Engine<'a> {
             && done.key.settings == self.settings
             && done.generation == *connection;
         let run = self.runs.remove(&registration.chain).unwrap();
-        let Action::Obs(action) = &run.current.actions[run.current.pc] else {
+        let Action::Obs { action, .. } = &run.current.actions[run.current.pc] else {
             unreachable!()
+        };
+        let kind = done.request.map(|(_, kind)| kind);
+        let write = kind == Some(action.label());
+        let read = kind.is_some() && kind == action.read_label();
+        let consistent = match done.outcome {
+            obs::Outcome::Unsent(_) => kind.is_none() && done.stage == obs::Stage::Unsent,
+            obs::Outcome::ReadFailed(_) => read && done.stage != obs::Stage::Unsent,
+            obs::Outcome::Unknown(_) => write && done.stage != obs::Stage::Unsent,
+            obs::Outcome::Rejected(_) => (read || write) && done.stage == obs::Stage::Awaiting,
+            obs::Outcome::Success => write && done.stage == obs::Stage::Awaiting,
         };
         // The ticket is one-shot. A mismatched terminal on this exact ticket
         // cannot be retried; fail closed rather than leaving a stranded run.
-        if !matches {
+        if !matches || !consistent {
             self.obs_error(
                 &run,
                 log,
                 Some(serde_json::json!({"reason":{"code":"obs.correlation"}})),
                 "terminal correlation mismatch",
             );
-        } else if done.outcome == obs::Outcome::Success
-            && done.request.is_some_and(|(_, kind)| kind == action.label())
-        {
+        } else if done.outcome == obs::Outcome::Success {
             self.advance(run, log);
         } else {
             let reason = match done.outcome {
@@ -288,10 +323,10 @@ impl<'a> Engine<'a> {
                 | obs::Outcome::ReadFailed(e) => e,
                 obs::Outcome::Success => obs::Failure::Malformed,
             };
-            self.obs_error(
-                &run,
+            self.failed_obs(
+                run,
                 log,
-                Some(done.outcome.detail()),
+                done.outcome,
                 format_args!(
                     "connection={} wait={} request={:?} stage={:?} {:?} {}",
                     done.generation,
@@ -308,7 +343,7 @@ impl<'a> Engine<'a> {
         if let Phase::Obs(_, key, generation, cancel) = &run.phase
             && let Some(result) = cancel.stop()
         {
-            let Action::Obs(action) = &run.current.actions[run.current.pc] else {
+            let Action::Obs { action, .. } = &run.current.actions[run.current.pc] else {
                 unreachable!()
             };
             let stage = match result {
@@ -796,7 +831,10 @@ impl<'a> Engine<'a> {
                     Err(e) => self.midi_error(&run, log,serde_json::json!({"code":"dispatch.output_unsent","args":{"reason":e,"output":output.to_string()}}), format_args!("未送信: {e} ({output})")),
                 }
             }
-            Action::Obs(action) => {
+            Action::HttpRequest(_) => {
+                self.event(log, "ERROR", &run, "HTTP unavailable: protected stop");
+            }
+            Action::Obs { action, .. } => {
                 let op = match action.resolve(&run.input) {
                     Ok(op) => op,
                     Err(e) => {
@@ -833,10 +871,10 @@ impl<'a> Engine<'a> {
                         });
                         self.runs.insert(key.chain, run);
                     }
-                    Err(e) => self.obs_error(
-                        &run,
+                    Err(e) => self.failed_obs(
+                        run,
                         log,
-                        Some(obs::Outcome::Unsent(e).detail()),
+                        obs::Outcome::Unsent(e),
                         format_args!("Unsent: {e:?} {} {:?}", e.description(), snap.state),
                     ),
                 }

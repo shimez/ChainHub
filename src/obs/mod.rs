@@ -42,6 +42,8 @@ pub enum Failure {
     Timeout,
     TooLarge,
     NotReady,
+    /// Confirmed temporary unavailability on a live, matching registration.
+    Unavailable,
     Full,
     Cancelled,
     Lost,
@@ -62,7 +64,7 @@ impl Failure {
             Self::Close(code) => return json!({"code":"obs.close","args":{"code":code}}),
             Self::Timeout => "obs.timeout",
             Self::TooLarge => "obs.too_large",
-            Self::NotReady => "obs.not_ready",
+            Self::NotReady | Self::Unavailable => "obs.not_ready",
             Self::Full => "obs.full",
             Self::Cancelled => "obs.cancelled",
             Self::Lost => "obs.lost",
@@ -85,7 +87,7 @@ impl Failure {
             Self::Malformed => "不正な応答",
             Self::Timeout => "タイムアウト",
             Self::TooLarge => "通信サイズ上限超過",
-            Self::NotReady => "接続未確立",
+            Self::NotReady | Self::Unavailable => "接続未確立",
             Self::Full => "処理枠に空きがありません",
             Self::Cancelled => "停止による取消",
             Self::Lost => "通信処理終了",
@@ -227,6 +229,21 @@ pub enum Outcome {
     Unknown(Failure),
 }
 impl Outcome {
+    /// Caller must first verify the registration, generation and operation.
+    pub fn failure_class(self) -> crate::config::FailureClass {
+        use crate::config::FailureClass::*;
+        use Failure::*;
+        match self {
+            Self::Rejected(n) if n != 100 => Ordinary,
+            Self::Unsent(Full | Unavailable) => Ordinary,
+            Self::Unsent(e) | Self::Unknown(e) | Self::ReadFailed(e)
+                if matches!(e, Transport | Timeout | Close(1000 | 1001 | 4009)) =>
+            {
+                Ordinary
+            }
+            _ => Protected,
+        }
+    }
     pub fn detail(self) -> serde_json::Value {
         use serde_json::json;
         let (outcome, failure) = match self {
@@ -251,6 +268,7 @@ pub struct Completion {
 }
 
 struct Progress {
+    unmatched: bool,
     key: Key,
     generation: u64,
     request: Option<(Uuid, &'static str)>,
@@ -261,6 +279,13 @@ struct Progress {
 
 impl Progress {
     fn failure(&self, error: Failure) -> Outcome {
+        // A foreign reply is never a success. If no matching reply follows,
+        // do not downgrade an unexplained correlation problem to a timeout.
+        let error = if self.unmatched && !matches!(error, Failure::Cancelled | Failure::Lost) {
+            Failure::Malformed
+        } else {
+            error
+        };
         match (self.stage, self.modifying) {
             (Stage::Unsent, _) => Outcome::Unsent(error),
             (_, true) => Outcome::Unknown(error),
@@ -494,11 +519,28 @@ impl Owner {
         let now = Instant::now();
         let candidate = matches!(operation, Operation::List(_));
         let check = |s: &mut Shared| {
-            if s.settings != key.settings
-                || s.snapshot.generation != generation
-                || s.snapshot.state != State::Ready
-            {
+            if s.settings != key.settings || s.snapshot.generation != generation {
                 return Err(Failure::NotReady);
+            }
+            if s.snapshot.state != State::Ready {
+                let temporary = matches!(
+                    s.snapshot.state,
+                    State::Disconnected
+                        | State::Connecting
+                        | State::Identifying
+                        | State::Retrying(
+                            Failure::Transport
+                                | Failure::Timeout
+                                | Failure::Close(1000 | 1001 | 4009),
+                            _
+                        )
+                        | State::Suspended(Failure::Close(4009))
+                );
+                return Err(if !candidate && temporary && s.connection.is_some() {
+                    Failure::Unavailable
+                } else {
+                    Failure::NotReady
+                });
             }
             s.expire();
             if !candidate && s.controls.len() >= 8 {
@@ -521,6 +563,7 @@ impl Owner {
         check(&mut s)?;
         let (reply, receiver) = oneshot::channel();
         let register = Arc::new(Mutex::new(Progress {
+            unmatched: false,
             key,
             generation,
             request: None,

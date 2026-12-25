@@ -1,4 +1,5 @@
 mod calls;
+pub mod http;
 mod json;
 pub mod key_output;
 pub use json::chain_file;
@@ -68,7 +69,13 @@ pub struct OscConfig {
 pub enum Action {
     Keyboard(key_output::KeyAction),
     Midi(midi::SendAction),
-    Obs(ObsAction),
+    Obs {
+        #[serde(flatten)]
+        action: ObsAction,
+        #[serde(skip_serializing_if = "FailurePolicy::stops")]
+        stop_on_failure: FailurePolicy,
+    },
+    HttpRequest(Box<http::Request>),
     Osc {
         address: String,
         arguments: Vec<ValueSource>,
@@ -88,7 +95,38 @@ pub enum Action {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct FailurePolicy(pub bool);
+impl Default for FailurePolicy {
+    fn default() -> Self {
+        Self(true)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureClass {
+    Ordinary,
+    Protected,
+}
+impl FailurePolicy {
+    pub fn stops(&self) -> bool {
+        self.0
+    }
+    pub fn continues(self, class: FailureClass) -> bool {
+        !self.0 && class == FailureClass::Ordinary
+    }
+}
 impl Action {
+    pub fn requires_v3(&self) -> bool {
+        match self {
+            Self::Obs {
+                stop_on_failure, ..
+            } => !stop_on_failure.stops(),
+            Self::HttpRequest(_) => true,
+            Self::Loop { actions, .. } => actions.iter().any(Self::requires_v3),
+            _ => false,
+        }
+    }
     pub fn contains_keyboard(&self) -> bool {
         match self {
             Self::Keyboard(_) => true,
@@ -184,6 +222,8 @@ impl Trigger {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RawConfig {
+    #[serde(skip_serializing_if = "http::Settings::empty")]
+    pub http: http::Settings,
     #[serde(skip_serializing_if = "key_output::Permission::off")]
     pub keyboard_output: key_output::Permission,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -200,6 +240,7 @@ impl Default for RawConfig {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            http: Default::default(),
             keyboard_output: Default::default(),
             keyboard: None,
             midi: midi::Settings::default(),
@@ -310,6 +351,13 @@ fn walk_actions(
 }
 
 impl RawConfig {
+    pub fn requires_http_v1(&self) -> bool {
+        !self.http.empty()
+            || self
+                .chains
+                .iter()
+                .any(|c| c.actions.iter().any(Action::requires_v3))
+    }
     pub fn has_keyboard_actions(&self) -> bool {
         self.chains
             .iter()
@@ -366,7 +414,11 @@ impl RawConfig {
     }
 
     pub fn validate(self) -> Result<ValidatedConfig, ConfigError> {
+        self.validate_for(false)
+    }
+    fn validate_for(self, portable: bool) -> Result<ValidatedConfig, ConfigError> {
         self.midi.validate()?;
+        self.http.validate()?;
         if self.schema_version != 1 {
             return Err(
                 ConfigError::new("schema_version", "unsupported schema version")
@@ -397,7 +449,8 @@ impl RawConfig {
                         }
                     }
                     Action::Midi(a) => a.validate(&self.midi, p, depth)?,
-                    Action::Obs(action) => action.validate(p)?,
+                    Action::Obs { action, .. } => action.validate(p)?,
+                    Action::HttpRequest(a) => a.validate(&self.http, p, depth, portable)?,
                     Action::CallChain { chain_id } => {
                         edges[i].push((*chain_id, format!("{p}.chain_id")))
                     }
@@ -550,6 +603,7 @@ impl RawConfig {
                 bucket.push(i);
             }
         }
+        self.check_http_approvals()?;
         Ok(ValidatedConfig {
             raw: self,
             chains,

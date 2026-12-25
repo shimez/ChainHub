@@ -103,7 +103,11 @@ async fn ping(socket: &mut wire::Socket) -> Result<(), Failure> {
     .map_err(|_| Failure::Timeout)?
 }
 
-async fn session(owner: &Owner, socket: &mut wire::Socket) -> Result<(), Failure> {
+async fn session(
+    owner: &Owner,
+    socket: &mut wire::Socket,
+    recent: &mut VecDeque<Uuid>,
+) -> Result<(), Failure> {
     let idle = Duration::from_secs(30);
     let mut next_ping = Instant::now() + idle;
     loop {
@@ -115,7 +119,7 @@ async fn session(owner: &Owner, socket: &mut wire::Socket) -> Result<(), Failure
             job
         };
         if let Some(mut job) = job {
-            if let Err(error) = drive(owner, wire::execute(socket, &mut job)).await {
+            if let Err(error) = drive(owner, wire::execute(socket, &mut job, recent)).await {
                 job.register.lock().unwrap().fail(error);
                 return Err(error);
             }
@@ -140,6 +144,7 @@ async fn connected(
     config: Connection,
     retry: &mut Retry,
 ) {
+    let mut recent = VecDeque::new();
     loop {
         {
             let mut s = owner.shared.lock().unwrap();
@@ -180,7 +185,7 @@ async fn connected(
                         let _ = timeout(Duration::from_millis(500),socket.close(None)).await;
                         return;
                     }
-                    result = session(owner, &mut socket) => result.unwrap_err(),
+                    result = session(owner, &mut socket,&mut recent) => result.unwrap_err(),
                 };
                 if since.elapsed() >= Duration::from_secs(30) {
                     retry.step = 0;

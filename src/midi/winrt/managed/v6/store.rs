@@ -71,6 +71,30 @@ pub(super) struct Disk {
     pub revision: String,
     pub model: Model,
 }
+
+/// Offline rollback only. The caller must stop the application, identify both
+/// revisions and retain a copy of the newer configuration before invoking it.
+#[allow(dead_code)]
+pub(super) fn restore_http(dir: &Path, current: &str, original: &str) -> Check<String> {
+    if original.len() != 64 || !original.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::Invalid);
+    }
+    let old = Disk::load(dir)?;
+    if old.revision != current || !old.model.raw.requires_http_v1() {
+        return Err(Error::Conflict);
+    }
+    let descriptor = security(&open(&dir.join("config.json"), false)?)?;
+    let mut backup = open(&dir.join(format!("config.pre-http.{original}.bak")), false)?;
+    same(&backup, &descriptor)?;
+    let bytes = read(&mut backup)?;
+    if startup::revision(&bytes)? != original || Model::disk(&bytes)?.raw.requires_http_v1() {
+        return Err(Error::Invalid);
+    }
+    save(dir, &old, &bytes, Inject::None, || {
+        same(&backup, &descriptor)?;
+        Ok(())
+    })
+}
 impl Disk {
     pub fn load(dir: &Path) -> Check<Self> {
         let bytes = read(&mut open(&dir.join("config.json"), false)?)?;
@@ -128,9 +152,14 @@ pub(super) fn save(
     };
     let descriptor = security(&check()?)?;
     let mut backups = vec![];
-    let first_output =
-        !old.model.raw.requires_keyboard_v2() && Model::disk(next)?.raw.requires_keyboard_v2();
-    for (needed, label) in [(old.model.legacy, "4.1"), (first_output, "keyboard")] {
+    let candidate = Model::disk(next)?.raw;
+    let first_output = !old.model.raw.requires_keyboard_v2() && candidate.requires_keyboard_v2();
+    let first_http = !old.model.raw.requires_http_v1() && candidate.requires_http_v1();
+    for (needed, label) in [
+        (old.model.legacy, "4.1"),
+        (first_output, "keyboard"),
+        (first_http, "http"),
+    ] {
         if !needed {
             continue;
         }

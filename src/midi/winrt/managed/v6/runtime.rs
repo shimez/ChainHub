@@ -245,6 +245,7 @@ impl Midi {
             if path == "config" {
                 let mut view = match e.view() {
                     Ok(v) => v,
+                    Err(Error::Request) => return Err(Error::Request),
                     Err(_) => {
                         let data = fs::read(e.folder.join("config.json"))?;
                         let rev = startup::revision(&data)?;
@@ -261,6 +262,9 @@ impl Midi {
                         json!({"format":FORMAT,"config":null,"applied":e.active.document(Some((&rev,e.salt))),"revision":rev,"generation":e.generation,"pending":true,"disk_error":reason,"disk_detail":detail})
                     }
                 };
+                if e.active.raw.requires_http_v1() {
+                    return Err(Error::Request);
+                }
                 if !cap.output()
                     && (e.active.raw.requires_keyboard_v2()
                         || Disk::load(&e.folder).is_ok_and(|d| d.model.raw.requires_keyboard_v2()))
@@ -329,6 +333,12 @@ impl Midi {
         }
         let old = Disk::load(path).map_err(|_| io::Error::other("invalid disk"))?;
         let candidate = ValidatedConfig::from_json(text).map_err(io::Error::other)?;
+        if editor.active.raw.requires_http_v1()
+            || old.model.raw.requires_http_v1()
+            || candidate.config().requires_http_v1()
+        {
+            return Err(io::Error::other("HTTP edits require http_v1"));
+        }
         if editor.active.raw.keyboard.is_some()
             || editor.active.raw.requires_keyboard_v2()
             || old.model.raw.requires_keyboard_v2()
