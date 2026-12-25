@@ -37,12 +37,19 @@ pub(super) struct Search {
     pub(super) tokens: HashMap<Uuid, (Uuid, Pick)>,
     pub(super) revision: String,
 }
-fn candidate(s: &State, row: &Row) -> Option<Key> {
-    // Only the in-memory editor fixture can offer synthetic groups before MP-C2.
-    let mut key = if GROUP_RUNTIME || (cfg!(test) && !s.live) {
-        row.usb_candidate(&s.inventory.lane(row.key.direction).rows)?
+fn candidate(s: &State, row: &Row, saved: Option<&Key>) -> Option<Key> {
+    let mut key = if let Some(k) = saved
+        && matches!(k.proof, Proof::UsbGroup(_))
+        && k.direction == row.key.direction
+        && k.id == row.key.id
+    {
+        // An absent sibling must not turn an existing group into a
+        // legacy USB or manual choice, even after a partial read.
+        let mut observed = row.key.clone();
+        observed.proof = Proof::UsbGroup(row.group_proof()?);
+        observed
     } else {
-        row.key.clone()
+        row.usb_candidate(&s.inventory.lane(row.key.direction).rows)?
     };
     if key.proof == Proof::Manual
         && let Some(container) = row.container
@@ -136,7 +143,11 @@ impl Editor {
                     {
                         warning.get_or_insert(discovery::Issue::Identity);
                     }
-                    let Some(key) = candidate(s, row) else {
+                    let saved = disk.model.bindings.values().find_map(|b| match b {
+                        Binding::Auto(k) if k.direction == dir && k.id == row.key.id => Some(k),
+                        _ => None,
+                    });
+                    let Some(key) = candidate(s, row, saved) else {
                         continue;
                     };
                     let used = s
@@ -252,12 +263,9 @@ impl Editor {
                 || (p.key.ble() || p.key.proof == Proof::Manual)
                     && s.inventory.get(Source::Bluetooth).discovery != p.ble_epoch
                 || s.inventory.check(&p.key) != Some(Match::Available)
-                || !s
-                    .inventory
-                    .lane(p.key.direction)
-                    .rows
-                    .iter()
-                    .any(|r| r.key.id == p.key.id && candidate(s, r).as_ref() == Some(&p.key))
+                || !s.inventory.lane(p.key.direction).rows.iter().any(|r| {
+                    r.key.id == p.key.id && candidate(s, r, Some(&p.key)).as_ref() == Some(&p.key)
+                })
                 || s.leases
                     .values()
                     .any(|l| s.lease_conflicts(l, &p.key) && (l.reg.id != *id || l.invalid))
@@ -410,9 +418,12 @@ impl Editor {
                 let (state,state_code)=if isolated||lease.is_some_and(|l|l.quarantine.is_some()){("隔離中","quarantined")}
                     else if *binding==Binding::Reselect{("初回再選択が必要","reselect")}
                     else if !self.active.raw.midi.enabled{("無効","disabled")}
+                    else if matches!(binding,Binding::Auto(k) if matches!(k.proof,Proof::UsbGroup(_))) && lane.uncertain && lane.fault.is_none(){("識別を確認中","checking")}
                     else if let Some(l)=lease{
                         if l.invalid{("停止中","stopping")}else if self.active_stamp(s,d.id,direction(input)).is_some(){("接続済み","ready")}else{("接続中","connecting")}
                     }else if lane.fault.is_some()||ble&&bt.fault.is_some(){("接続失敗（監視）","watch_failed")}
+                    else if s.regs.iter().find(|r|r.id==d.id).is_some_and(|r|s.leases.values().any(|l|s.lease_conflicts(l,&r.key))){("安全のため接続保留","safety_hold")}
+                    else if matches!(binding,Binding::Auto(k) if matches!(k.proof,Proof::UsbGroup(_)) && s.inventory.check(k)==Some(Match::Missing)){("再接続待ち","reconnect_wait")}
                     else if let Some(r)=s.retry.get(&d.id).filter(|r|r.fault.is_some()){
                         match r.fault.map(|f|f.reason){
                             Some(super::super::Reason::Access)=>("接続失敗（アクセス権を確認）","access_denied"),
@@ -424,6 +435,9 @@ impl Editor {
                     else if let Binding::Auto(k)=binding{match s.inventory.check(k){
                         Some(Match::Offline)=>("Windows の接続復帰待ち","windows_wait"),
                         Some(Match::Ambiguous)=>("候補が複数","ambiguous"),
+                        Some(Match::Review) if matches!(&k.proof,Proof::UsbGroup(g) if lane.rows.iter().any(|r|
+                            (r.key.id.eq_ignore_ascii_case(&k.id) || (r.usb.ump.as_ref()==Some(&g.ump) && r.usb.group==Some(g.group)))
+                            && r.group_proof().is_some_and(|b|b!=*g || r.key.id!=k.id)))=>("再選択が必要","port_changed"),
                         Some(Match::Review)=>("識別情報不足","identity_missing"),
                         _=>("未接続","disconnected")
                     }}else{("手動選択が必要","manual")};

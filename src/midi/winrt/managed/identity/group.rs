@@ -1,6 +1,5 @@
-//! MP-C1. Keep selection and live admission closed until watcher integration.
+//! Direction-specific USB port evidence and collision rules.
 use super::*;
-pub(in super::super) const GROUP_RUNTIME: bool = false;
 
 #[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,7 +75,7 @@ impl Row {
                 || same(self.usb.parent.as_deref(), other.usb.parent.as_deref())
                 || self.container.is_some() && self.container == other.container)
     }
-    fn group_proof(&self) -> Option<UsbGroup> {
+    pub fn group_proof(&self) -> Option<UsbGroup> {
         let Proof::Usb {
             instance,
             parent,

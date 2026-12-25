@@ -26,6 +26,15 @@ impl<'a> Engine<'a> {
             .as_ref()
             .ok_or(http::Failure::Permission)
             .and_then(|pool| {
+                // Recheck the originating lease even after a Wait, Loop or Call.
+                if let Some(serial) = run.midi_source
+                    && !self
+                        .midi
+                        .as_ref()
+                        .is_some_and(|m| m.input_current(self.settings, serial))
+                {
+                    return Err(http::Failure::Permission);
+                }
                 pool.submit(key, self.config, request, &run.input, run.current.index())
             });
         match result {

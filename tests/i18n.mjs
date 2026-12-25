@@ -4,9 +4,24 @@ import {languages,preferred,setLocale,tr,htmlText,plural,joinNames,escapeText} f
 import {entries} from "../src/webui/osc-catalog.js";
 import {search} from "../src/webui/osc-picker.js";
 import {waitTime} from "../src/webui/values.js";
-import {knownMidi,midiState,describe} from "../src/webui/messages.js";
+import {knownMidi,midiState,describe,portLabels} from "../src/webui/messages.js";
 import {obsChoices,refreshChoices,voices,midiFields,midiMatch,encode,decode} from "../src/webui/config.js";
 import {routeInfo} from "../src/webui/routes.js";
+
+test("MP-C2 only disambiguates duplicate names within one direction",()=>{
+  const ports=["Studio","MIDIIN2 (Studio)","Studio","Studio"].map((name,i)=>
+    Object.freeze({name,input:i!==2,index:i+11,token:String(i)}));
+  assert.deepEqual(portLabels(ports.slice(0,3)),ports.slice(0,3));
+  const labels=portLabels(ports);
+  assert.deepEqual(labels.map(p=>p.name),["Studio (1/2)","MIDIIN2 (Studio)","Studio","Studio (2/2)"]);
+  assert.deepEqual(labels.map(p=>p.token),ports.map(p=>p.token));
+  for(const lang of ["ja","en"]){
+    setLocale(lang);
+    const codes=["checking","safety_hold","port_changed","reconnect_wait","identity_missing","ready"];
+    assert.ok(codes.every(knownMidi));
+    assert.equal(new Set(codes.map(state_code=>midiState({state_code}))).size,codes.length);
+  }
+});
 
 test("localized list separators preserve names, order and punctuation",()=>{
   const names=Object.freeze(["A、B","C, D","A、B"]);
@@ -61,7 +76,7 @@ test("first preferred language only, including invalid tags",()=>{
 });
 test("dictionary parity, plain text, substitution and fallback",()=>{
   const {ja,en}=languages;
-  assert.equal(Object.keys(ja).length,1453);
+  assert.equal(Object.keys(ja).length,1458);
   assert.deepEqual(Object.keys(ja).sort(),Object.keys(en).sort());
   const names=s=>[...new Set(s.match(/\{\w+\}/g))].sort();
   for(const [key,text] of Object.entries(ja)){

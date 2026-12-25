@@ -246,7 +246,9 @@ impl State {
             {
                 l.flush();
                 l.stamp.config = self.config;
-                l.gate.publish(Some(self.config));
+                let paused = matches!(l.reg.key.proof, Proof::UsbGroup(_))
+                    && self.inventory.lane(l.reg.key.direction).uncertain;
+                l.gate.publish(Some(if paused { 0 } else { self.config }));
             } else {
                 l.invalidate()
             }
@@ -256,17 +258,6 @@ impl State {
         true
     }
     fn reserve(&mut self, id: Uuid, now: Duration) -> Option<Serial> {
-        if !GROUP_RUNTIME
-            && self
-                .regs
-                .iter()
-                .any(|r| r.id == id && matches!(r.key.proof, Proof::UsbGroup(_)))
-        {
-            return None;
-        }
-        self.reserve_checked(id, now)
-    }
-    fn reserve_checked(&mut self, id: Uuid, now: Duration) -> Option<Serial> {
         let reg = self.regs.iter().find(|r| r.id == id)?;
         let key = &reg.key;
         if self.exit.is_some()
@@ -348,9 +339,13 @@ impl State {
         true
     }
     fn current(&self, stamp: Stamp) -> bool {
-        self.leases
-            .get(&stamp.serial)
-            .is_some_and(|l| !l.invalid && l.stamp == stamp && l.phase == Phase::Ready)
+        self.leases.get(&stamp.serial).is_some_and(|l| {
+            !l.invalid
+                && l.stamp == stamp
+                && l.phase == Phase::Ready
+                && (!matches!(l.reg.key.proof, Proof::UsbGroup(_))
+                    || !self.inventory.lane(l.reg.key.direction).uncertain)
+        })
     }
     fn invalidate(&mut self, s: Serial) {
         if let Some(l) = self.leases.get_mut(&s) {

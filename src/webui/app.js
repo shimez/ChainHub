@@ -1,7 +1,7 @@
 import {tr, plural, htmlText, locale, joinNames} from "./i18n.js";
 import {refreshChoices} from "./config.js";
 import {mount} from "./language.js";
-import {knownMidi,midiState,describe,discovery} from "./messages.js";
+import {knownMidi,midiState,describe,discovery,portLabels} from "./messages.js";
 import {httpApi as api, request, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import * as HTTP from "./http.js";
 import * as Keyboard from "./keyboard.js";
@@ -428,8 +428,7 @@ function portPicker(key,id,label,manualOnly=false) {
       const reason = conflict || (p.usedBy ? tr("midi.port.refresh") : "");
       const disabled = conflict || (p.usedBy && p.usedBy!==self);
       if (!translationRoot && disabled && picked.get(id)===p.token) picked.delete(id);
-      const number = options.filter(q=>q.name===p.name).length>1 ? ` (#${p.index})` : "";
-      return `<option value="${esc(p.token)}" ${disabled ? "disabled" : picked.get(id)===p.token ? "selected" : ""}>${esc(p.name)}${number} · ${p.binding.kind==="manual" ? tr("midi.port.manual") : tr("midi.port.auto")}${reason ? `（${reason}）` : ""}</option>`;
+      return `<option value="${esc(p.token)}" ${disabled ? "disabled" : picked.get(id)===p.token ? "selected" : ""}>${esc(p.name)} · ${p.binding.kind==="manual" ? tr("midi.port.manual") : tr("midi.port.auto")}${reason ? `（${reason}）` : ""}</option>`;
     }).join("")}</select>`;
 }
 
@@ -546,6 +545,9 @@ function connectionView(key,i,d,p,savedDevice,unsaved) {
     help = next?.stale ? tr("midi.help.expired") :
       tr("midi.help.connectAfterApply");
   } else if (paused) help = tr("midi.help.reselect");
+  else if (state==="safety_hold") help=tr("midi.help.hold");
+  else if (state==="port_changed") help=tr("midi.help.changed");
+  else if (state==="checking") help="";
   else if (state==="windows_wait") help=tr("midi.help.checkBluetooth");
   else if (state==="identity_missing") help=tr("midi.help.searchAgain");
   else if (!p) help = tr("midi.help.refresh");
@@ -666,7 +668,7 @@ async function editMidi(action,key,index) {
       }
       const found = await api("midi/devices",JSON.stringify({format:"midi_v6",base,inputs:ids(m.inputs),outputs:ids(m.outputs)}));
       if (number!==searchNumber || m!==draft.settings.midi) return;
-      ports=found;
+      ports=portLabels(found);
       picked.clear();
       for (const p of selections.values()) p.stale = true;
       const counts={inputs:ports.filter(p=>p.input).length,outputs:ports.filter(p=>!p.input).length};

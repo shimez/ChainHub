@@ -237,6 +237,14 @@ impl State {
     }
     pub fn prepare_head(&mut self, s: Serial, now: Duration) -> Option<Preparation> {
         self.tick(now);
+        // Wait on the existing wake signal during identity verification.
+        // Retrying a blocked head immediately would spin the output worker.
+        let head = self.leases.get(&s)?;
+        if !self.current(head.stamp)
+            || matches!(head.fifo.front()?.cause,Cause::Forward(src,_) if !self.current(src))
+        {
+            return None;
+        }
         let l = self.leases.get_mut(&s)?;
         if l.invalid || l.phase != Phase::Ready || l.running.is_some() || l.preparing.is_some() {
             return None;
@@ -301,9 +309,14 @@ impl State {
         if l.running.as_ref().is_none_or(|r| r.output != out) {
             return;
         }
-        if let Some(r) = l.running.take()
-            && current
-        {
+        if let Some(r) = l.running.take() {
+            if !current {
+                r.job.settle(Outcome::Unknown);
+                if result.is_err_and(|e| e.reason == Reason::Disconnected) {
+                    self.invalidate(out.serial)
+                }
+                return;
+            }
             let stat = self.stats.entry(l.reg.id).or_default();
             if result.is_ok() {
                 stat.ok += 1

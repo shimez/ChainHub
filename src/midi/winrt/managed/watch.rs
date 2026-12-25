@@ -42,6 +42,8 @@ pub(super) struct Lane {
     pub complete: bool,
     pub stopped: bool,
     pub dirty: bool,
+    // A verification scan alone does not interrupt an established connection.
+    pub uncertain: bool,
     pub fault: Option<Fault>,
     pub rows: Vec<Row>,
 }
@@ -101,6 +103,7 @@ impl Source {
 }
 pub(super) enum Event {
     Change,
+    Identity(String),
     Status(u64, String),
     Removed(String),
     Complete,
@@ -211,6 +214,7 @@ impl State {
             lane.discovery += 1;
         }
         lane.complete = false;
+        lane.uncertain = true;
         lane.stopped = true;
         lane.fault = result.err().or(lane.suspended.take());
         lane.recovery = match lane.fault {
@@ -242,6 +246,7 @@ impl State {
         lane.selection += 1;
         lane.stopped = false;
         lane.complete = false;
+        lane.uncertain = true;
         lane.request();
         lane.epoch
     }
@@ -264,6 +269,19 @@ impl State {
         }
         lane.selection += 1;
         lane.request();
+        lane.uncertain = true;
+        if let Midi(d) = src {
+            for l in self.leases.values().filter(|l| {
+                !l.invalid
+                    && l.phase == Phase::Ready
+                    && l.reg.key.direction == d
+                    && matches!(l.reg.key.proof, Proof::UsbGroup(_))
+            }) {
+                // Zero is never an applied generation. Keep the reader alive
+                // but reject callbacks arriving during uncertain enumeration.
+                l.gate.publish(Some(0));
+            }
+        }
         match event {
             Event::Complete => lane.complete = true,
             Event::Change => return,
@@ -271,7 +289,7 @@ impl State {
                 lane.stopped = true;
                 lane.fault = Some(Stage::Enumerate.fault(Reason::Disconnected))
             }
-            Event::Removed(ref id) => {
+            Event::Removed(ref id) | Event::Identity(ref id) => {
                 lane.active.retain(|key, _| !key.eq_ignore_ascii_case(id));
             }
             Event::Status(..) => unreachable!(),
@@ -288,7 +306,13 @@ impl State {
                     (_, Midi(d)) if d == l.reg.key.direction => &l.reg.key.id,
                     _ => return None,
                 };
-                (!matches!(&event,Event::Removed(v) if !v.eq_ignore_ascii_case(id))).then_some(s)
+                let ump = matches!((&l.reg.key.proof,&event),
+                    (Proof::UsbGroup(g),Event::Removed(v)|Event::Identity(v)) if g.ump.eq_ignore_ascii_case(v));
+                match &event {
+                    Event::Identity(v) => (ump || (matches!(l.reg.key.proof,Proof::UsbGroup(_)) && v.eq_ignore_ascii_case(id))).then_some(s),
+                    Event::Removed(v) if !ump && !v.eq_ignore_ascii_case(id)=>None,
+                    _=>Some(s)
+                }
             })
             .collect::<Vec<_>>();
         for s in affected {
@@ -310,15 +334,31 @@ impl State {
         match result {
             Err(_) => {
                 lane.discovery += 1;
+                lane.uncertain = true;
+                if let Midi(d) = src {
+                    let stale: Vec<_> = self
+                        .leases
+                        .iter()
+                        .filter_map(|(&n, l)| {
+                            (l.reg.key.direction == d
+                                && matches!(l.reg.key.proof, Proof::UsbGroup(_)))
+                            .then_some(n)
+                        })
+                        .collect();
+                    for n in stale {
+                        self.invalidate(n)
+                    }
+                }
                 return;
             } // a failed query is not an empty snapshot
             Ok(Snapshot::Ports(rows)) => {
+                lane.uncertain = false;
                 let changed = rows.len() != lane.rows.len()
                     || rows.iter().any(|r| {
                         !lane
                             .rows
                             .iter()
-                            .any(|p| p.key == r.key && p.container == r.container)
+                            .any(|p| p.key == r.key && p.container == r.container && p.usb == r.usb)
                     });
                 lane.rows = rows;
                 if changed {
@@ -361,11 +401,28 @@ impl State {
         for s in stale {
             self.invalidate(s)
         }
+        if let Midi(d) = src {
+            for l in self.leases.values().filter(|l| {
+                !l.invalid
+                    && l.phase == Phase::Ready
+                    && l.reg.key.direction == d
+                    && matches!(l.reg.key.proof, Proof::UsbGroup(_))
+            }) {
+                l.gate.publish(Some(l.stamp.config));
+            }
+        }
     }
 }
 
 const CONTAINER: &str = "System.Devices.ContainerId";
 const INSTANCE: &str = "System.Devices.DeviceInstanceId";
+const MIDI_PROPERTIES: [&str; 5] = [
+    CONTAINER,
+    INSTANCE,
+    "{3F114A6A-11FA-4BD0-9D2C-6B7780CD80AD} 18",
+    "{3F114A6A-11FA-4BD0-9D2C-6B7780CD80AD} 52",
+    "{3F114A6A-11FA-4BD0-9D2C-6B7780CD80AD} 1",
+];
 const AEP: [&str; 5] = [
     "System.Devices.Aep.ContainerId",
     "System.Devices.Aep.DeviceAddress",
@@ -376,7 +433,7 @@ const AEP: [&str; 5] = [
 fn properties(src: Source) -> IIterable<HSTRING> {
     let names: &[&str] = match src {
         Bluetooth => &AEP,
-        _ => &[CONTAINER, INSTANCE],
+        _ => &MIDI_PROPERTIES,
     };
     names
         .iter()
@@ -393,12 +450,23 @@ fn value(d: &DeviceInformation, k: &str) -> Option<IPropertyValue> {
         .ok()
 }
 fn updated(src: Source, update: windows::core::Result<&DeviceInformationUpdate>) -> Event {
-    if src != Bluetooth {
-        return Event::Change;
-    }
     let Ok(update) = update else {
         return Event::Stopped;
     };
+    if src != Bluetooth {
+        if let Ok(props) = update.Properties()
+            && MIDI_PROPERTIES
+                .iter()
+                .any(|k| props.HasKey(&HSTRING::from(*k)).unwrap_or(true))
+        {
+            return update
+                .Id()
+                .ok()
+                .and_then(|id| text(&id))
+                .map_or(Event::Stopped, Event::Identity);
+        }
+        return Event::Change;
+    }
     // Latch an explicit disconnect or unpair before the next connected
     // snapshot can mask it. Missing properties mean "not updated".
     if let Ok(props) = update.Properties() {
@@ -552,7 +620,17 @@ impl Watch {
             Midi(d) => Some(d),
             Bluetooth => None,
         })?;
-        let watcher = factories::watcher(&selector, (src == Bluetooth).then(|| properties(src)))?;
+        // Include UMP transport updates in the existing watcher, but keep
+        // enumeration/open strictly on the original MIDI 1.0 selector.
+        let filter = if src == Bluetooth {
+            selector.clone()
+        } else {
+            let selector = selector.to_string_lossy();
+            HSTRING::from(format!(
+                "({selector}) OR System.Devices.InterfaceClassGuid:=\"{{E7CCE071-3C03-423F-88D3-F1045D02552B}}\" OR System.Devices.InterfaceClassGuid:=\"{{AE174174-6396-4DEE-AC9E-1E9C6F403230}}\" OR System.Devices.InterfaceClassGuid:=\"{{3705DC2B-17A7-4452-98CE-BF12C6F48A0B}}\""
+            ))
+        };
+        let watcher = factories::watcher(&filter, properties(src), src == Bluetooth)?;
         Ok(Self {
             src,
             epoch,

@@ -252,26 +252,18 @@ pub(super) fn describe(
     instance: Option<String>,
     container: Option<Uuid>,
 ) -> Row {
-    let mut usb = Observation::default();
-    if GROUP_RUNTIME {
-        usb.parent = instance.as_deref().and_then(parent);
-    }
+    let mut usb = Observation {
+        parent: instance.as_deref().and_then(parent),
+        ..Default::default()
+    };
     let classify = || {
-        let (ump, pair) = read_metadata(
-            &id,
-            crate::midi::property::property,
-            GROUP_RUNTIME.then_some(&mut usb),
-        )
-        .ok()?;
+        let (ump, pair) =
+            read_metadata(&id, crate::midi::property::property, Some(&mut usb)).ok()?;
         if pair.is_some() {
             return pair;
         }
         let instance = instance?;
-        let parent = if GROUP_RUNTIME {
-            usb.parent.clone()?
-        } else {
-            parent(&instance)?
-        };
+        let parent = usb.parent.clone()?;
         if parent.to_ascii_uppercase().starts_with("USB\\") {
             return Some(Proof::Usb {
                 instance,

@@ -164,19 +164,43 @@ impl Midi {
             s.config == r.request.generation && r.ticket.continues(s, Some(r.request.execution))
         })
     }
+    #[cfg(test)]
     pub fn step(&self, generation: u64) -> Step {
+        self.step_source(generation).0
+    }
+    pub fn input_current(&self, generation: u64, serial: u64) -> bool {
+        let s = self.h.state.lock().unwrap();
+        s.config == generation
+            && s.settings.enabled
+            && s.leases.get(&serial).is_some_and(|l| {
+                l.reg.key.direction == Input && l.stamp.config == generation && s.current(l.stamp)
+            })
+    }
+    pub fn step_source(&self, generation: u64) -> (Step, Option<u64>) {
         let mut s = self.h.state.lock().unwrap();
         if s.config != generation {
-            return Step::Idle;
+            return (Step::Idle, None);
         }
-        let State { router, leases, .. } = &mut *s;
-        router.as_mut().map_or(Step::Idle, |r| {
+        let State {
+            router,
+            leases,
+            inventory,
+            ..
+        } = &mut *s;
+        let mut source = None;
+        let step = router.as_mut().map_or(Step::Idle, |r| {
             r.step(|n| {
-                leases
-                    .get(&(n as u64))
-                    .is_some_and(|l| !l.invalid && l.phase == Phase::Ready)
+                source = Some(n as u64);
+                leases.get(&(n as u64)).is_some_and(|l| {
+                    !l.invalid
+                        && l.phase == Phase::Ready
+                        && l.stamp.config == generation
+                        && (!matches!(l.reg.key.proof, Proof::UsbGroup(_))
+                            || !inventory.lane(Input).uncertain)
+                })
             })
-        })
+        });
+        (step, source)
     }
     pub fn pause(&self) {
         self.h.edit(|s, _| {
@@ -382,9 +406,6 @@ impl Midi {
         e.folder = path.into();
         let scope = discovery::Scope::new(self.h.clone());
         let disk = Disk::load(path).map_err(convert)?;
-        if !GROUP_RUNTIME && disk.model.has_usb_group() {
-            return Err(ApplyError::Request);
-        }
         if expected.is_some_and(|r| r != disk.revision) {
             return Err(ApplyError::Conflict);
         }
@@ -424,10 +445,6 @@ impl Midi {
             }
             (disk.model, Selections::new(), disk.revision)
         };
-        // MP-C1: even a hand-authored binding must not reach an active generation.
-        if !GROUP_RUNTIME && model.has_usb_group() {
-            return Err(ApplyError::Request);
-        }
         #[cfg(test)]
         let model = simulation::project(&self.h, model);
         if expected.is_some() {
@@ -564,7 +581,11 @@ impl State {
             .map(|l| l.stamp)
     }
     pub(in crate::midi::winrt::managed) fn receive(&mut self, stamp: Stamp, id: Uuid, msg: Short) {
-        if !self.current(stamp) || !self.settings.enabled {
+        if !self.current(stamp)
+            || !self.settings.enabled
+            || self.leases[&stamp.serial].reg.id != id
+            || self.leases[&stamp.serial].reg.key.direction != Input
+        {
             return;
         }
         #[cfg(test)]

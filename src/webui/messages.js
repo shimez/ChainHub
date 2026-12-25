@@ -1,6 +1,10 @@
 import {tr} from "./i18n.js";
 
 const midi = {
+  "checking": "midi.state.checking",
+  "safety_hold": "midi.state.hold",
+  "port_changed": "midi.state.changed",
+  "reconnect_wait": "midi.state.reconnect",
   "quarantined": "midi.state.quarantined",
   "reselect": "midi.state.reselect",
   "disabled": "midi.state.disabled",
@@ -176,6 +180,14 @@ const outcomes = {
 };
 
 export const knownMidi=code=>Object.hasOwn(midi,code);
+// The fraction describes this search result only. Never derive a binding
+// from the address, a display label or the row's position.
+export function portLabels(found) {
+  return found.map(p=>{
+    const same=found.filter(q=>q.input===p.input && q.name.trim()===p.name.trim());
+    return same.length<2 ? p : {...p,name:`${p.name} (${same.indexOf(p)+1}/${same.length})`};
+  });
+}
 export function midiState(device) {
   if(!device)return tr("midi.state.disconnected");
   return knownMidi(device.state_code)?tr(midi[device.state_code]):describe(null,device.state)||tr("common.unknown");

@@ -96,10 +96,43 @@ fn group_editor_requires_explicit_fresh_selection() {
         fs::read(dir.join(format!("config.pre-midi-group.{}.bak", initial.revision))).unwrap(),
         initial.bytes
     );
+    let original_rows = e.manager.edit(|s, _| s.inventory.lane(Input).rows.clone());
+    let publish = |rows: Vec<Row>| {
+        e.manager.edit(|s, _| {
+            let lane = s.inventory.lane(Input);
+            s.publish(
+                Midi(Input),
+                lane.epoch,
+                lane.revision,
+                Ok(Snapshot::Ports(rows)),
+            );
+        })
+    };
+    publish(original_rows[..1].to_vec());
+    let mut changed = original_rows.clone();
+    changed[0].usb.group = Some(9);
+    publish(changed);
+    assert_eq!(e.midi_status()["devices"][0]["state_code"], "port_changed");
+    publish(original_rows[..1].to_vec());
+    assert_eq!(
+        e.midi_status()["devices"][1]["state_code"],
+        "reconnect_wait"
+    );
+    let found = search(&mut e);
+    assert_eq!(found[0]["registered"], json!(id(1)));
+    let view = e.view().unwrap();
+    call(
+        &mut e,
+        "config/reapply",
+        &json!({"format":FORMAT,"base":base(&view)}),
+        200,
+    );
+    assert_eq!(bytes(&e), saved.bytes);
+    assert!(e.active == saved.model);
     fs::remove_dir_all(dir).unwrap();
 }
 #[test]
-fn group_roundtrip_conflict_and_activation_fence() {
+fn group_roundtrip_conflict_and_prepare() {
     let v = config();
     let model = parse(&v).unwrap();
     assert!(model.has_usb_group() && !model.legacy);
@@ -109,7 +142,7 @@ fn group_roundtrip_conflict_and_activation_fence() {
     let public = model.document(Some(("revision", id(100))));
     assert!(!public.to_string().contains("shared"));
     let dir = folder(&v);
-    assert!(crate::midi::Midi::new().prepare(&dir, None, None).is_err());
+    assert!(crate::midi::Midi::new().prepare(&dir, None, None).is_ok());
     fs::remove_dir_all(dir).unwrap();
     for (path, val) in [
         ("group", json!(0)),
@@ -232,6 +265,80 @@ fn group_http_reconfirmation_is_route_scoped() {
         assert!(parse(&next.document(None)).is_ok());
         m = next;
     }
+}
+
+#[test]
+fn mp_c2_http_origin_must_remain_current_after_dispatch() {
+    use crate::midi::winrt::short;
+    use crate::midi::{Midi as Manager, Router, Step};
+    let mut model = parse(&http_config()).unwrap();
+    model.raw.confirm_http(id(90)).unwrap();
+    let valid = model.raw.clone().validate().unwrap();
+    assert!(valid.approved_http(id(90), None).is_some());
+    let m = Manager::new();
+    let regs = model.registrations(&HashMap::new()).unwrap();
+    let row = Row {
+        key: key(
+            Input,
+            "endpoint0",
+            Proof::Usb {
+                instance: "instance0".into(),
+                parent: "USB\\parent".into(),
+                container: id(77),
+                ump: Some("shared".into()),
+            },
+        ),
+        container: Some(id(77)),
+        usb: Observation {
+            parent: Some("USB\\parent".into()),
+            ump: Some("shared".into()),
+            transport: Some(id(78)),
+            group: Some(0),
+        },
+    };
+    let publish = |s: &mut State| {
+        let lane = s.inventory.lane(Input);
+        s.publish(
+            Midi(Input),
+            lane.epoch,
+            lane.revision,
+            Ok(Snapshot::Ports(vec![row.clone()])),
+        );
+    };
+    let (generation, stamp) = m.h.edit(|s, t| {
+        s.settings = model.raw.midi.clone();
+        s.router = Router::prepare(&valid).unwrap();
+        assert!(s.apply(regs.clone()));
+        let epoch = s.restart(Midi(Input));
+        s.signal(Midi(Input), epoch, Event::Complete);
+        publish(s);
+        let n = s.reserve(id(1), t).unwrap();
+        assert!(s.ready(n, t));
+        let stamp = s.leases[&n].stamp;
+        for _ in 0..2 {
+            s.receive(stamp, id(1), short(&[0xc0, 6]).unwrap());
+        }
+        (s.config, stamp)
+    });
+    let (step, source) = m.step_source(generation);
+    assert!(matches!(step, Step::Request(_, [1, 6, _], 2)));
+    let n = source.unwrap();
+    assert!(m.input_current(generation, n));
+    assert!(!m.input_current(generation + 1, n));
+    m.h.edit(|s, _| s.signal(Midi(Input), s.inventory.lane(Input).epoch, Event::Change));
+    assert!(!m.input_current(generation, n));
+    assert!(matches!(m.step_source(generation).0, Step::Continue));
+    m.h.edit(|s, t| {
+        publish(s);
+        s.invalidate(n);
+        s.retired(n, Exit::Released, t);
+        let other = s.reserve(id(1), t).unwrap();
+        assert!(s.ready(other, t));
+        s.receive(stamp, id(1), short(&[0xc0, 7]).unwrap());
+        assert!(s.apply(regs));
+    });
+    assert!(!m.input_current(generation, n));
+    assert!(matches!(m.step_source(generation + 1).0, Step::Idle));
 }
 
 fn save_doc(dir: &Path, disk: &Disk, v: &Value) -> String {

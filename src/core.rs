@@ -1117,11 +1117,19 @@ async fn listen(
             }
             if midi_pending {
                 use crate::midi::Step;
-                match status.midi.step(lifecycle.generation) {
+                let (step, source) = status.midi.step_source(lifecycle.generation);
+                match step {
                     Step::Idle => midi_pending = false,
                     Step::Continue => progress = true,
                     Step::Request(root, args, len) => {
-                        engine.request(root, Rc::from(&args.map(Value::Int32)[..len]), log);
+                        if let Some(serial) = source {
+                            engine.request_from(
+                                root,
+                                Rc::from(&args.map(Value::Int32)[..len]),
+                                log,
+                                Some(serial),
+                            );
+                        }
                         progress = true;
                     }
                 }

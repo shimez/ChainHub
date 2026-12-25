@@ -59,8 +59,12 @@ pub(super) fn selector(direction: Option<super::Direction>) -> Result<HSTRING> {
         Ok(std::mem::transmute::<*mut std::ffi::c_void, HSTRING>(out))
     }
 }
-pub(super) fn watcher(filter: &HSTRING, ble: Option<IIterable<HSTRING>>) -> Result<DeviceWatcher> {
-    if let Some(props) = ble {
+pub(super) fn watcher(
+    filter: &HSTRING,
+    props: IIterable<HSTRING>,
+    ble: bool,
+) -> Result<DeviceWatcher> {
+    if ble {
         invoke!(
             DeviceInformation,
             IDeviceInformationStatics2,
@@ -73,8 +77,9 @@ pub(super) fn watcher(filter: &HSTRING, ble: Option<IIterable<HSTRING>>) -> Resu
         invoke!(
             DeviceInformation,
             IDeviceInformationStatics,
-            CreateWatcherAqsFilter,
-            handle(filter)
+            CreateWatcherAqsFilterAndAdditionalProperties,
+            handle(filter),
+            props.as_raw()
         )
     }
 }

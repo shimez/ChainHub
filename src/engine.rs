@@ -85,6 +85,7 @@ impl<'a> Frame<'a> {
     }
 }
 struct Run<'a> {
+    midi_source: Option<u64>,
     keys: Option<KeyGuard>,
     current: Frame<'a>,
     parents: Vec<Frame<'a>>,
@@ -473,6 +474,15 @@ impl<'a> Engine<'a> {
         true
     }
     pub fn request(&mut self, id: ChainId, input: Rc<[Value]>, log: &mut Log) {
+        self.request_from(id, input, log, None)
+    }
+    pub fn request_from(
+        &mut self,
+        id: ChainId,
+        input: Rc<[Value]>,
+        log: &mut Log,
+        midi_source: Option<u64>,
+    ) {
         if self.exiting {
             return;
         }
@@ -531,6 +541,7 @@ impl<'a> Engine<'a> {
             serial: self.next,
         };
         let run = Run {
+            midi_source,
             keys: None,
             current: Frame::start(chain),
             parents: Vec::new(),
