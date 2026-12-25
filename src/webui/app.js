@@ -919,6 +919,7 @@ function settingsEditor(s) {
 function obsStatus() {
   if($("#http-health")){
     $("#http-health").textContent=HTTP.health(runtime?.http);
+    HTTP.profileStatus(draft.settings.http,saved.settings.http,appliedSettings?.http,runtime?.generation===base.generation);
     $("#http-diagnostics p").textContent=HTTP.health(runtime?.http,true);
   }
   const keyboard=$("#keyboard-state");
@@ -1240,7 +1241,7 @@ main.onclick = e => {
     if(action==="httpDelete")return showDialog(HTTP.t("プロファイルを削除","Delete profile"),p.name,"common.delete",()=>{
       HTTP.clearSecrets(p.id);h.profiles.splice(Number(id),1);render();
     });
-    if(action==="httpTest")return HTTP.probe(p,target.parentElement.querySelector(".http-probe"));
+    if(action==="httpTest")return HTTP.probe(p);
     return HTTP.action(action,id,at(target.closest(".card").dataset.index),h,render);
   }
   if (action==="category") {
@@ -1642,7 +1643,7 @@ async function status(details = false) {
     const settings = s.generation === base?.generation && appliedSettings;
     const address = settings && s.receiving ?
       `${settings.receive === "Local Only" ? "127.0.0.1" : "0.0.0.0"}:${settings.port}` : "";
-    button.classList.toggle("fault", !s.receiving || !!s.log_error);
+    button.classList.toggle("fault", !s.receiving || !!s.log_error || !!s.http?.suppressed);
     const reception = s.receiving ? tr("status.receiving") : tr("status.stopped");
     button.innerHTML = `${icon("osc")}${reception} <small>${esc(address)}</small>${icon("diagnostics")} ${htmlText("status.details")}`;
     const phase=describe(s.phase_detail,s.phase);
@@ -1653,6 +1654,7 @@ async function status(details = false) {
       pending ? tr("status.pending") : "",
       midiSummary(s.midi,settings),
       OBS.diagnostic(s),
+      s.http?.suppressed ? HTTP.health(s.http) : "",
       Keyboard.diagnostic(s.keyboard),
       Keyboard.outputState(s.keyboard?.output),
       tr("status.running",{count:s.active}),
@@ -1665,6 +1667,7 @@ async function status(details = false) {
       more.innerHTML=`<summary>${htmlText("status.diagnostics")}</summary>`;
       more.append([
       phase, Keyboard.diagnostic(s.keyboard,true),
+      `HTTP: ${HTTP.health(s.http,true)}`,
       s.midi?.action_error ? tr("status.midiAction",{reason:describe(s.midi.action_detail,s.midi.action_error)}) : "",
       tr("status.received",{received:s.received,invalid:s.invalid}),
       tr(s.log_dropping?"status.logDropping":"status.log",{state:s.log_error||tr("settings.ok"),drops:s.log_drops}),

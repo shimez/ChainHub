@@ -52,7 +52,7 @@ export function settings(o,field,icon) {
   return `<h3 class="rule">OBS WebSocket <span class="count">${htmlText("obs.editing")}</span></h3>
     ${field(o,"enabled",tr("obs.enable"))}
     <div class="fields">${field(o,"ip","OBS IPv4")}${field(o,"port",tr("obs.port"))}
-    ${field(secret,"action",tr("obs.password"),[["keep",tr("obs.keep")],["replace",tr("obs.replace")],["delete",tr("common.delete")]])}</div>
+    ${field(secret,"action",tr("obs.password"),[["keep",tr("obs.keep")],["replace",tr("obs.replace")],["delete",tr("credential.remove")]])}</div>
     <label id="password-slot" ${secret.action === "replace" ? "" : "hidden"}>${htmlText("obs.clearPassword")}</label>
     <p class="call-error" id="secret-warning"></p>
     <div class="row"><button class="mini" data-action="probe">${icon("connect")}${htmlText("obs.test")}</button>
@@ -118,7 +118,7 @@ export function editor(a,path,field,button,values) {
   const c = obsChoices[a.selected], container = c.params.container_type;
   const options = obsChoices.map((v,i) => [String(i),String(i) === a.selected ? operation(a) : v.label]);
   let html = field(a,"selected",tr("obs.target.operation"),options);
-  const pick = category => button(`candidates:${path}:${category}`,tr("obs.target.candidates"),"search","mini");
+  const pick = category => button(`candidates:${path}:${category}`,tr("osc.pick"),"search","mini");
   if (container) {
     const group = container === "group";
     html += `<div class="fields">
@@ -163,7 +163,7 @@ export function candidates(a,category,base,applied,editing,commit) {
   const dialog = document.createElement("dialog");
   dialog.className = "osc-picker";
   dialog.innerHTML = `<h2>${htmlText("obs.target.suggestions",{category:titles()[category]})}</h2><div class="obs-status"></div>
-    <div class="row"><input aria-label="${htmlText("obs.target.search")}" placeholder="${htmlText("obs.target.search")}"><button class="mini">${htmlText("obs.target.fetch")}</button></div>
+    <div class="row"><input type="search" autocomplete="off" aria-label="${htmlText("obs.target.search")}" placeholder="${htmlText("obs.target.search")}"><button class="mini">${htmlText("obs.target.fetch")}</button></div>
     <div class="hint" role="status"></div><div class="picker-results"></div>
     <div class="row"><small>${htmlText("obs.target.manual")}</small><button class="push">${htmlText("dialog.cancel")}</button></div>`;
   document.body.append(dialog);

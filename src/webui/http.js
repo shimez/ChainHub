@@ -1,40 +1,18 @@
 import {locale,escapeText as esc,tr} from "./i18n.js";
 import {fixed,httpApi} from "./config.js";
-import catalogs from "./catalog.js";
+import {operations,percent,localFile,numeric,identify,selection} from "./http-catalog.js";
 
 export const t=(ja,en)=>locale==="ja"?ja:en;
 const local=pair=>pair[locale==="ja"?0:1];
-const operations=catalogs.flatMap(app=>app.operations.map(op=>({...op,app})));
 const title=op=>`${op.app.app} · ${local(op.name)}`;
 const label=()=>t("接続先プロファイル","Destination profile");
 const stopLabel=()=>t("通信・操作失敗時にChainを停止する","Stop chain on failure");
 export const policy=(a,field)=>`<div class="http-policy">${field(a,"stop",stopLabel())}
   ${a.stop?"":`<p class="hint">${t("結果不明でも次へ進みます。相手側で操作済みの可能性があります。","Continues even if the result is unknown. The operation may already have taken effect.")}</p>`}</div>`;
-const simple=v=>v?.source==="Fixed Value";
-const numeric=(value,max)=>/^(0|[1-9]\d*)$/.test(value)&&Number(value)<=max;
-export const percent=n=>String(Math.round(Number(n)*256/100));
-export const localFile=s=>/^file:\/\/\/[a-z]:\/[^\\?#\s]+$/i.test(s)&&!/%(?:00|0[ad]|2f|5c)/i.test(s);
 const expanded=new WeakSet();
 const manual=new WeakSet();
-function identify(a){
-  if(manual.has(a)||a.bodyKind!=="none"||a.headers.length)return;
-  return operations.find(op=>{
-    const keys=Object.keys(op.query);
-    if(a.method!==op.app.defaults.method||a.path!==op.app.defaults.path||keys.length!==a.query.length)return false;
-    return keys.every((k,i)=>{
-      const q=a.query[i],v=q.value;
-      if(q.name!==k)return false;
-      if(typeof op.query[k]==="string")return simple(v)&&v.type==="String"&&v.value===op.query[k];
-      const param=op.parameters[0];
-      if(param.localOnly)return simple(v)&&v.type==="String"&&(localFile(v.value)||!v.value);
-      if(!param.encode)return simple(v)&&v.type==="Int32"&&numeric(v.value,param.max);
-      if(simple(v))return v.type==="Int32"&&numeric(v.value,256)&&percent(Math.round(v.value*100/256))===v.value;
-      const f=v.convert;
-      return v.source==="Input Argument"&&f?.kind==="linear"&&f.to==="int32"&&f.out_start==="0"&&f.out_end==="256";
-    });
-  });
-}
-export function summary(a){const op=identify(a);return op?title(op):`${a.method} ${a.path}`;}
+const displayed=a=>manual.has(a)?undefined:identify(a);
+export function summary(a){const op=displayed(a);return op?title(op):`${a.method} ${a.path}`;}
 export function setOperation(a,op){
   delete a.invalidVolume;
   delete a.invalidParameter;
@@ -50,24 +28,49 @@ export function setOperation(a,op){
 }
 function picker(a,render){
   const d=document.createElement("dialog");
-  d.className="http-picker";
-  d.innerHTML=`<h2>${t("一覧から選択","Choose operation")}</h2>
+  d.className="osc-picker http-picker";
+  d.setAttribute("aria-labelledby","http-list-title");
+  d.innerHTML=`<h2 id="http-list-title">HTTP Request · ${tr("osc.pick")}</h2>
     <input type="search" autocomplete="off" aria-label="${t("検索","Search")}" placeholder="${t("アプリ名・操作名","App or operation")}">
-    <div class="http-results"></div><p class="hint">${t("選択すると詳細のメソッド・パス・引数・ヘッダー・本文を置き換えます。","Choosing an operation replaces the method, path, query, headers and body.")}</p>
+    <div class="picker-results http-results"></div>
     <div class="row"><button>${t("手動で編集","Edit manually")}</button><button class="push">${tr("dialog.cancel")}</button></div>`;
   document.body.append(d);
   const input=d.querySelector("input"),list=d.querySelector(".http-results");
-  const choose=op=>{setOperation(a,op);d.close();render();};
+  const apply=op=>{setOperation(a,op);d.close();render();};
+  const choose=op=>{
+    if(!op)return apply(null);
+    const plan=selection(a,op);
+    if(plan==="keep"){
+      d.close();
+      if(manual.has(a)&&identify(a)){manual.delete(a);render();}
+      return;
+    }
+    if(plan==="apply")return apply(op);
+    const confirm=document.createElement("dialog");
+    confirm.className="http-overwrite";
+    confirm.setAttribute("aria-labelledby","http-overwrite-title");
+    confirm.innerHTML=`<h2 id="http-overwrite-title">${tr("http.overwrite")}</h2>
+      <strong>${esc(title(op))}</strong><p>${tr("http.overwriteHint")}</p>
+      <div class="row"><button class="push cancel" autofocus>${tr("dialog.cancel")}</button>
+      <button class="primary">${tr("http.replace")}</button></div>`;
+    document.body.append(confirm);
+    confirm.onclose=()=>confirm.remove();
+    confirm.oncancel=()=>d.close();
+    confirm.querySelector(".cancel").onclick=()=>{confirm.close();d.close();};
+    confirm.querySelector(".primary").onclick=()=>{confirm.close();apply(op);};
+    confirm.showModal();
+  };
   d.querySelector(".row button").onclick=()=>choose(null);
   d.querySelector(".push").onclick=()=>d.close();
   input.oninput=()=>{
     const words=input.value.toLowerCase().trim().split(/\s+/);
-    list.replaceChildren();
+    list.replaceChildren();list.scrollTop=0;
     for(const op of operations){
       const keys=[op.app.app,...op.name,...op.keywords].join(" ").toLowerCase();
       if(!words.every(w=>keys.includes(w)))continue;
       const b=document.createElement("button");
-      b.textContent=title(op);b.onclick=()=>choose(op);list.append(b);
+      b.innerHTML=`<b>${esc(local(op.name))}</b><span>${esc(op.app.app)}</span>`;
+      b.onclick=()=>choose(op);list.append(b);
     }
     if(!list.childElementCount)list.textContent=t("一致する操作がありません","No matching operation");
   };
@@ -96,7 +99,7 @@ function tree(n,field,button,source,path="root",object=false,depth=1){
       button("httpAdd:"+path,t("要素を追加","Add element"),"plus","mini",depth>=16):""}</div>`;
 }
 export function editor(a,h,field,button,control,scope){
-  const op=identify(a),p=op?.parameters[0],v=a.query[1]?.value;
+  const op=displayed(a),p=op?.parameters[0],v=a.query[1]?.value;
   let basic="";
   if(p?.encode){
     const f=v.convert;
@@ -111,7 +114,7 @@ export function editor(a,h,field,button,control,scope){
   const options=[["",t("選択してください","Choose a profile")],...h.profiles.map(x=>[x.id,x.name])];
   return `<div class="http-editor">
     <div class="fields">${field(a,"profile",label(),options)}${button("httpSettings","Settings → HTTP","connect","mini")}</div>
-    <div class="row"><strong data-operation>${esc(op?title(op):t("手動設定","Manual request"))}</strong>${button("httpPick",t("一覧から選択","Choose operation"),"choose","mini")}</div>
+    <div class="row osc-address"><strong data-operation>${esc(op?title(op):t("手動設定","Manual request"))}</strong>${button("httpPick",tr("osc.pick"),"search","mini")}</div>
     ${op?`<div class="http-basic"><p class="hint">${esc(local(op.description))}</p>${basic}</div>`:""}
     <p class="call-error http-invalid" ${a.invalidParameter||a.invalidVolume?"":"hidden"}>${t("入力範囲・ファイルURIを確認してください。","Check the range or file URI.")}</p>
     ${policy(a,field)}
@@ -197,7 +200,7 @@ export function action(name,id,a,h,render){
   manual.add(a);expanded.add(a);render();
 }
 
-const passwords=new Map(), probes=new WeakMap();
+const passwords=new Map(), probes=new WeakMap(), profileRows=new WeakMap();
 export function clearSecrets(id){
   for(const [key,input] of passwords)if(!id||id===key){input.value="";passwords.delete(key);}
 }
@@ -231,8 +234,7 @@ function references(d,id){
   return {ops,triggers,manual};
 }
 const manualHint=()=>t("手動選択のMIDI機器は差し替えを識別できないため許可を保存できません。自動識別できる入力に変更するか、該当Triggerまたはこの送信許可をオフにしてください。","Manual MIDI selections cannot be identified after reassignment. Use an automatically identified input, disable the trigger or turn off this profile’s permission.");
-const credentials=()=>t("認証情報","Credential");
-const noSecret=()=>t("未登録","Not stored");
+const credentials=()=>t("認証情報","Credentials");
 const authName=k=>({none:t("なし","None"),basic:"Basic",bearer:"Bearer",api_key:"API Key"})[k];
 export function settings(d,field,button){
   const h=d.settings.http;
@@ -242,30 +244,59 @@ export function settings(d,field,button){
     ${h.profiles.map((p,i)=>{
       const refs=references(d,p.id);
       return `<div class="http-profile" data-profile="${i}">
-        <div class="row"><h3>${t("接続先","Profile")} ${i+1}</h3>${button("httpDelete:"+i,tr("common.delete"),"trash","mini push",!!refs.ops.length)}</div>
+        <div class="row"><h3>${t("接続先","Profile")} ${i+1} <span class="count">${tr("obs.editing")}</span></h3>${button("httpDelete:"+i,tr("common.delete"),"trash","mini push",!!refs.ops.length)}</div>
         <div class="fields">${field(p,"name",t("表示名","Name"))}${field(p,"origin",t("接続先URL","Base URL"))}</div>
         <div class="fields">${field(p,"authKind",t("認証方式","Authentication"),["none","basic","bearer","api_key"].map(k=>[k,authName(k)]))}
         ${p.authKind==="basic"?field(p,"username",t("ユーザー名（空欄可）","Username (optional)")):p.authKind==="api_key"?field(p,"header",t("ヘッダー名","Header name")):""}
-        ${p.authKind==="none"?"":field(p,"secretMode",`${credentials()} · ${p.stored?t("登録済み","Stored"):noSecret()}`,[
-          ["keep",t("維持","Keep"),!p.stored],["replace",t("置換","Replace")],["delete",tr("common.delete")]])}</div>
-        ${p.secretMode==="replace"?`<label data-http-secret="${p.id}">${t("新しい認証情報","New credential")}</label>`:""}
-        ${p.stored&&p.secretMode==="keep"?`<p class="hint">${t("URL・認証条件を変える場合は置換または削除してください。","Replace or delete the credential when changing URL or authentication details.")}</p>`:""}
-        <div class="row">${button("httpTest:"+i,t("接続確認","Test connection"),"connect","mini")}<span role="status" class="http-probe">${probeText(probes.get(p))}</span></div>
-        <p class="hint">${t("TCP／TLS接続のみ。認証や操作は行いません。","TCP/TLS only. No authentication or operation is sent.")}</p>
+        ${p.authKind==="none"?"":field(p,"secretMode",credentials(),[
+          ["keep",tr("credential.keep"),!p.stored],["replace",tr("obs.replace")],["delete",tr("credential.remove")]])}</div>
+        ${p.secretMode==="replace"?`<label data-http-secret="${p.id}">${t("新しい認証情報（保存要求の送信後に消去）","New credentials (cleared after submission)")}</label>`:""}
+        ${p.stored&&p.secretMode==="keep"?`<p class="hint">${t("URLや認証条件を変更する場合は、認証情報を再設定または削除してください。","If you change the URL or authentication settings, enter the credentials again or select Remove.")}</p>`:""}
+        <div class="row">${button("httpTest:"+i,tr("obs.test"),"connect","mini")}
+          <small>${t("TCP／TLS接続のみ。認証や操作は行いません。","TCP/TLS only. No authentication or operation is sent.")}</small></div>
+        <p class="http-probe" role="status"></p>
+        <div class="obs-status http-status"></div>
         ${h.enabled?field(p,"allowed",t("この接続先への送信を許可","Allow requests to this profile")):""}
         ${refs.manual?`<p class="call-error">${manualHint()}</p>`:""}
         <details id="http-refs-${p.id}"><summary>${t("参照元","References")} · ${refs.ops.length}</summary>${esc([...refs.ops,...refs.triggers.map(x=>`${x.kind} · ${x.name}`)].join("\n"))}</details></div>`;
     }).join("")}
     ${button("httpNew",t("プロファイルを追加","Add profile"),"plus","mini",h.profiles.length>=16)}`;
 }
-function probeText(state){
-  return ({ok:t("接続できました","Connected"),busy:t("確認中…","Connecting…"),failed:t("接続できません。URL・ポート・証明書を確認してください。","Connection failed. Check URL, port and certificate."),
-    denied:t("管理用ポートは使用できません。","Management port is reserved."),full:t("通信中です。後で再試行してください。","Busy. Try again later.")})[state]??"";
+export function profileStatus(h,saved,active,current){
+  const info=(settings,id)=>{
+    const p=settings?.profiles.find(x=>x.id===id);
+    if(!p)return tr("save.none");
+    const state=p.authKind==="none"?"":` · ${credentials()}: ${tr(p.stored?"obs.configured":"obs.passwordUnset")}`;
+    return `${p.origin} · ${authName(p.authKind)}${state} · ${t("送信許可","Permission")} ${p.allowed?"ON":"OFF"}`;
+  };
+  h.profiles.forEach((p,i)=>{
+    const el=document.querySelector(`[data-profile="${i}"]`);
+    if(!el)return;
+    profileRows.set(p,el);
+    el.querySelector(".http-status").textContent=tr("obs.endpoints",{
+      saved:info(saved,p.id),active:current?info(active,p.id):tr("obs.stale"),diagnostic:""
+    }).trimEnd();
+    refreshProbe(p,el);
+  });
 }
-export async function probe(p,el){
-  if(probes.get(p)==="busy")return;
+function refreshProbe(p,el){
+  const state=probes.get(p)?.state;
+  const result=({ok:t("TCP／TLS接続成功","TCP/TLS connection succeeded"),
+    failed:t("接続できません。URL・ポート・証明書を確認してください。","Connection failed. Check URL, port and certificate."),
+    denied:t("管理用ポートは使用できません。","Management port is reserved."),full:t("通信中です。後で再試行してください。","Busy. Try again later.")})[state];
+  el.querySelector('[data-action^="httpTest:"]').disabled=state==="busy";
+  el.querySelector(".http-probe").textContent=result?tr("obs.result",{endpoint:p.origin,result}):
+    tr(state==="busy"?"obs.testing":"obs.untested");
+}
+export async function probe(p){
+  if(probes.get(p)?.state==="busy")return;
   const origin=p.origin;
-  probes.set(p,"busy");el.textContent=probeText("busy");
+  const job={state:"busy"};
+  const update=()=>{
+    const el=profileRows.get(p);
+    if(el?.isConnected)refreshProbe(p,el);
+  };
+  probes.set(p,job);update();
   let state="failed";
   try{
     const r=await httpApi("http/probe",JSON.stringify({origin}));
@@ -273,8 +304,8 @@ export async function probe(p,el){
     else if(r.reason==="Permission")state="denied";
     else if(r.reason==="Busy")state="full";
   }catch{/* Display only a local message. */}
-  if(p.origin===origin&&probes.get(p)==="busy"){
-    probes.set(p,state);el.textContent=probeText(state);
+  if(p.origin===origin&&probes.get(p)===job){
+    job.state=state;update();
   }
 }
 export function profileChanged(h,obj,key,el){
@@ -282,7 +313,7 @@ export function profileChanged(h,obj,key,el){
   if(!h.profiles.includes(obj))return;
   if(key==="authKind")obj.secretMode=obj.authKind==="none"?"delete":"replace";
   if(key==="authKind"||key==="secretMode")clearSecrets(obj.id);
-  if(key==="origin"){probes.delete(obj);el.closest(".http-profile").querySelector(".http-probe").textContent="";}
+  if(key==="origin"){probes.delete(obj);refreshProbe(obj,el.closest(".http-profile"));}
 }
 export function health(state,detail=false){
   if(!state)return "HTTP —";
@@ -299,7 +330,7 @@ export function envelope(d,document,review){
     const action=p.secretMode,credential={action};
     if(action==="replace"){
       const s=passwords.get(p.id)?.value;
-      if(!s)throw Error(t("新しい認証情報を入力してください。","Enter a replacement credential."));
+      if(!s)throw Error(t("新しい認証情報を入力してください。","Enter new credentials."));
       credential.password=review?s:"preview";
     }
     return {id:p.id,credential,allow:p.allowed,confirm:review?.confirm.includes(p.id)??false};
@@ -309,7 +340,7 @@ export function envelope(d,document,review){
     if(a.invalidParameter)throw Error(t("再生位置（0～86400秒）またはローカルファイルURIを確認してください。","Check the seek position (0–86400 seconds) or local file URI."));
     if(a.invalidVolume)throw Error(t("音量は0～100の整数で指定してください。","Enter an integer volume from 0 to 100."));
     if(!h.profiles.some(p=>p.id===a.profile))throw Error(t("HTTP Request の接続先を選択してください。","Choose a profile for HTTP Request."));
-    if(a.query[0]?.value?.value==="in_play"&&identify(a)&&!localFile(a.query[1].value.value))throw Error(t("ローカルファイルURIを指定してください。","Enter a local file URI."));
+    if(a.query[0]?.value?.value==="in_play"&&displayed(a)&&!localFile(a.query[1].value.value))throw Error(t("ローカルファイルURIを指定してください。","Enter a local file URI."));
   }
   return {document,edits:{profiles,enable:review?.enable??false}};
 }

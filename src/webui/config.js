@@ -348,7 +348,8 @@ export async function api(path, body, keyboard=false, modern=false) {
     throw new Error(tr("api.authentication"));
   }
   if (response.status === 413) throw new Error(tr("api.size"));
-  if (keyboard && (response.headers.get(capability)!=="keyboard_v2" || modern&&response.headers.get("X-ChainHub-HTTP")!=="http_v1")) {
+  if(keyboard&&modern&&response.headers.get("X-ChainHub-HTTP")!=="http_v1")throw new Error(tr("api.format"));
+  if (keyboard && response.headers.get(capability)!=="keyboard_v2") {
     throw new Error(tr("api.keyboardSupport"));
   }
   const result = parseWire(await response.text());

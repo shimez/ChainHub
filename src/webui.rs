@@ -259,13 +259,16 @@ fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
             get(async || script(include_str!("webui/http.js"))),
         )
         .route(
-            "/catalog.js",
+            "/http-catalog.js",
+            get(async || script(include_str!("webui/http-catalog.js"))),
+        )
+        .route(
+            "/vlc.json",
             get(async || {
-                script(concat!(
-                    "export default [",
+                (
+                    [(header::CONTENT_TYPE, "application/json")],
                     include_str!("webui/vlc.json"),
-                    "];"
-                ))
+                )
             }),
         )
         .route(

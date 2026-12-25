@@ -1,6 +1,7 @@
 import {readChain,writeChain,parseWire,encode,obsChoices,voices,fixed} from "./config.js";
 import {tr,plural,escapeText as esc,locale} from "./i18n.js";
 import {outputSummary,shortcut} from "./keyboard.js";
+import {publicValues} from "./http-catalog.js";
 
 const limit=524288, utf8=new TextEncoder(), format="chainhub.action-chains";
 const size=text=>utf8.encode(text).byteLength;
@@ -89,8 +90,10 @@ export function portable(draft,root,version,share=()=>false) {
         if(!p||a.invalidVolume||a.invalidParameter)fail("file.invalid",where);
         if(!profiles.has(p.id))profiles.set(p.id,{id:next(),name:String.fromCharCode(65+profiles.size),auth_kind:p.authKind});
         a.profile=profiles.get(p.id).id;
+        const catalog=publicValues(a);
         for(const [name,v] of parameters(a)){
           if(v.source!=="Fixed Value"||v.type!=="String")continue;
+          if(catalog.has(v))continue;
           const value=v.value.trim();
           const local=/^file:|^\/|^.:|\\/i.test(value);
           if(local||!share(where,name,v.value))v.rebind=local?"local_file":"text";
@@ -157,7 +160,8 @@ export async function inspectFile(bytes,signal) {
   });
   if([401,403].includes(response.status))fail("api.authentication");
   if(response.status===413)fail("file.size");
-  if(response.headers.get("X-ChainHub-Keyboard")!=="keyboard_v2"||response.headers.get("X-ChainHub-HTTP")!=="http_v1")fail("api.keyboardSupport");
+  if(response.headers.get("X-ChainHub-HTTP")!=="http_v1")fail("api.format");
+  if(response.headers.get("X-ChainHub-Keyboard")!=="keyboard_v2")fail("api.keyboardSupport");
   if(response.status!==200){
     const e=await response.json().catch(()=>null);
     if(e?.error!=="chain_file")fail("file.network");
@@ -442,12 +446,12 @@ export async function transferV2({file,draft,root,version,dirty,icon,current,hin
       }
     }
     if(!importing&&strings.length){
-      extra+=warn(text("固定文字列は既定で除外します。公開できる値だけ選んでください。","Fixed strings are excluded by default. Select only public values."));
+      extra+=warn(text("入力した文字列は既定で除外します。公開できる値だけ選んでください。","Entered strings are excluded by default. Select only public values."));
       for(const [i,s] of strings.entries())extra+=`<label class="choice"><input type="checkbox" data-share="${i}">${safe(s.site)} · ${safe(s.name)}: ${safe(s.value)}</label>`;
     }
     if(model.profiles.length)extra+=`<label class="choice"><input type="checkbox" class="file-ack">${text(
-      importing?"接続先と操作を確認しました。割当先は未許可になります。":"パス・ヘッダー・選択した値に秘密情報がないことを確認しました。",
-      importing?"I reviewed the destinations and operations. Assigned profiles will lose permission.":"I checked that paths, headers and selected values contain no secrets.")}</label>`;
+      importing?"接続先と操作を確認しました。割当先は未許可になります。":"共有するパス・ヘッダー・値に秘密情報がないことを確認しました。",
+      importing?"I reviewed the destinations and operations. Assigned profiles will lose permission.":"I checked that the shared paths, headers and values contain no secrets.")}</label>`;
     body.insertAdjacentHTML("beforeend",extra);
     ok.hidden=false;
     const picks=new Map();
