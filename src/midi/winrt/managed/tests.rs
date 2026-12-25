@@ -2,6 +2,7 @@ use super::*;
 use Match::*;
 use Source::*;
 use std::cell::Cell;
+mod groups;
 mod revision;
 const ZERO: Duration = Duration::ZERO;
 const MS: Duration = Duration::from_millis(1);
@@ -26,6 +27,7 @@ fn usb(n: u128, d: Direction) -> Registration {
 }
 fn row(r: &Registration) -> Row {
     Row {
+        usb: Observation::default(),
         key: r.key.clone(),
         container: Some(id(77)),
     }

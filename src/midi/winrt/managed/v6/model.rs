@@ -4,6 +4,7 @@ use chainhub::config::midi::Binding as Legacy;
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Identity {
+    UsbGroup(UsbGroup),
     Usb {
         instance: String,
         parent: String,
@@ -57,6 +58,7 @@ impl Binding {
             _ => return Err(Error::Invalid),
         };
         let proof = match identity {
+            Identity::UsbGroup(g) if g.valid() => Proof::UsbGroup(g),
             Identity::Usb {
                 instance,
                 parent,
@@ -127,6 +129,7 @@ impl Binding {
         };
         let identity = match k.proof.clone() {
             Proof::Manual => unreachable!(),
+            Proof::UsbGroup(g) => Identity::UsbGroup(g),
             Proof::Usb {
                 instance,
                 parent,
@@ -201,6 +204,17 @@ pub(super) fn direction(input: bool) -> Direction {
     if input { Input } else { Output }
 }
 impl Model {
+    pub fn has_usb_group(&self) -> bool {
+        self.bindings.values().any(|b| {
+            matches!(
+                b,
+                Binding::Auto(Key {
+                    proof: Proof::UsbGroup(_),
+                    ..
+                })
+            )
+        })
+    }
     // Only replace binding spans. All other fields, including duplicate keys
     // and original numeric tokens, go through the existing strict parser.
     pub fn parse(

@@ -38,7 +38,12 @@ pub(super) struct Search {
     pub(super) revision: String,
 }
 fn candidate(s: &State, row: &Row) -> Option<Key> {
-    let mut key = row.key.clone();
+    // Only the in-memory editor fixture can offer synthetic groups before MP-C2.
+    let mut key = if GROUP_RUNTIME || (cfg!(test) && !s.live) {
+        row.usb_candidate(&s.inventory.lane(row.key.direction).rows)?
+    } else {
+        row.key.clone()
+    };
     if key.proof == Proof::Manual
         && let Some(container) = row.container
         && let Some(d) = s
@@ -137,7 +142,7 @@ impl Editor {
                     let used = s
                         .leases
                         .values()
-                        .find(|l| l.reg.key.overlaps(&key))
+                        .find(|l| s.lease_conflicts(l, &key))
                         .map(|l| l.reg.id);
                     rows.push((
                         i,
@@ -166,10 +171,9 @@ impl Editor {
                 continue;
             }
             let ids = if dir == Input { &q.inputs } else { &q.outputs };
-            let registered =
-                disk.model.bindings.iter().find_map(|(id, b)| {
-                    matches!(b,Binding::Auto(k) if k.overlaps(key)).then_some(*id)
-                });
+            let registered = disk.model.bindings.iter().find_map(|(id, b)| {
+                matches!(b,Binding::Auto(k) if k.registered_as(key)).then_some(*id)
+            });
             let name = self
                 .manager
                 .edit(|s, _| self.port_name(s, key).cloned())
@@ -256,7 +260,7 @@ impl Editor {
                     .any(|r| r.key.id == p.key.id && candidate(s, r).as_ref() == Some(&p.key))
                 || s.leases
                     .values()
-                    .any(|l| l.reg.key.overlaps(&p.key) && (l.reg.id != *id || l.invalid))
+                    .any(|l| s.lease_conflicts(l, &p.key) && (l.reg.id != *id || l.invalid))
             {
                 return Err(Error::Selection);
             }

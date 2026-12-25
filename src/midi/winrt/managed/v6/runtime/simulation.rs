@@ -73,6 +73,7 @@ impl Gates {
             for r in s.regs.clone() {
                 let lane = &mut s.inventory.lanes[usize::from(r.key.direction == Output)];
                 lane.rows = vec![Row {
+                    usb: Default::default(),
                     key: r.key.clone(),
                     container: None,
                 }];

@@ -72,22 +72,47 @@ pub(super) struct Disk {
     pub model: Model,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Backup {
+    Http,
+    MidiGroup,
+}
+impl Backup {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::MidiGroup => "midi-group",
+        }
+    }
+}
 /// Offline rollback only. The caller must stop the application, identify both
 /// revisions and retain a copy of the newer configuration before invoking it.
 #[allow(dead_code)]
-pub(super) fn restore_http(dir: &Path, current: &str, original: &str) -> Check<String> {
+pub(super) fn restore_121(
+    dir: &Path,
+    current: &str,
+    source: Backup,
+    original: &str,
+) -> Check<String> {
     if original.len() != 64 || !original.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(Error::Invalid);
     }
     let old = Disk::load(dir)?;
-    if old.revision != current || !old.model.raw.requires_http_v1() {
+    if old.revision != current || !(old.model.raw.requires_http_v1() || old.model.has_usb_group()) {
         return Err(Error::Conflict);
     }
     let descriptor = security(&open(&dir.join("config.json"), false)?)?;
-    let mut backup = open(&dir.join(format!("config.pre-http.{original}.bak")), false)?;
+    let mut backup = open(
+        &dir.join(format!("config.pre-{}.{original}.bak", source.label())),
+        false,
+    )?;
     same(&backup, &descriptor)?;
     let bytes = read(&mut backup)?;
-    if startup::revision(&bytes)? != original || Model::disk(&bytes)?.raw.requires_http_v1() {
+    let target = Model::disk(&bytes)?;
+    if startup::revision(&bytes)? != original
+        || target.raw.requires_http_v1()
+        || target.has_usb_group()
+    {
         return Err(Error::Invalid);
     }
     save(dir, &old, &bytes, Inject::None, || {
@@ -152,13 +177,16 @@ pub(super) fn save(
     };
     let descriptor = security(&check()?)?;
     let mut backups = vec![];
-    let candidate = Model::disk(next)?.raw;
+    let next_model = Model::disk(next)?;
+    let first_group = !old.model.has_usb_group() && next_model.has_usb_group();
+    let candidate = next_model.raw;
     let first_output = !old.model.raw.requires_keyboard_v2() && candidate.requires_keyboard_v2();
     let first_http = !old.model.raw.requires_http_v1() && candidate.requires_http_v1();
     for (needed, label) in [
         (old.model.legacy, "4.1"),
         (first_output, "keyboard"),
-        (first_http, "http"),
+        (first_http, Backup::Http.label()),
+        (first_group, Backup::MidiGroup.label()),
     ] {
         if !needed {
             continue;

@@ -149,12 +149,14 @@ pub(super) fn cold(dir: &Path) -> (Editor, Rig) {
                                 .into_iter()
                                 .filter(|(k, _)| k.direction == d)
                                 .map(|(key, _)| Row {
+                                    usb: Observation::default(),
                                     key,
                                     container: None,
                                 })
                                 .collect();
                             if matches!(mode, Mode::Ble | Mode::BluetoothDown | Mode::Missing) {
                                 rows.push(Row {
+                                    usb: Observation::default(),
                                     key: key(
                                         d,
                                         "loop",
@@ -166,6 +168,7 @@ pub(super) fn cold(dir: &Path) -> (Editor, Rig) {
                                     container: None,
                                 });
                                 rows.push(Row {
+                                    usb: Observation::default(),
                                     key: key(d, "ble", Proof::Manual),
                                     container: Some(id(8)),
                                 });

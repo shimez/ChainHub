@@ -192,6 +192,28 @@ struct Stats {
 }
 
 impl State {
+    fn lease_conflicts(&self, l: &Lease, key: &Key) -> bool {
+        let other = &l.reg.key;
+        if other.overlaps(key) {
+            return true;
+        }
+        if other.direction != key.direction {
+            return false;
+        }
+        match (&key.proof, &other.proof) {
+            // A manual lease has no persistent UMP proof. Its old endpoint
+            // may be an alias even when it has disappeared from the lane.
+            (Proof::UsbGroup(_), Proof::Manual) | (Proof::Manual, Proof::UsbGroup(_)) => true,
+            (Proof::UsbGroup(a), Proof::UsbGroup(b)) if a.ump.eq_ignore_ascii_case(&b.ump) => {
+                l.invalid
+                    || l.quarantine.is_some()
+                    || matches!(l.phase, Phase::Stop | Phase::Close)
+                    || l.stamp.config != self.config
+                    || self.inventory.check(other) != Some(Match::Available)
+            }
+            _ => false,
+        }
+    }
     fn apply(&mut self, regs: Vec<Registration>) -> bool {
         if self.exit.is_some()
             || [Input, Output]
@@ -234,17 +256,29 @@ impl State {
         true
     }
     fn reserve(&mut self, id: Uuid, now: Duration) -> Option<Serial> {
+        if !GROUP_RUNTIME
+            && self
+                .regs
+                .iter()
+                .any(|r| r.id == id && matches!(r.key.proof, Proof::UsbGroup(_)))
+        {
+            return None;
+        }
+        self.reserve_checked(id, now)
+    }
+    fn reserve_checked(&mut self, id: Uuid, now: Duration) -> Option<Serial> {
         let reg = self.regs.iter().find(|r| r.id == id)?;
         let key = &reg.key;
-        let retry = self.retry.entry(id).or_default();
         if self.exit.is_some()
-            || retry.blocked
-            || retry.until.is_some_and(|t| now < t)
+            || self
+                .retry
+                .get(&id)
+                .is_some_and(|r| r.blocked || r.until.is_some_and(|t| now < t))
             || self.inventory.check(key) != Some(Match::Available)
             || self
                 .leases
                 .values()
-                .any(|l| l.reg.id == id || l.reg.key.overlaps(key))
+                .any(|l| l.reg.id == id || self.lease_conflicts(l, key))
             || self
                 .leases
                 .values()
@@ -254,6 +288,7 @@ impl State {
         {
             return None;
         }
+        let retry = self.retry.entry(id).or_default();
         if key.proof == Proof::Manual {
             if reg.selection != Some(self.inventory.lane(key.direction).selection) {
                 return None;

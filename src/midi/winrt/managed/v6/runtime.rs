@@ -382,6 +382,9 @@ impl Midi {
         e.folder = path.into();
         let scope = discovery::Scope::new(self.h.clone());
         let disk = Disk::load(path).map_err(convert)?;
+        if !GROUP_RUNTIME && disk.model.has_usb_group() {
+            return Err(ApplyError::Request);
+        }
         if expected.is_some_and(|r| r != disk.revision) {
             return Err(ApplyError::Conflict);
         }
@@ -421,6 +424,10 @@ impl Midi {
             }
             (disk.model, Selections::new(), disk.revision)
         };
+        // MP-C1: even a hand-authored binding must not reach an active generation.
+        if !GROUP_RUNTIME && model.has_usb_group() {
+            return Err(ApplyError::Request);
+        }
         #[cfg(test)]
         let model = simulation::project(&self.h, model);
         if expected.is_some() {

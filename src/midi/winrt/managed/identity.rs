@@ -1,9 +1,12 @@
 use super::*;
 use windows_sys::Win32::Devices::{DeviceAndDriverInstallation::*, Properties::*};
+mod group;
+pub(super) use group::*;
 
 // Neither the persistent proof nor the transient observation implements Debug.
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Proof {
+    UsbGroup(UsbGroup),
     Usb {
         instance: String,
         container: Uuid,
@@ -33,10 +36,20 @@ pub(super) struct Key {
     pub proof: Proof,
 }
 impl Key {
+    pub fn registered_as(&self, candidate: &Self) -> bool {
+        if matches!(self.proof, Proof::UsbGroup(_) | Proof::Usb { .. })
+            || matches!(candidate.proof, Proof::UsbGroup(_) | Proof::Usb { .. })
+        {
+            self == candidate
+        } else {
+            self.overlaps(candidate)
+        }
+    }
     pub fn overlaps(&self, other: &Self) -> bool {
         self.direction == other.direction
             && (self.id.eq_ignore_ascii_case(&other.id)
                 || match (&self.proof, &other.proof) {
+                    (Proof::UsbGroup(g), proof) | (proof, Proof::UsbGroup(g)) => g.conflicts(proof),
                     (Proof::Usb { ump: Some(a), .. }, Proof::Usb { ump: Some(b), .. }) => {
                         a.eq_ignore_ascii_case(b)
                     }
@@ -55,6 +68,7 @@ impl Key {
 pub(super) struct Row {
     pub key: Key,
     pub container: Option<Uuid>,
+    pub usb: Observation,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum AddressType {
@@ -82,6 +96,9 @@ pub(super) enum Match {
 
 pub(super) fn assess(key: &Key, rows: &[Row], devices: &[Aep]) -> Match {
     use Match::*;
+    if let Proof::UsbGroup(g) = &key.proof {
+        return g.assess(key, rows);
+    }
     let mut candidates = rows.iter().filter(|r| {
         r.key.direction == key.direction
             && (key.overlaps(&r.key)
@@ -94,6 +111,13 @@ pub(super) fn assess(key: &Key, rows: &[Row], devices: &[Aep]) -> Match {
         return Ambiguous;
     }
     if key.id.is_empty() || key.id != row.key.id {
+        return Review;
+    }
+    // A partial sibling may have lost its USB proof and escaped overlaps().
+    if matches!(key.proof, Proof::Usb { .. })
+        && row.usb.parent.is_some()
+        && row.usb_candidate(rows).as_ref() != Some(key)
+    {
         return Review;
     }
     if let Proof::Ble {
@@ -152,15 +176,27 @@ fn string(words: &[u16]) -> Option<String> {
 
 // Missing metadata and invalid reads are distinct. Only absent 52 permits
 // treating the interface itself as the UMP (H-FIX-01).
+#[cfg(test)]
 pub(super) fn metadata(
     path: &str,
     read: impl Fn(&str, u32, u32) -> std::result::Result<Vec<u16>, CONFIGRET>,
+) -> std::result::Result<(Option<String>, Option<Proof>), CONFIGRET> {
+    read_metadata(path, read, None)
+}
+
+fn read_metadata(
+    path: &str,
+    read: impl Fn(&str, u32, u32) -> std::result::Result<Vec<u16>, CONFIGRET>,
+    mut observation: Option<&mut Observation>,
 ) -> std::result::Result<(Option<String>, Option<Proof>), CONFIGRET> {
     let link = match read(path, 52, DEVPROP_TYPE_STRING) {
         Ok(v) => Some(string(&v).ok_or(CR_INVALID_DATA)?),
         Err(CR_NO_SUCH_VALUE) => None,
         Err(e) => return Err(e),
     };
+    if let Some(o) = observation.as_deref_mut() {
+        o.ump.clone_from(&link);
+    }
     let ump = link.as_deref().unwrap_or(path);
     let data = match read(ump, 1, DEVPROP_TYPE_GUID) {
         Err(CR_NO_SUCH_VALUE) => return Ok((link, None)),
@@ -169,6 +205,17 @@ pub(super) fn metadata(
     let bytes: Vec<_> = data.into_iter().flat_map(u16::to_le_bytes).collect();
     let guid = Uuid::from_slice_le(&bytes).map_err(|_| CR_INVALID_DATA)?;
     if guid != LOOP {
+        if let Some(o) = observation
+            && link.is_some()
+            && o.parent
+                .as_ref()
+                .is_some_and(|p| p.to_ascii_uppercase().starts_with("USB\\"))
+        {
+            o.transport = Some(guid);
+            o.group = read(path, 18, DEVPROP_TYPE_UINT32)
+                .ok()
+                .and_then(|v| group_index(&v));
+        }
         return Ok((link, None));
     }
     let pair = string(&read(ump, 905, DEVPROP_TYPE_STRING)?)
@@ -205,13 +252,26 @@ pub(super) fn describe(
     instance: Option<String>,
     container: Option<Uuid>,
 ) -> Row {
+    let mut usb = Observation::default();
+    if GROUP_RUNTIME {
+        usb.parent = instance.as_deref().and_then(parent);
+    }
     let classify = || {
-        let (ump, pair) = metadata(&id, crate::midi::property::property).ok()?;
+        let (ump, pair) = read_metadata(
+            &id,
+            crate::midi::property::property,
+            GROUP_RUNTIME.then_some(&mut usb),
+        )
+        .ok()?;
         if pair.is_some() {
             return pair;
         }
         let instance = instance?;
-        let parent = parent(&instance)?;
+        let parent = if GROUP_RUNTIME {
+            usb.parent.clone()?
+        } else {
+            parent(&instance)?
+        };
         if parent.to_ascii_uppercase().starts_with("USB\\") {
             return Some(Proof::Usb {
                 instance,
@@ -234,6 +294,7 @@ pub(super) fn describe(
     };
     let proof = classify().unwrap_or(Proof::Manual);
     Row {
+        usb,
         key: Key {
             direction,
             id,

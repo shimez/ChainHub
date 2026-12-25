@@ -3,6 +3,7 @@ use super::super::{
     watch::{Event, Recovery, SOURCES, Snapshot, Source::*},
 };
 use super::*;
+mod groups;
 mod revision;
 #[test]
 fn http_approval_tracks_real_winrt_input() {
@@ -57,9 +58,9 @@ fn http_first_incompatible_save_and_offline_restore() {
         if inject == Inject::None {
             let next = result.unwrap();
             assert_eq!(fs::read(&bak).unwrap(), old.bytes);
-            assert!(restore_http(&dir, &old.revision, &old.revision).is_err());
+            assert!(restore_121(&dir, &old.revision, Backup::Http, &old.revision).is_err());
             assert_eq!(
-                restore_http(&dir, &next, &old.revision).unwrap(),
+                restore_121(&dir, &next, Backup::Http, &old.revision).unwrap(),
                 old.revision
             );
             assert_eq!(fs::read(&bak).unwrap(), old.bytes);
@@ -146,6 +147,7 @@ fn settle(editor: &Editor) {
                         .into_iter()
                         .filter(|(k, _)| k.direction == dir)
                         .map(|(key, _)| Row {
+                            usb: Observation::default(),
                             key,
                             container: None,
                         })
@@ -758,6 +760,7 @@ fn ble_selection_recheck_and_diagnostics() {
     };
     let rows = || {
         vec![Row {
+            usb: Observation::default(),
             key: key(Input, "ble-input", Proof::Manual),
             container: Some(id(8)),
         }]

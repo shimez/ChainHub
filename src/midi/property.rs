@@ -31,7 +31,11 @@ fn checked(
     if rc != CR_SUCCESS {
         return Err(rc);
     }
-    if ty != kind || !size.is_multiple_of(2) || size as usize / 2 > data.len() {
+    if ty != kind
+        || (kind == windows_sys::Win32::Devices::Properties::DEVPROP_TYPE_UINT32 && size != 4)
+        || !size.is_multiple_of(2)
+        || size as usize / 2 > data.len()
+    {
         return Err(CR_INVALID_DATA);
     }
     data.truncate(size as usize / 2);
@@ -51,4 +55,27 @@ fn cm_type_and_byte_count_are_not_missing_properties() {
     ] {
         assert_eq!(read(ty, size, CR_SUCCESS), Err(CR_INVALID_DATA));
     }
+}
+
+#[test]
+fn group_property_requires_uint32_and_exact_size() {
+    use windows_sys::Win32::Devices::Properties::{DEVPROP_TYPE_BYTE, DEVPROP_TYPE_UINT32};
+    for (ty, size) in [
+        (DEVPROP_TYPE_BYTE, 4),
+        (DEVPROP_TYPE_UINT32, 3),
+        (DEVPROP_TYPE_UINT32, 6),
+    ] {
+        assert!(checked(vec![0; 8], size, ty, DEVPROP_TYPE_UINT32, CR_SUCCESS).is_err());
+    }
+    assert_eq!(
+        checked(
+            vec![15, 0],
+            4,
+            DEVPROP_TYPE_UINT32,
+            DEVPROP_TYPE_UINT32,
+            CR_SUCCESS
+        )
+        .unwrap(),
+        [15, 0]
+    );
 }
