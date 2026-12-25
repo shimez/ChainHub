@@ -1,12 +1,12 @@
 # ChainHub Phase 5 開発計画
 
-v0.2.11｜製品1.3.0 HTTP Request・OBS失敗時制御・USB MIDI複数ポート｜2026年12月25日｜最終承認待ち
+v0.2.11｜製品1.3.0 HTTP Request・OBS失敗時制御・USB MIDI複数ポート｜2026年12月25日｜Approved
 
-[MP-F受け入れ・MP-G着手承認](midi-multiport-mp-f-acceptance.md)に基づく改訂。[HTTP工程D](http-request-d-acceptance.md)とMP-A～Fの実施範囲は受け入れ済み。[MP-E](midi-multiport-mp-e-acceptance.md)でD-R02を解除した。D-R01の限定受容、その他のHOLD・制約を継承する。今回の改訂と1.3.0配布候補の最終承認は別判断。現行採用版は1.2.1 Full／Trial。
+[MP-F受け入れ・MP-G着手承認](midi-multiport-mp-f-acceptance.md)に基づく改訂。[HTTP工程D](http-request-d-acceptance.md)とMP-A～Fの実施範囲は受け入れ済み。[MP-E](midi-multiport-mp-e-acceptance.md)でD-R02を解除した。D-R01の限定受容、その他のHOLD・制約を継承する。[MP-G正式受け入れ](midi-multiport-mp-g-acceptance.md)で本版を承認し、1.3.0 Full／Trialを技術的に正式採用した。公開は別判断。
 
 本節は1.3.0の変更点を示す。変更のない要件には従来の承認内容を適用し、末尾に旧版と承認履歴を保存する。
 
-MP-A調査、MP-B設計、MP-C1識別・保存、MP-C2監視・UI、MP-D統合・性能、MP-E実VLC、MP-F総合照合を完了。MP-Gは管理文書と日英文書の改訂、版更新、通常ビルド手順による両候補の生成・独立展開・検証・固定まで。Advisor最終レビューと人間の判断を待ち、採用台帳・タグ・外部公開は変更しない。
+MP-A調査、MP-B設計、MP-C1識別・保存、MP-C2監視・UI、MP-D統合・性能、MP-E実VLC、MP-F総合照合を完了。MP-Gで管理文書と日英文書の改訂、版更新、通常ビルド手順による両候補の生成・独立展開・検証・固定を完了。Advisor最終評価PASSと人間のA案採用に基づき、技術開発を完了した。
 
 ## 1.3.0 開発計画差分
 
@@ -22,7 +22,7 @@ MP-A調査、MP-B設計、MP-C1識別・保存、MP-C2監視・UI、MP-D統合�
 |C2 受け入れ済み|B-H01、R01～03。通信所有者、制限・失効、管理ポート排他、DPAPI、実行統合、両種の終端規則|競合・回収・停止・セキュリティ審査。成立困難なら方式再審査|
 |C3 受け入れ済み|R04～05、両Action・Settings・Import・診断の日英UI、操作説明、交換サンプル|自動往復後に人間が警告・操作性を確認|
 |D 受け入れ済み|Full／Trial統合、VLC・OBS代表実機、既存機能共存、負荷と配布影響|検証計画の判定、残存事項・次工程を人間判断|
-|MP-G 版更新・候補生成承認済み、公開別承認|版・CHANGELOG・マニュアル・権利・配布検査と引継ぎ|正式候補、採用、タグ、公開を別管理|
+|MP-G 受け入れ済み|版・CHANGELOG・マニュアル・権利・配布検査と引継ぎ|技術的正式採用まで完了。タグ・公開は別承認|
 
 依存順はC1→C2→C3→D。中間工程は隔離ビルド・テストに留め、正式候補は作らない。各レビューに変更一覧、対象HEAD、試験条件、未成立・再試験、未確認、資産照合を提出。承認なしのcommit、merge、次工程進行、公開なし。既存設定、通常環境、過去の審査資料を試験に流用・上書きしない。
 

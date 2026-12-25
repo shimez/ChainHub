@@ -65,7 +65,7 @@ Full has no time limit. After 60 minutes, Trial stops accepting new starts from 
 
 ## Performance
 
-Executable size varies by version and build settings.
+The ChainHub 1.3.0 executable is about 6.3 MiB in both editions (Full: 6,612,992 bytes; Trial: 6,632,448 bytes).
 
 In a Full Edition development build for 1.2.0, private bytes were about 2.43 MiB and the working set was 16.05 MiB at idle. These readings come from the end of a roughly 30-second test on one PC with local OSC, keyboard output on, no triggers, OBS and MIDI off, and the WebUI unopened. They do not predict performance or long-term stability of the distributed build. [Test conditions and historical results](docs/measurements.md)
 

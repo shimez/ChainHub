@@ -1,8 +1,8 @@
 # ChainHub Phase 5 検証計画
 
-v0.2.11｜製品1.3.0 HTTP Request・OBS失敗時制御・USB MIDI複数ポート｜2026年12月25日｜最終承認待ち
+v0.2.11｜製品1.3.0 HTTP Request・OBS失敗時制御・USB MIDI複数ポート｜2026年12月25日｜Approved
 
-[MP-F受け入れ・MP-G着手承認](midi-multiport-mp-f-acceptance.md)に基づく改訂。[HTTP工程D](http-request-d-acceptance.md)とMP-A～Fの実施範囲は受け入れ済み。[MP-E](midi-multiport-mp-e-acceptance.md)でD-R02を解除した。D-R01の限定受容、その他のHOLD・制約を継承する。今回の改訂と1.3.0配布候補の最終承認は別判断。現行採用版は1.2.1 Full／Trial。
+[MP-F受け入れ・MP-G着手承認](midi-multiport-mp-f-acceptance.md)に基づく改訂。[HTTP工程D](http-request-d-acceptance.md)とMP-A～Fの実施範囲は受け入れ済み。[MP-E](midi-multiport-mp-e-acceptance.md)でD-R02を解除した。D-R01の限定受容、その他のHOLD・制約を継承する。[MP-G正式受け入れ](midi-multiport-mp-g-acceptance.md)で本版を承認し、1.3.0 Full／Trialを技術的に正式採用した。公開は別判断。
 
 本節は1.3.0の変更点を示す。変更のない要件には従来の承認内容を適用し、末尾に旧版と承認履歴を保存する。
 
@@ -83,7 +83,7 @@ MP-D追補：UI-R01は日英ともHTTP接続先の見出し直下、表示名・
 |MP-V06～08|ChainPad BLE・標準Loopback共存、独立転送、日英画面、転送中央値0.421～0.500 ms。Servicesなしは模擬。ChainPad USB・OVO実機は未確認。再適用中央値差約242～326 msは保守事項。両版各25周期の所有解放と通信枠解放を確認。長期安定性は継続観察。|
 |MP-V09|通常両版で実CC7→実VLC停止点0/64/127→0/129/256、USB自動復帰、再起動、人間評価成立。Trial高速区間202件中途中2件未達は原因未特定のまま受容。拒否・満了は隔離構成。|
 
-MP-Gでは生成元の版・依存・権利を照合し、[正式手順](distribution-build.md)で両版を独立展開する。起動・トレイ・WebUI・代表通信・保存再起動・終了を実体で確認し、変更のない詳細経路は上記結果を継承する。候補固定と正式採用を分離する。
+MP-Gでは生成元の版・依存・権利を照合し、[正式手順](distribution-build.md)で両版を独立展開した。起動・トレイ・WebUI・代表通信・保存再起動・終了を実体で確認し、変更のない詳細経路は上記結果を継承した。正式採用時に固定済みの各18件を再度独立展開して原本一致を確認した。
 
 ## 従来版と承認履歴
 
