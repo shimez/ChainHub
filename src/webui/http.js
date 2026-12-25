@@ -245,6 +245,7 @@ export function settings(d,field,button){
       const refs=references(d,p.id);
       return `<div class="http-profile" data-profile="${i}">
         <div class="row"><h3>${t("接続先","Profile")} ${i+1} <span class="count">${tr("obs.editing")}</span></h3>${button("httpDelete:"+i,tr("common.delete"),"trash","mini push",!!refs.ops.length)}</div>
+        ${h.enabled?field(p,"allowed",t("この接続先への送信を許可","Allow requests to this profile")):""}
         <div class="fields">${field(p,"name",t("表示名","Name"))}${field(p,"origin",t("接続先URL","Base URL"))}</div>
         <div class="fields">${field(p,"authKind",t("認証方式","Authentication"),["none","basic","bearer","api_key"].map(k=>[k,authName(k)]))}
         ${p.authKind==="basic"?field(p,"username",t("ユーザー名（空欄可）","Username (optional)")):p.authKind==="api_key"?field(p,"header",t("ヘッダー名","Header name")):""}
@@ -256,7 +257,6 @@ export function settings(d,field,button){
           <small>${t("TCP／TLS接続のみ。認証や操作は行いません。","TCP/TLS only. No authentication or operation is sent.")}</small></div>
         <p class="http-probe" role="status"></p>
         <div class="obs-status http-status"></div>
-        ${h.enabled?field(p,"allowed",t("この接続先への送信を許可","Allow requests to this profile")):""}
         ${refs.manual?`<p class="call-error">${manualHint()}</p>`:""}
         <details id="http-refs-${p.id}"><summary>${t("参照元","References")} · ${refs.ops.length}</summary>${esc([...refs.ops,...refs.triggers.map(x=>`${x.kind} · ${x.name}`)].join("\n"))}</details></div>`;
     }).join("")}
