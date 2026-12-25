@@ -189,7 +189,7 @@ fn router(session: Arc<Session>, api: api::Api) -> Router {
     editor(session, api.routes(), EDITOR_JS)
 }
 const EDITOR_JS: &str = concat!(
-    "const format = 'midi_v6';\n",
+    "const format = 'http_v1';\n",
     include_str!("../assets/icons/web.js"),
     include_str!("webui/app.js")
 );
@@ -254,6 +254,20 @@ fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
             }),
         )
         .route("/app.js", get(async move || script(app)))
+        .route(
+            "/http.js",
+            get(async || script(include_str!("webui/http.js"))),
+        )
+        .route(
+            "/catalog.js",
+            get(async || {
+                script(concat!(
+                    "export default [",
+                    include_str!("webui/vlc.json"),
+                    "];"
+                ))
+            }),
+        )
         .route(
             "/keyboard.js",
             get(async || script(include_str!("webui/keyboard.js"))),

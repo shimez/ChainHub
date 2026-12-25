@@ -243,7 +243,7 @@ impl Midi {
                 return Err(Error::Busy);
             }
             if path == "config" {
-                let mut view = match e.view() {
+                let mut view = match e.view_for(cap) {
                     Ok(v) => v,
                     Err(Error::Request) => return Err(Error::Request),
                     Err(_) => {
@@ -262,7 +262,8 @@ impl Midi {
                         json!({"format":FORMAT,"config":null,"applied":e.active.document(Some((&rev,e.salt))),"revision":rev,"generation":e.generation,"pending":true,"disk_error":reason,"disk_detail":detail})
                     }
                 };
-                if e.active.raw.requires_http_v1() {
+                view["format"] = json!(cap.format());
+                if !cap.http() && e.active.raw.requires_http_v1() {
                     return Err(Error::Request);
                 }
                 if !cap.output()
@@ -305,8 +306,12 @@ impl Midi {
             }
             if path == "config/validate" {
                 let c: Change<Intent> = serde_json::from_slice(body)?;
-                let disk = e.base(&c.format, &c.base)?;
-                e.check_capability(&disk, Some(c.config), cap)?;
+                if c.format != cap.format() {
+                    return Err(Error::Request);
+                }
+                let disk = e.base(FORMAT, &c.base)?;
+                let (doc, _) = http::unpack(c.config, cap.http(), true)?;
+                e.check_capability(&disk, Some(doc), cap)?;
                 let mut scope = discovery::Scope::new(self.h.clone());
                 let result = e.validate_change(c, &disk);
                 scope.finish();
@@ -381,22 +386,30 @@ impl Midi {
             return Err(ApplyError::Conflict);
         }
         // A pending enable must still be confirmed when it is applied.
-        let needs_confirmation = cap == Capability::Output
-            && (e.generation == 0
-                || !e.active.raw.keyboard_output.enabled
-                || !disk.model.raw.keyboard_output.enabled);
+        let needs_confirmation = matches!(
+            cap,
+            Capability::Output
+                | Capability::Http {
+                    keyboard_confirmed: false
+                }
+        ) && (e.generation == 0
+            || !e.active.raw.keyboard_output.enabled
+            || !disk.model.raw.keyboard_output.enabled);
         let (model, picks, revision) = if let Some(edit) = edit {
             let config = serde_json::from_str(&edit.config).map_err(|_| ApplyError::Request)?;
+            let (config, mut edits) = http::unpack(config, cap.http(), false).map_err(convert)?;
             e.check_capability(&disk, Some(config), cap)
                 .map_err(convert)?;
             if needs_confirmation
-                && serde_json::from_str::<Value>(&edit.config).map_err(|_| ApplyError::Request)?["keyboard_output"]
+                && serde_json::from_str::<Value>(config.get()).map_err(|_| ApplyError::Request)?["keyboard_output"]
                     ["enabled"]
                     == true
             {
                 return Err(ApplyError::Request);
             }
-            let result = e.save(&disk, config, edit.secret).map_err(convert)?;
+            let result = e
+                .save(&disk, config, edit.secret, edits.as_mut())
+                .map_err(convert)?;
             loopback::saved(path, &disk, &result.2);
             result
         } else {

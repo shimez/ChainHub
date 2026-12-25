@@ -50,6 +50,7 @@ windows = { version = "0.101.0", default-features = false, features = [
     "Devices_Bluetooth",
     "Devices_Enumeration",
     "Devices_Midi",
+    "Networking_Sockets",
     "Foundation",
     "Storage_Streams",
 ] }

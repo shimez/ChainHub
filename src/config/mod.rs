@@ -369,6 +369,9 @@ impl RawConfig {
     pub fn from_editor(input: &str) -> Result<Self, ConfigError> {
         json::parse_editor(input)
     }
+    pub fn from_http_editor(input: &str) -> Result<Self, ConfigError> {
+        json::parse_config(input, true, true)
+    }
     pub fn from_json(input: &str) -> Result<Self, ConfigError> {
         json::parse(input)
     }

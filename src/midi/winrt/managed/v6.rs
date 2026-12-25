@@ -24,6 +24,7 @@ use std::{
 };
 use uuid::Uuid;
 mod discovery;
+mod http;
 mod loopback;
 mod model;
 mod ports;
@@ -184,13 +185,17 @@ impl Editor {
         Ok(disk)
     }
     fn view(&self) -> Check<Value> {
+        self.view_for(Capability::Legacy)
+    }
+    fn view_for(&self, cap: Capability) -> Check<Value> {
         let disk = Disk::load(&self.folder)?;
-        if disk.model.raw.requires_http_v1() || self.active.raw.requires_http_v1() {
+        if !cap.http() && (disk.model.raw.requires_http_v1() || self.active.raw.requires_http_v1())
+        {
             return Err(Error::Request);
         }
         let public = Some((disk.revision.as_str(), self.salt));
         Ok(
-            json!({"format":FORMAT,"generation":self.generation,"revision":disk.revision,
+            json!({"format":cap.format(),"generation":self.generation,"revision":disk.revision,
             "config":disk.model.document(public),"applied":self.active.document(public),
             "pending":disk.model!=self.active||self.pending.as_ref()==Some(&disk.revision),"migration":disk.model.legacy,
             "credential":credential(&disk.model),"applied_credential":credential(&self.active)}),
@@ -203,7 +208,8 @@ impl Editor {
         config: Option<&RawValue>,
         cap: Capability,
     ) -> Check<()> {
-        if self.active.raw.requires_http_v1() || disk.model.raw.requires_http_v1() {
+        if !cap.http() && (self.active.raw.requires_http_v1() || disk.model.raw.requires_http_v1())
+        {
             return Err(Error::Request);
         }
         if !cap.output()
@@ -240,7 +246,8 @@ impl Editor {
         Ok(())
     }
     fn validate_change(&self, c: Change<Intent>, disk: &Disk) -> Check<(u16, Value)> {
-        let (model, _) = self.candidate(disk, c.config)?;
+        let (config, mut edits) = http::unpack(c.config, c.format == "http_v1", true)?;
+        let (model, _) = self.candidate(disk, config, edits.as_mut())?;
         if matches!(c.secret, Intent::Replace { provided: false }) {
             return Err(Error::Invalid);
         }
@@ -250,13 +257,28 @@ impl Editor {
             matches!(c.secret, Intent::Keep {}),
         )
         .map_err(Error::Config)?;
-        Ok((200, json!({"valid":true})))
+        let mut result = json!({"valid":true});
+        if let Some(edit) = edits {
+            result["confirm"] = json!(edit.needed);
+            result["enable"] = json!(model.raw.http.enabled && !disk.model.raw.http.enabled);
+            result["compatibility"] =
+                json!(model.raw.requires_http_v1() && !disk.model.raw.requires_http_v1());
+        }
+        Ok((200, result))
     }
-    fn candidate(&self, old: &Disk, config: &RawValue) -> Check<(Model, Selections)> {
+    fn candidate(
+        &self,
+        old: &Disk,
+        config: &RawValue,
+        edits: Option<&mut http::Edits>,
+    ) -> Check<(Model, Selections)> {
         let mut picks = Selections::new();
-        let model = Model::parse(config.get(), true, |id, dir, text| {
-            self.resolve(old, id, dir, text, &mut picks)
-        })?;
+        let model = Model::parse_edit(
+            config.get(),
+            true,
+            edits.map(|ed| (ed, &old.model.raw)),
+            |id, dir, text| self.resolve(old, id, dir, text, &mut picks),
+        )?;
         model.registrations(&self.manual(&model, &picks))?;
         self.recheck(&picks)?;
         self.manager.edit(|s, _| self.verify(s, &picks))?;
@@ -308,8 +330,9 @@ impl Editor {
         disk: &Disk,
         config: &RawValue,
         secret: SecretEdit,
+        edits: Option<&mut http::Edits>,
     ) -> Check<(Model, Selections, String)> {
-        let (mut model, picks) = self.candidate(disk, config)?;
+        let (mut model, picks) = self.candidate(disk, config, edits)?;
         secret
             .resolve(&disk.model.raw, &mut model.raw)
             .map_err(|e| match e {
@@ -333,7 +356,7 @@ impl Editor {
         let (model, picks, revision) = if saving {
             let c: Change<SecretEdit> = serde_json::from_slice(bytes)?;
             let disk = self.base(&c.format, &c.base)?;
-            self.save(&disk, c.config, c.secret)?
+            self.save(&disk, c.config, c.secret, None)?
         } else if path == "config/reapply" {
             let c: Reapply = serde_json::from_slice(bytes)?;
             let disk = self.base(&c.format, &c.base)?;

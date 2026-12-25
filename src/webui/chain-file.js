@@ -1,5 +1,5 @@
-import {readChain,writeChain,parseWire,encode,obsChoices,voices} from "./config.js";
-import {tr,plural,escapeText as esc} from "./i18n.js";
+import {readChain,writeChain,parseWire,encode,obsChoices,voices,fixed} from "./config.js";
+import {tr,plural,escapeText as esc,locale} from "./i18n.js";
 import {outputSummary,shortcut} from "./keyboard.js";
 
 const limit=524288, utf8=new TextEncoder(), format="chainhub.action-chains";
@@ -33,6 +33,7 @@ function* walk(c,prefix="") {
 function allocator(draft,extra=[]) {
   const m=draft.settings.midi;
   const reserved=new Set([...extra,m.default_output_id]);
+  for(const p of draft.settings.http?.profiles??[])reserved.add(p.id);
   for(const d of [...m.inputs,...m.outputs]) {
     reserved.add(d.id);
     reserved.add(d.route?.output_id);
@@ -43,6 +44,7 @@ function allocator(draft,extra=[]) {
     for(const [a] of walk(c)){
       if(a.kind==="Call Chain")reserved.add(a.target);
       if(a.kind==="MIDI")reserved.add(a.output);
+      if(a.kind==="HTTP Request")reserved.add(a.profile);
     }
   }
   return ()=>{
@@ -54,12 +56,23 @@ function allocator(draft,extra=[]) {
   };
 }
 
-export function portable(draft,root,version) {
+const text=(ja,en)=>locale==="ja"?ja:en;
+function* parameters(a){
+  for(const q of a.query)yield [q.name,q.value];
+  function* visit(n,path){
+    if(n.value)yield [path,n.value];
+    for(const [i,c] of (n.children??[]).entries())yield* visit(c,`${path}.${c.name??i}`);
+  }
+  if(a.bodyKind==="json")yield* visit(a.body,"JSON");
+  if(a.bodyKind==="text")yield ["Body",a.body];
+}
+export function portable(draft,root,version,share=()=>false) {
   if(!version)fail("file.version");
   const byId=new Map(draft.chains.map(c=>[c.id,c]));
   if(byId.size!==draft.chains.length)fail("file.id");
   const next=allocator(draft), ids=new Map([[root,next()]]), slots=new Map(), chains=[];
   let format_version=1;
+  const profiles=new Map();
   // Map iteration includes newly discovered definitions, even for shared DAGs.
   for(const [id,local] of ids){
     const c=byId.get(id);
@@ -67,8 +80,22 @@ export function portable(draft,root,version) {
     const copy=structuredClone(c);
     copy.id=local;
     for(const [a,pos] of walk(copy)){
-      if(a.kind==="Keyboard")format_version=2;
+      if(a.kind==="Keyboard")format_version=Math.max(format_version,2);
+      if(a.kind==="OBS"&&a.stop===false)format_version=3;
       const where=`#${chains.length+1} · Action ${pos}`;
+      if(a.kind==="HTTP Request"){
+        format_version=3;
+        const p=draft.settings.http.profiles.find(x=>x.id===a.profile);
+        if(!p||a.invalidVolume||a.invalidParameter)fail("file.invalid",where);
+        if(!profiles.has(p.id))profiles.set(p.id,{id:next(),name:String.fromCharCode(65+profiles.size),auth_kind:p.authKind});
+        a.profile=profiles.get(p.id).id;
+        for(const [name,v] of parameters(a)){
+          if(v.source!=="Fixed Value"||v.type!=="String")continue;
+          const value=v.value.trim();
+          const local=/^file:|^\/|^.:|\\/i.test(value);
+          if(local||!share(where,name,v.value))v.rebind=local?"local_file":"text";
+        }
+      }
       if(a.kind==="Call Chain"){
         if(!byId.has(a.target))fail("file.call",where);
         if(!ids.has(a.target))ids.set(a.target,next());
@@ -84,7 +111,7 @@ export function portable(draft,root,version) {
     chains.push(writeChain(copy));
   }
   return {format,format_version,product_version:version,root_chain_id:ids.get(root),
-    chains,midi_outputs:[...slots.values()]};
+    chains,midi_outputs:[...slots.values()],...(format_version===3?{http_profiles:[...profiles.values()]}:{})};
 }
 
 function same(x,y) {
@@ -96,14 +123,16 @@ function same(x,y) {
 
 // Only call on the successful response of the authenticated inspector.
 export function checkedModel(wire) {
-  if(wire?.format!==format||![1,2].includes(wire.format_version)||Object.keys(wire).length!==6||
+  const v3=wire?.format_version===3;
+  if(wire?.format!==format||![1,2,3].includes(wire.format_version)||Object.keys(wire).length!==(v3?7:6)||v3&&!Array.isArray(wire.http_profiles)||
       typeof wire.product_version!=="string"||!Array.isArray(wire.midi_outputs)||
       !wire.chains?.some(c=>c.id===wire.root_chain_id))fail("file.response");
   const chains=wire.chains.map(readChain);
   const hasKeys=chains.some(c=>Array.from(walk(c)).some(([a])=>a.kind==="Keyboard"));
-  if(hasKeys!==(wire.format_version===2))fail("file.response");
+  const needsV3=chains.some(c=>Array.from(walk(c)).some(([a])=>a.kind==="HTTP Request"||a.kind==="OBS"&&a.stop===false));
+  if(v3!==needsV3||!v3&&hasKeys!==(wire.format_version===2))fail("file.response");
   if(!same(wire.chains,parseWire(JSON.stringify(chains.map(writeChain)))))fail("decode.precision");
-  return {chains,root:wire.root_chain_id,slots:wire.midi_outputs};
+  return {chains,root:wire.root_chain_id,slots:wire.midi_outputs,profiles:wire.http_profiles??[]};
 }
 
 function location(path) {
@@ -123,12 +152,12 @@ export async function inspectFile(bytes,signal) {
   if(bytes.byteLength>limit)fail("file.size");
   const response=await fetch("/api/chain-file/inspect",{
     method:"POST",body:bytes,signal:AbortSignal.any([signal,AbortSignal.timeout(12000)]),
-    headers:{"X-ChainHub-Keyboard":"keyboard_v2","Content-Type":"application/json",Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`},
+    headers:{"X-ChainHub-HTTP":"http_v1","X-ChainHub-Keyboard":"keyboard_v2","Content-Type":"application/json",Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`},
     credentials:"omit",redirect:"error",cache:"no-store"
   });
   if([401,403].includes(response.status))fail("api.authentication");
   if(response.status===413)fail("file.size");
-  if(response.headers.get("X-ChainHub-Keyboard")!=="keyboard_v2")fail("api.keyboardSupport");
+  if(response.headers.get("X-ChainHub-Keyboard")!=="keyboard_v2"||response.headers.get("X-ChainHub-HTTP")!=="http_v1")fail("api.keyboardSupport");
   if(response.status!==200){
     const e=await response.json().catch(()=>null);
     if(e?.error!=="chain_file")fail("file.network");
@@ -159,9 +188,11 @@ function output(midi,key) {
   if(key===undefined)return;
   return midi.outputs.find(d=>d.id===(key||midi.default_output_id));
 }
-export function prepare(draft,model,names,picks) {
+export function prepare(draft,model,names,picks,http=new Map(),values=[]) {
   const {chains,slots,root}=model;
-  const next=allocator(draft,[...chains,...slots].map(c=>c.id));
+  const next=allocator(draft,[...chains,...slots,...model.profiles??[]].map(c=>c.id));
+  const revoke=new Set();
+  let param=0;
   const ids=new Map(chains.map(c=>[c.id,next()]));
   const additions=structuredClone(chains);
   for(const [i,c] of additions.entries()){
@@ -170,6 +201,16 @@ export function prepare(draft,model,names,picks) {
     const original=walk(chains[i]);
     for(const [a] of walk(c)){
       const [before]=original.next().value;
+      if(a.kind==="HTTP Request"){
+        const id=http.get(a.profile);
+        if(!draft.settings.http.profiles.some(p=>p.id===id))fail("file.invalid");
+        revoke.add(id);a.profile=id;
+        for(const [,v] of parameters(a))if(v.rebind){
+          const value=values[param++];
+          if(!validReplacement(v.rebind,value))fail("file.invalid");
+          delete v.rebind;Object.assign(v,fixed("String",value));
+        }
+      }
       if(a.kind==="Call Chain"){
         if(!ids.has(a.target))fail("file.call");
         a.target=ids.get(a.target);
@@ -183,8 +224,9 @@ export function prepare(draft,model,names,picks) {
     }
   }
   const merged=draft.chains.concat(additions);
-  return {chains:merged,root:ids.get(root)};
+  return {chains:merged,root:ids.get(root),revoke};
 }
+const validReplacement=(kind,v)=>typeof v==="string"&&!!v.trim()&&(kind!=="local_file"||/^file:\/\/\/[a-z]:\/[^\\?#\s]+$/i.test(v));
 export function checkRequest(draft,format,base,secret) {
   const request={format,base,config:encode(draft),secret};
   if(size(JSON.stringify(request))>2097152)fail("api.size");
@@ -370,7 +412,9 @@ export async function transferV2({file,draft,root,version,dirty,icon,current,hin
   try {
     check();
     if(file?.size>limit)fail("file.size");
-    const bytes=importing?await file.arrayBuffer():utf8.encode(JSON.stringify(portable(draft,root,version)));
+    const strings=[];
+    const wire=importing?null:portable(draft,root,version,(site,name,value)=>{strings.push({site,name,value});return false;});
+    const bytes=importing?await file.arrayBuffer():utf8.encode(JSON.stringify(wire));
     check();
     const {data,model}=await inspectFile(bytes,signal);
     check();
@@ -378,12 +422,43 @@ export async function transferV2({file,draft,root,version,dirty,icon,current,hin
     const midi=draft.settings.midi;
     const {html,needsDefault}=preview(model,names,importing,midi,dirty,applied,draft.settings.output);
     body.innerHTML=html;
+    const http=new Map(),profiles=draft.settings.http?.profiles??[];
+    let extra="";
+    for(const [i,s] of model.profiles.entries()){
+      extra+=`<h3>HTTP · ${safe(s.name)} (${safe(s.auth_kind)})</h3>`;
+      if(importing)extra+=`<label>${text("接続先を再割当","Assign destination")}<select data-profile-slot="${i}"><option value="">${text("プロファイルを選択","Choose a profile")}</option>${profiles.map(p=>`<option value="${esc(p.id)}">${esc(p.name)} · ${esc(p.origin)} · ${esc(p.authKind)}</option>`).join("")}</select></label>`;
+    }
+    for(const [i,c] of model.chains.entries())for(const [a,pos] of walk(c)){
+      if(a.stop===false)extra+=warn(`#${i+1} · ${pos} ${a.kind} · ${text("通常失敗時も続行","Continue on failure")}`);
+      if(a.kind!=="HTTP Request")continue;
+      const slot=model.profiles.find(x=>x.id===a.profile);
+      extra+=`<p>#${i+1} · ${pos} · ${safe(slot.name)} → ${safe(a.method)} ${safe(a.path)}</p>`;
+      for(const h of a.headers)extra+=`<div>${safe(h.name)}: ${safe(h.value)}</div>`;
+      for(const [key,v] of parameters(a)){
+        const name=v.rebind==="local_file"?text("ローカルファイルURI","Local file URI"):text("再入力","Re-enter");
+        if(v.rebind)extra+=importing?`<label>${safe(key)} · ${name}<input data-rebind="${v.rebind}" autocomplete="off" required></label>`:
+          `<p>${safe(key)} · ${name} (${text("除外","Excluded")})</p>`;
+        else extra+=`<div>${safe(key)} · ${safe(v.source==="Fixed Value"?v.value:v.source)}</div>`;
+      }
+    }
+    if(!importing&&strings.length){
+      extra+=warn(text("固定文字列は既定で除外します。公開できる値だけ選んでください。","Fixed strings are excluded by default. Select only public values."));
+      for(const [i,s] of strings.entries())extra+=`<label class="choice"><input type="checkbox" data-share="${i}">${safe(s.site)} · ${safe(s.name)}: ${safe(s.value)}</label>`;
+    }
+    if(model.profiles.length)extra+=`<label class="choice"><input type="checkbox" class="file-ack">${text(
+      importing?"接続先と操作を確認しました。割当先は未許可になります。":"パス・ヘッダー・選択した値に秘密情報がないことを確認しました。",
+      importing?"I reviewed the destinations and operations. Assigned profiles will lose permission.":"I checked that paths, headers and selected values contain no secrets.")}</label>`;
+    body.insertAdjacentHTML("beforeend",extra);
     ok.hidden=false;
     const picks=new Map();
     function update() {
+      ok.disabled=!!q(".file-ack:not(:checked)");
       if(!importing)return;
+      http.clear();
+      for(const el of body.querySelectorAll("[data-profile-slot]"))if(el.value)http.set(model.profiles[el.dataset.profileSlot].id,el.value);
+      ok.disabled||=http.size!==model.profiles.length||[...body.querySelectorAll("[data-rebind]")].some(el=>!validReplacement(el.dataset.rebind,el.value));
       picks.clear();
-      for(const el of body.querySelectorAll("select")){
+      for(const el of body.querySelectorAll("select[data-slot]")){
         if(!el.value)continue;
         const key=el.value==="default"?"":midi.outputs[Number(el.value)]?.id;
         if(output(midi,key))picks.set(model.slots[el.dataset.slot].id,key);
@@ -395,18 +470,32 @@ export async function transferV2({file,draft,root,version,dirty,icon,current,hin
       if(ids.length!==new Set(ids).size)notes.add(tr("file.shared"));
       if(picks.size!==model.slots.length)notes.add(tr("file.required"));
       q(".file-state").textContent=[...notes].join("\n");
-      ok.disabled=picks.size!==model.slots.length || ids.length!==targets.length || !!q(".file-ack:not(:checked)");
+      ok.disabled||=picks.size!==model.slots.length || ids.length!==targets.length;
     }
+    body.oninput=e=>{
+      if(e.target.matches("[data-share],[data-profile-slot],[data-rebind]"))for(const x of body.querySelectorAll(".file-ack"))x.checked=false;
+      update();
+    };
     body.onchange=update;
     update();
-    ok.onclick=()=>{
+    ok.onclick=async()=>{
       try {
         check();
         update();
         if(ok.disabled)return;
         ok.disabled=true;
-        if(importing)add(prepare(draft,model,names,picks));
-        else download(data,model.chains.find(c=>c.id===model.root).name);
+        if(importing)add(prepare(draft,model,names,picks,http,[...body.querySelectorAll("[data-rebind]")].map(el=>el.value)));
+        else {
+          let output=data;
+          if(q("[data-share]:checked")){
+            let i=0;
+            const reviewed=portable(draft,root,version,()=>q(`[data-share="${i++}"]`).checked);
+            body.inert=true;
+            output=(await inspectFile(utf8.encode(JSON.stringify(reviewed)),signal)).data;
+            check();
+          }
+          download(output,model.chains.find(c=>c.id===model.root).name);
+        }
         close();
         done(importing?model.chains.length:0);
       }catch(e){error(e);}

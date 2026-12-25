@@ -57,6 +57,9 @@ impl<'a> Engine<'a> {
             return self.event(log, "ERROR", &run, "HTTP invalid position decision=stopped");
         };
         let elapsed = done.elapsed.as_millis();
+        if let Some(pool) = &self.http {
+            pool.record(done);
+        }
         match done.result {
             Ok(status @ 200..=299) if done.started => {
                 if self.debug() {

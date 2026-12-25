@@ -560,10 +560,10 @@ fn chain(node: Node) -> Result<Chain, ConfigError> {
     o.finish(c)
 }
 pub(super) fn parse(input: &str) -> Result<RawConfig, ConfigError> {
-    parse_config(input, false)
+    parse_config(input, false, false)
 }
 pub(super) fn parse_editor(input: &str) -> Result<RawConfig, ConfigError> {
-    parse_config(input, true)
+    parse_config(input, true, false)
 }
 fn midi_settings(node: Node<'_>, editor: bool) -> Result<midi::Settings, ConfigError> {
     fn device(node: Node<'_>, input: bool, editor: bool) -> Result<midi::Device, ConfigError> {
@@ -592,7 +592,11 @@ fn midi_settings(node: Node<'_>, editor: bool) -> Result<midi::Settings, ConfigE
     o.finish(s)
 }
 
-fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
+pub(super) fn parse_config(
+    input: &str,
+    editor: bool,
+    http: bool,
+) -> Result<RawConfig, ConfigError> {
     let mut root = Node {
         text: input,
         path: "$".into(),
@@ -665,7 +669,10 @@ fn parse_config(input: &str, editor: bool) -> Result<RawConfig, ConfigError> {
         triggers,
         chains: root.take("chains")?.array(chain)?,
     };
-    if editor && config.requires_http_v1() {
+    if http && config.http.private_fields() {
+        return Err(ConfigError::new("http", "private field"));
+    }
+    if editor && !http && config.requires_http_v1() {
         return Err(ConfigError::new("http", "new editor required"));
     }
     root.finish(config)

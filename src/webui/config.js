@@ -50,7 +50,7 @@ for (const [key,title,verbs] of [
 refreshChoices();
 export function obs(selected = "0", previous = {}) {
   const {params,sources,preset} = obsChoices[selected];
-  const item = {kind:"OBS",selected};
+  const item = {kind:"OBS",selected,stop:previous.stop??true};
   if (params.container_type) {
     item.scene_name = typeof previous.scene_name === "string" ? previous.scene_name : "";
     item.scene_item_id = previous.scene_item_id ?? "";
@@ -68,6 +68,7 @@ function readObs(a) {
     (!c.preset || c.preset === (state.value?.value === false ? "False" : "True")));
   if (index < 0) throw new Error(tr("decode.obsOperation"));
   const item = obs(String(index));
+  item.stop=a.stop_on_failure??true;
   if (a.container_type) Object.assign(item,{scene_name:a.scene_name,scene_item_id:String(a.scene_item_id)});
   for (const key of Object.keys(obsChoices[index].sources)) {
     const v = a[key];
@@ -79,6 +80,7 @@ function readObs(a) {
 function writeObs(a) {
   const {operation,params,sources} = obsChoices[a.selected];
   const result = {kind:"obs",operation,...params};
+  if(a.stop===false)result.stop_on_failure=false;
   if (params.container_type) Object.assign(result,{scene_name:a.scene_name,scene_item_id:numeric(a.scene_item_id)});
   for (const key of Object.keys(sources)) result[key] = writeSource(a[key]);
   return result;
@@ -138,8 +140,29 @@ function readSource(v,initial = fixed()) {
     default: throw new Error(tr("decode.source",{source:v.source}));
   }
 }
+export const request=()=>({kind:"HTTP Request",profile:"",method:"GET",path:"/",query:[],headers:[],bodyKind:"none",timeout:"3000",stop:true});
+function parameter(v){return v.rebind?{rebind:v.rebind}:readSource(v)}
+function readNode(n){
+  if(n===null)return {nodeType:"null"};
+  if(n.value)return {nodeType:"value",value:parameter(n.value)};
+  return n.array?{nodeType:"array",children:n.array.map(readNode)}:
+    {nodeType:"object",children:n.object.map(m=>({...readNode(m.node),name:m.name}))};
+}
+function wireParam(v){return v.rebind?{rebind:v.rebind}:writeSource(v)}
+function writeNode(n){
+  switch(n.nodeType){
+    case "null":return null;
+    case "value":return {value:wireParam(n.value)};
+    case "array":return {array:n.children.map(writeNode)};
+    case "object":return {object:n.children.map(c=>({name:c.name,node:writeNode(c)}))};
+    default:throw new Error("JSON");
+  }
+}
 function readAction(a) {
   switch (a.kind) {
+    case "http_request":return {...request(),profile:a.profile_id,method:a.method,path:a.path,timeout:String(a.timeout_ms),
+      stop:a.stop_on_failure??true,query:a.query.map(q=>({name:q.name,value:parameter(q.value)})),headers:structuredClone(a.headers),
+      bodyKind:a.body?.kind??"none",body:a.body?.kind==="json"?readNode(a.body.root):a.body?parameter(a.body.value):undefined};
     case "keyboard": {
       const item=keyAction();
       item.message=a.message;
@@ -188,6 +211,10 @@ export function decode(config) {
       args:t.match.arguments?.map(readValue) ?? []
     })),
     settings:{
+      http:{enabled:config.http?.enabled??false,profiles:(config.http?.profiles??[]).map(p=>({
+        id:p.id,name:p.name,origin:p.origin,authKind:p.auth.kind,username:p.auth.username??"",header:p.auth.header??"X-API-Key",
+        stored:p.stored,allowed:p.allowed,secretMode:p.stored?"keep":"delete"
+      }))},
       output:config.keyboard_output?.enabled,
       keyboard:config.keyboard && {enabled:config.triggers.some(t=>t.match.mode==="keyboard") && config.keyboard.enabled},
       midi:{...config.midi,default_output_id:config.midi.default_output_id ?? ""},
@@ -258,6 +285,10 @@ function writeAction(a) {
     return item;
   }
   switch (a.kind) {
+    case "HTTP Request":return {kind:"http_request",profile_id:a.profile,method:a.method,path:a.path,
+      query:a.query.map(q=>({name:q.name,value:wireParam(q.value)})),headers:a.headers,timeout_ms:numeric(a.timeout),
+      body:a.bodyKind==="json"?{kind:"json",root:writeNode(a.body)}:a.bodyKind==="text"?{kind:"text",value:wireParam(a.body)}:null,
+      ...(a.stop===false?{stop_on_failure:false}:{})};
     case "OBS": return writeObs(a);
     case "Stop All Chains": return {kind:"stop_all_chains"};
     case "Call Chain": return {kind:"call_chain",chain_id:a.target};
@@ -278,6 +309,9 @@ export function encode(draft) {
   const s = draft.settings;
   return {
     schema_version:1,
+    http:s.http&&{enabled:s.http.enabled,approvals:[],profiles:s.http.profiles.map(p=>({
+      id:p.id,name:p.name,origin:p.origin,auth:{kind:p.authKind,username:p.authKind==="basic"?p.username:undefined,header:p.authKind==="api_key"?p.header:undefined}
+    }))},
     keyboard_output:s.output===undefined?undefined:{enabled:s.output},
     // Preserve the legacy field only for wire compatibility. No runtime gate.
     keyboard:s.keyboard && {enabled:draft.triggers.some(t=>t.kind==="Keyboard") && s.keyboard.enabled},
@@ -301,19 +335,20 @@ export function encode(draft) {
 // Only the matching app module imports this export. Older callers of api()
 // must never advertise keyboard support just because config.js is newer.
 export const outputApi = (path,body)=>api(path,body,path==="config"||path.startsWith("config/")||path.startsWith("keyboard/"));
-export async function api(path, body, keyboard=false) {
+export const httpApi=(path,body)=>api(path,body,path==="config"||/^(config|keyboard|http)\//.test(path),true);
+export async function api(path, body, keyboard=false, modern=false) {
   const capability="X-ChainHub-Keyboard";
   const response = await fetch(`/api/${path}`, {
     method:body === undefined ? "GET" : "POST",
     headers:{Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`, "Content-Type":"application/json",
-      ...(keyboard ? {[capability]:"keyboard_v2"} : {})},
+      ...(keyboard ? {[capability]:"keyboard_v2",...(modern?{"X-ChainHub-HTTP":"http_v1"}:{})} : {})},
     body, credentials:"omit", redirect:"error", cache:"no-store",keepalive:path==="keyboard/capture"
   });
   if (response.status === 401 || response.status === 403) {
     throw new Error(tr("api.authentication"));
   }
   if (response.status === 413) throw new Error(tr("api.size"));
-  if (keyboard && response.headers.get(capability)!=="keyboard_v2") {
+  if (keyboard && (response.headers.get(capability)!=="keyboard_v2" || modern&&response.headers.get("X-ChainHub-HTTP")!=="http_v1")) {
     throw new Error(tr("api.keyboardSupport"));
   }
   const result = parseWire(await response.text());

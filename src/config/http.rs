@@ -58,6 +58,13 @@ pub struct Profile {
     pub origin: String,
     pub auth: Auth,
 }
+#[derive(Deserialize)]
+#[serde(
+    tag = "action",
+    content = "password",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum SecretEdit {
     Keep,
     Replace(Password),
@@ -174,6 +181,24 @@ struct Approval {
     revision: String,
 }
 impl Settings {
+    pub fn public(&self) -> serde_json::Value {
+        let profiles: Vec<_> = self
+            .profiles
+            .iter()
+            .map(|p| {
+                let mut profile = p.clone();
+                profile.auth.secret_dpapi = None;
+                let mut v = serde_json::json!(profile);
+                v["stored"] = p.has_secret().into();
+                v["allowed"] = self.approvals.iter().any(|a| a.profile_id == p.id).into();
+                v
+            })
+            .collect();
+        serde_json::json!({"enabled":self.enabled,"profiles":profiles})
+    }
+    pub(super) fn private_fields(&self) -> bool {
+        !self.approvals.is_empty() || self.profiles.iter().any(Profile::has_secret)
+    }
     /// Only the Windows binding decoder supplies this projection, never JSON.
     pub fn bind_input(&mut self, id: Uuid, identity: &[u8]) -> Result<(), ConfigError> {
         self.routes.insert(
@@ -215,9 +240,22 @@ impl Settings {
     }
 }
 impl RawConfig {
+    // A previous grant can be carried forward only when the protected
+    // projection is identical. The persisted revision still covers all inputs.
+    fn relevant_revision(&self, id: Uuid) -> Result<String, ConfigError> {
+        self.revision_for(id, true)
+    }
+    pub fn unchanged_grant(&self, old: &Self, id: Uuid) -> Result<bool, ConfigError> {
+        Ok(old.http.enabled
+            && old.http.approvals.iter().any(|a| a.profile_id == id)
+            && old.relevant_revision(id)? == self.relevant_revision(id)?)
+    }
     // A review covers each referencing chain and every route leading to it.
     // Traverse backwards once; never expand all paths in a shared DAG.
     fn http_revision(&self, id: Uuid) -> Result<String, ConfigError> {
+        self.revision_for(id, false)
+    }
+    fn revision_for(&self, id: Uuid, relevant: bool) -> Result<String, ConfigError> {
         let profile = self.http.profile(id).ok_or_else(invalid)?;
         let mut included = HashSet::new();
         let mut parents: HashMap<ChainId, Vec<ChainId>> = HashMap::new();
@@ -261,6 +299,32 @@ impl RawConfig {
                 let input = filter.key().0;
                 routes.insert(input, self.http.routes.get(&input).ok_or_else(invalid)?);
             }
+        }
+        if relevant {
+            let osc = triggers
+                .iter()
+                .any(|t| !matches!(t.condition, Match::Midi(_) | Match::Keyboard(_)));
+            let keyboard = triggers
+                .iter()
+                .any(|t| matches!(t.condition, Match::Keyboard(_)));
+            let inputs: Vec<_> = self
+                .midi
+                .inputs
+                .iter()
+                .filter(|i| routes.contains_key(&i.id))
+                .collect();
+            let data = serde_json::to_vec(&(
+                profile,
+                chains,
+                triggers,
+                osc.then_some(&self.osc.receive),
+                keyboard.then_some(&self.keyboard),
+                (!inputs.is_empty()).then_some(self.midi.enabled),
+                inputs,
+                routes,
+            ))
+            .map_err(|_| invalid())?;
+            return crate::startup::revision(&data).map_err(|_| invalid());
         }
         let mut bytes = serde_json::to_vec(&(
             profile,

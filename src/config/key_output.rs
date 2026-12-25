@@ -17,10 +17,17 @@ pub enum Capability {
     Input,
     Output,
     Confirmed,
+    Http { keyboard_confirmed: bool },
 }
 impl Capability {
     pub fn output(self) -> bool {
-        matches!(self, Self::Output | Self::Confirmed)
+        matches!(self, Self::Output | Self::Confirmed | Self::Http { .. })
+    }
+    pub fn http(self) -> bool {
+        matches!(self, Self::Http { .. })
+    }
+    pub fn format(self) -> &'static str {
+        if self.http() { "http_v1" } else { "midi_v6" }
     }
 }
 

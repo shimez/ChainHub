@@ -1,0 +1,278 @@
+{
+  "app": "VLC media player",
+  "tested": "3.0.24 / HTTP API 3",
+  "source": "https://github.com/videolan/vlc/blob/3.0.24/share/lua/http/requests/README.txt",
+  "requires": [
+    "Web インターフェースとパスワードを設定。接続先は別途選択。",
+    "Enable the web interface and set a password. Choose a profile separately."
+  ],
+  "defaults": {
+    "method": "GET",
+    "origin": "profile",
+    "path": "/requests/status.json",
+    "headers": [],
+    "body": null,
+    "authentication": "basic"
+  },
+  "operations": [
+    {
+      "id": "pl_play",
+      "name": [
+        "再生",
+        "Play"
+      ],
+      "description": [
+        "プレイリストから再生します。空の場合は先にファイルを指定してください。",
+        "Start playback. Load a file first if the playlist is empty."
+      ],
+      "keywords": [
+        "start",
+        "開始"
+      ],
+      "query": {
+        "command": "pl_play"
+      },
+      "parameters": []
+    },
+    {
+      "id": "pl_stop",
+      "name": [
+        "停止",
+        "Stop"
+      ],
+      "description": [
+        "現在の再生を停止します。",
+        "Stop the current item."
+      ],
+      "keywords": [
+        "end",
+        "終了"
+      ],
+      "query": {
+        "command": "pl_stop"
+      },
+      "parameters": []
+    },
+    {
+      "id": "volume",
+      "name": [
+        "音量を設定",
+        "Set volume"
+      ],
+      "description": [
+        "音声出力が有効な状態で指定してください。",
+        "Requires active audio output."
+      ],
+      "keywords": [
+        "音量",
+        "音声",
+        "volume",
+        "CC",
+        "fader"
+      ],
+      "query": {
+        "command": "volume",
+        "val": {
+          "parameter": "val"
+        }
+      },
+      "parameters": [
+        {
+          "name": "val",
+          "label": [
+            "音量",
+            "Volume"
+          ],
+          "type": "int",
+          "min": 0,
+          "max": 100,
+          "unit": "%",
+          "default": 50,
+          "dynamic": true,
+          "encode": {
+            "kind": "linear",
+            "out_start": 0,
+            "out_end": 256,
+            "to": "int32",
+            "round": "nearest_ties_away"
+          },
+          "presets": [
+            {
+              "label": [
+                "MIDI フェーダー",
+                "MIDI fader"
+              ],
+              "argument": 3,
+              "lo": 0,
+              "hi": 127
+            },
+            {
+              "label": [
+                "割合",
+                "Fraction"
+              ],
+              "argument": 1,
+              "lo": 0,
+              "hi": 1
+            },
+            {
+              "label": [
+                "パーセント",
+                "Percent"
+              ],
+              "argument": 1,
+              "lo": 0,
+              "hi": 100
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pl_forcepause",
+      "name": [
+        "一時停止",
+        "Pause"
+      ],
+      "description": [
+        "再生中に使用します。",
+        "Pause a playing item."
+      ],
+      "keywords": [
+        "pause"
+      ],
+      "query": {
+        "command": "pl_forcepause"
+      },
+      "parameters": []
+    },
+    {
+      "id": "pl_forceresume",
+      "name": [
+        "再開",
+        "Resume"
+      ],
+      "description": [
+        "一時停止中に使用します。",
+        "Resume a paused item."
+      ],
+      "keywords": [
+        "resume"
+      ],
+      "query": {
+        "command": "pl_forceresume"
+      },
+      "parameters": []
+    },
+    {
+      "id": "pl_next",
+      "name": [
+        "次へ",
+        "Next"
+      ],
+      "description": [
+        "次の項目へ移動します。",
+        "Advance to the next item."
+      ],
+      "keywords": [
+        "skip"
+      ],
+      "query": {
+        "command": "pl_next"
+      },
+      "parameters": []
+    },
+    {
+      "id": "pl_previous",
+      "name": [
+        "前へ",
+        "Previous"
+      ],
+      "description": [
+        "前の項目へ移動します。反映に時間がかかる場合があります。",
+        "Return to the previous item. Allow time for the change."
+      ],
+      "keywords": [
+        "back"
+      ],
+      "query": {
+        "command": "pl_previous"
+      },
+      "parameters": []
+    },
+    {
+      "id": "seek",
+      "name": [
+        "再生位置を指定",
+        "Seek"
+      ],
+      "description": [
+        "先頭からの秒数。再生時間内で指定します。",
+        "Seconds from the start. Stay within the duration."
+      ],
+      "keywords": [
+        "位置",
+        "ジャンプ",
+        "seconds"
+      ],
+      "query": {
+        "command": "seek",
+        "val": {
+          "parameter": "val"
+        }
+      },
+      "parameters": [
+        {
+          "name": "val",
+          "type": "int",
+          "min": 0,
+          "max": 86400,
+          "default": 10,
+          "unit": "s",
+          "dynamic": false,
+          "label": [
+            "再生位置",
+            "Position"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "in_play",
+      "name": [
+        "ファイルを指定して再生",
+        "Open and play"
+      ],
+      "description": [
+        "許可済みローカルファイルの URI のみ。共有時は再指定。",
+        "Only approved local file URIs. Rebind after import."
+      ],
+      "keywords": [
+        "file",
+        "MRL"
+      ],
+      "query": {
+        "command": "in_play",
+        "input": {
+          "parameter": "input"
+        }
+      },
+      "parameters": [
+        {
+          "name": "input",
+          "type": "uri",
+          "default": "",
+          "unit": "file URI",
+          "dynamic": false,
+          "localOnly": true,
+          "share": "rebind",
+          "label": [
+            "ローカルファイル URI",
+            "Local file URI"
+          ]
+        }
+      ]
+    }
+  ],
+  "format": 1
+}

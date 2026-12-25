@@ -118,6 +118,7 @@ pub struct MenuStatus {
 }
 
 pub struct Status {
+    pub http: Arc<chainhub::config::http::Pool>,
     pub keyboard: Arc<crate::keyboard::Keyboard>,
     pub midi: Arc<crate::midi::Midi>,
     config_busy: AtomicBool,
@@ -134,6 +135,7 @@ impl Status {
         Arc::new(Self {
             keyboard: crate::keyboard::Keyboard::new(),
             midi: crate::midi::Midi::new(),
+            http: Arc::default(),
             config_busy: AtomicBool::new(false),
             state: Mutex::new(State {
                 obs: obs::Monitor::default(),
@@ -407,6 +409,7 @@ pub(super) async fn run_in(
     log.on_drop = Box::new(move || notify.changed());
     status.state.lock().unwrap().metrics = Some(log.metrics());
     let mut lifecycle = Lifecycle::new(folder, reload);
+    lifecycle.http = status.http.clone();
     lifecycle.keyboard = Some(status.keyboard.receiver());
     status.midi.diagnostics(lifecycle.midi_tx.clone());
     lifecycle.prepare(status, true, Request::Reload);

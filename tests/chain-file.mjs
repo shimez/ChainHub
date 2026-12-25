@@ -162,7 +162,8 @@ test("unchanged bytes to inspector, failures cannot become success",async()=>{
       assert.equal(url,"/api/chain-file/inspect");
       assert.equal(o.body,input);
       assert.equal(o.headers["X-ChainHub-Keyboard"],"keyboard_v2");
-      return Response.json({error:"chain_file",code:"duplicate_key"},{status:422,headers:{"X-ChainHub-Keyboard":"keyboard_v2"}});
+      assert.equal(o.headers["X-ChainHub-HTTP"],"http_v1");
+      return Response.json({error:"chain_file",code:"duplicate_key"},{status:422,headers:{"X-ChainHub-Keyboard":"keyboard_v2","X-ChainHub-HTTP":"http_v1"}});
     };
     await assert.rejects(inspectFile(input,signal),/JSON/);
     await assert.rejects(inspectFile(new ArrayBuffer(524289),signal),/512/);

@@ -473,3 +473,20 @@ main.wrap{padding-bottom:var(--bar-height,155px)}
 @media(max-width:740px){#language{order:0}#status,header .top>button{order:2}#status{margin-left:0}header .top{height:auto}#edition{order:1}#status{flex-wrap:wrap}#message{flex-basis:100%}#opts{z-index:30}}
 #language {position:relative}
 #language-note {padding-block:6px}
+/* HTTP editor */
+.http-profile,.http-editor,.http-basic,.http-advanced[open],.http-node,.http-results{display:grid;gap:.75rem;min-width:0;overflow-wrap:anywhere}
+.http-profile,.http-policy,.http-advanced{border-top:1px solid #8885;padding-block:.85rem}
+.http-editor .fields,.http-profile .fields{align-items:end;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))}
+.http-row{display:grid;grid-template-columns:minmax(6rem,1fr) minmax(10rem,2fr) auto;gap:.5rem;align-items:end}
+.http-row .control-track,.http-editor .control-track{display:flex;min-width:0;align-items:center;gap:.4rem}
+.http-editor .control-track label{flex:1;min-width:0}
+.http-editor .control-track input,.http-editor .control-track select{width:100%;min-width:0}
+.http-node{border-left:2px solid #8885;padding-left:.55rem}
+.http-profile details,.http-confirm h3+div{white-space:pre-line;overflow-wrap:anywhere}
+.http-editor .row,.http-profile .row{flex-wrap:wrap}
+.http-picker,.http-confirm{width:min(34rem,94vw);max-height:85dvh;overflow:auto}
+.http-results{margin-top:1rem;max-height:43dvh;overflow:auto;gap:.35rem}
+.http-results button{justify-content:flex-start;text-align:left}
+.http-picker input{width:100%}
+.http-editor [hidden]{display:none}
+@media(max-width:840px){.http-row{grid-template-columns:1fr}.http-row button{justify-self:end}.http-node{padding-left:.25rem}}

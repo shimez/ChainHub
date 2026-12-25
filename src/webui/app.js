@@ -2,7 +2,8 @@ import {tr, plural, htmlText, locale, joinNames} from "./i18n.js";
 import {refreshChoices} from "./config.js";
 import {mount} from "./language.js";
 import {knownMidi,midiState,describe,discovery} from "./messages.js";
-import {outputApi as api, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
+import {httpApi as api, request, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
+import * as HTTP from "./http.js";
 import * as Keyboard from "./keyboard.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
 import {obs,obsChoices,voices,midiFields,midiMatch,limits,midiAction} from "./config.js";
@@ -28,6 +29,7 @@ const main = $("main");
 const dialog = $("dialog");
 const tabs = {chains:"Action Chains",triggers:"Triggers",settings:"Settings"};
 const aliases = Object.freeze({
+  "HTTP Request":"connect",
   chains:"chain", triggers:"trigger", "Call Chain":"chain", "Stop All Chains":"stop",
   plus:"add", trash:"delete", right:"choose", down:"expand", up:"collapse",
   moveUp:"move-up", moveDown:"move-down", grip:"drag", check:"success"
@@ -169,6 +171,7 @@ const importButton=()=>button("import",tr("file.import"),"import","plain file-im
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
 const actionTitle=a=>a.kind==="Stop All Chains"?tr("chain.stopOthers"):a.kind;
 function summary(a) {
+  if(a.kind==="HTTP Request")return HTTP.summary(a);
   if(a.kind==="Keyboard")return Keyboard.outputSummary(a);
   const linked=parameters(a).filter(s=>s.v.source!=="Fixed Value");
   if (linked.length) {
@@ -193,6 +196,7 @@ function summary(a) {
   return tr("action.stopSummary");
 }
 function parameters(a) {
+  if(a.kind==="HTTP Request")return HTTP.slots(a);
   const slot=(v,name,target,type,min,max,unit="")=>({v,name,target,type,min,max,unit});
   switch (a.kind) {
     case "OSC": return a.args.map((v,i)=>slot(v,tr("action.argument",{index:i+1}),{target:"osc"}));
@@ -210,7 +214,7 @@ function parameters(a) {
   }
   return [];
 }
-const indexScope=(a,parent)=>parent && ["OSC","MIDI","Wait"].includes(a.kind) ? position(parent) : "";
+const indexScope=(a,parent)=>parent && ["OSC","MIDI","Wait","HTTP Request"].includes(a.kind) ? position(parent) : "";
 function control(s,i,scope) {
   const {v,name,min,max}=s,linked=v.source!=="Fixed Value";
   const title=esc(linked ? tr("action.editSource",{field:name,reference:reference(s)}) :
@@ -277,7 +281,8 @@ function sendEditor(a,parent) {
 function details(a, references, path) {
   const parent = parentPath(path);
   if (a.kind === "Keyboard") return Keyboard.editor(a,field);
-  if (a.kind === "OBS") return OBS.editor(a,path,field,button,valueGrid(a,parent));
+  if (a.kind === "OBS") return OBS.editor(a,path,field,button,valueGrid(a,parent))+HTTP.policy(a,field);
+  if(a.kind==="HTTP Request")return HTTP.editor(a,draft.settings.http,field,button,control,indexScope(a,parent));
   if(a.kind==="MIDI") return sendEditor(a,parent);
   if (a.kind === "Loop") {
     return `${valueGrid(a,parent)}
@@ -636,7 +641,7 @@ function midiStatus() {
     }).join("") : snapshot?.busy ? tr("midi.status.diagnosticBusy") : tr("midi.state.unknown");
 }
 async function connectPort(id,token) {
-  await api("midi/connect",JSON.stringify({format,...base,id,token}));
+  await api("midi/connect",JSON.stringify({format:"midi_v6",...base,id,token}));
 }
 async function editMidi(action,key,index) {
   if (action==="addPort" && ports) return addPort(key);
@@ -659,7 +664,7 @@ async function editMidi(action,key,index) {
         picked.clear();
         for (const p of selections.values()) p.stale=true;
       }
-      const found = await api("midi/devices",JSON.stringify({format,base,inputs:ids(m.inputs),outputs:ids(m.outputs)}));
+      const found = await api("midi/devices",JSON.stringify({format:"midi_v6",base,inputs:ids(m.inputs),outputs:ids(m.outputs)}));
       if (number!==searchNumber || m!==draft.settings.midi) return;
       ports=found;
       picked.clear();
@@ -859,7 +864,7 @@ async function signIn(action) {
     showSignIn();
   }
 }
-const categories = {General:"settings",OSC:"osc",OBS:"obs",MIDI:"midi",Keyboard:"keyboard",Diagnostics:"diagnostics"};
+const categories = {General:"settings",OSC:"osc",OBS:"obs",HTTP:"connect",MIDI:"midi",Keyboard:"keyboard",Diagnostics:"diagnostics"};
 let category = "General";
 const folds = new Map();
 function selectCategory(name) {
@@ -887,6 +892,7 @@ function settingsEditor(s) {
     </section>${heading("OBS")}
     ${!s.obs.enabled?`<p class="hint">${icon("info")} ${htmlText("settings.obsHint")}</p>`:""}
     ${OBS.settings(s.obs,field,icon)}
+    </section>${heading("HTTP")}${HTTP.settings(draft,field,button)}
     </section>${heading("MIDI")}${midiEditor(s.midi)}
     </section>${heading("Keyboard")}
     ${field(s,"output",tr("output.allow"))}
@@ -899,6 +905,7 @@ function settingsEditor(s) {
     </section>${heading("Diagnostics")}
     <div class="row rule">${button("connections",tr("settings.refresh"),"refresh","mini")}${button("category:MIDI",tr("settings.midiBack"),"choose","mini")}</div>
     <p class="diagnostics" id="runtime-detail"></p>
+    <details id="http-diagnostics"><summary>HTTP</summary><p></p></details>
     <details id="midi-diagnostics"><summary>${htmlText("settings.midiDetails")}</summary><div></div></details>
     <details id="pair-diagnostics"><summary>${htmlText("settings.loopbackDetails")}</summary><p id="pair-detail"></p></details>
     <h3 class="rule">${icon("keyboard")} Keyboard</h3>
@@ -910,6 +917,10 @@ function settingsEditor(s) {
     <h3 class="rule">Logging</h3><p class="hint">${htmlText("settings.logHint")}</p>${field(s,"log",tr("settings.logLevel"),["Normal","Debug"])}</section>`;
 }
 function obsStatus() {
+  if($("#http-health")){
+    $("#http-health").textContent=HTTP.health(runtime?.http);
+    $("#http-diagnostics p").textContent=HTTP.health(runtime?.http,true);
+  }
   const keyboard=$("#keyboard-state");
   if(keyboard) {
     $("#runtime-detail").textContent=runtime ? tr("settings.summary",{received:runtime.received,invalid:runtime.invalid,obs:OBS.diagnostic(runtime),log:runtime.log_error || tr("settings.ok"),dropped:runtime.log_drops,generation:runtime.generation ?? tr("midi.state.pending")}) : tr("midi.state.unknown");
@@ -951,6 +962,7 @@ function editorMarkup(){
     return `${sidebar()}<section>${editor}</section>`;
 }
 function finishRender(note){
+  HTTP.attach();
   obsStatus();
   showPair();
   showSignIn();
@@ -1035,7 +1047,7 @@ function moveDialog(from) {
 }
 function addAction(parent = "") {
   showDialog(tr("chain.addAction"),"",null);
-  for (const action of [osc("/",fixed()),obs(),midiAction(),keyAction(),wait("500"),stop(),callChain(),loop()]) {
+  for (const action of [osc("/",fixed()),obs(),request(),midiAction(),keyAction(),wait("500"),stop(),callChain(),loop()]) {
     const option = document.createElement("button");
     option.innerHTML = icon(action.kind) + esc(actionTitle(action));
     if (action.kind === "Loop" && depth(parent) >= maxDepth) {
@@ -1059,6 +1071,12 @@ $("nav").onclick = e => {
   }
 };
 main.oninput = e => {
+  if(e.target.closest("[data-http-secret]"))return;
+  if(e.target.dataset.volume){
+    const card=e.target.closest(".card");
+    HTTP.changed(at(card.dataset.index),null,"",e.target,render);
+    updateBar();return;
+  }
   if(e.target.dataset.key==="display"){
     if(!selectLayout(e.target.value)){e.target.value=Keyboard.layout.display;return;}
     redraw();
@@ -1094,6 +1112,8 @@ main.oninput = e => {
       main.querySelector("#input-error[data-duplicate]")) clearInputError();
   const {obj,key} = binding;
   obj[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+  if(tab==="settings")HTTP.profileChanged(draft.settings.http,obj,key,e.target);
+  if(e.target.closest(".http-editor"))HTTP.changed(at(e.target.closest(".card").dataset.index),obj,key,e.target,render);
   if(key==="mode" && e.target.closest(".route")) {
     if(obj.mode==="off") delete obj.output_id;
     else obj.output_id??="";
@@ -1153,10 +1173,11 @@ main.oninput = e => {
 };
 function appendChains(result) {
   checkRequest({...draft,chains:result.chains},format,base,OBS.intent());
-  const before={chains:draft.chains,id:selected.chains,expanded,bindings,outcome,dirty};
+  const before={chains:draft.chains,id:selected.chains,expanded,bindings,outcome,dirty,allowed:draft.settings.http.profiles.map(p=>p.allowed)};
   const nodes=[...main.childNodes];
   try {
     draft.chains=result.chains;
+    for(const p of draft.settings.http.profiles)if(result.revoke?.has(p.id))p.allowed=false;
     selected.chains=result.root;
     expanded="";
     bindings=[];
@@ -1165,6 +1186,7 @@ function appendChains(result) {
     updateBar();
   } catch(e) {
     draft.chains=before.chains;
+    draft.settings.http.profiles.forEach((p,i)=>p.allowed=before.allowed[i]);
     selected.chains=before.id;
     ({expanded,bindings,outcome,dirty}=before);
     main.replaceChildren(...nodes);
@@ -1209,6 +1231,18 @@ main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
   const [action,id,position] = target.dataset.action.split(":");
+  if(action.startsWith("http")){
+    const h=draft.settings.http,p=h.profiles[id];
+    if(action==="httpSettings")return navigate("settings","HTTP");
+    if(action==="httpNew"){
+      h.profiles.push(HTTP.profile());render();main.querySelector(".http-profile:last-of-type [data-key=name]")?.focus();return;
+    }
+    if(action==="httpDelete")return showDialog(HTTP.t("プロファイルを削除","Delete profile"),p.name,"common.delete",()=>{
+      HTTP.clearSecrets(p.id);h.profiles.splice(Number(id),1);render();
+    });
+    if(action==="httpTest")return HTTP.probe(p,target.parentElement.querySelector(".http-probe"));
+    return HTTP.action(action,id,at(target.closest(".card").dataset.index),h,render);
+  }
   if (action==="category") {
     selectCategory(id);
     if (!target.dataset.category) $(`[data-category="${id}"]`).focus();
@@ -1238,6 +1272,7 @@ main.onclick = e => {
     case "value": {
       const path=target.closest(".card").dataset.index,a=at(path),s=parameters(a)[i];
       return editValue(s,a.kind,indexScope(a,parentPath(path)),esc,()=>{
+        if(a.kind==="HTTP Request")HTTP.setOperation(a,null);
         if (a.kind==="OBS" && s.v.source==="Fixed Value") OBS.changed(a,s.v,"value");
         render();
         cardAt(path).querySelector(`[data-action="value:${i}"]`)?.focus({preventScroll:true});
@@ -1460,6 +1495,7 @@ function resetDraft() {
   picked.clear();
   midiNote = "";
   OBS.resetSecret();
+  HTTP.clearSecrets();
   draft = structuredClone(saved);
   for (const key of Object.keys(selected)) {
     if (!draft[key].some(x => x.id === selected[key])) selected[key] = draft[key][0]?.id;
@@ -1842,15 +1878,20 @@ async function submit(retry,confirmed) {
         notice(warning);
         return;
       }
-      change = {format,base,config:encode(draft)};
-      await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
+      const document=encode(draft);
+      change = {format,base,config:HTTP.envelope(draft,document)};
+      const review=await api("config/validate",JSON.stringify({...change,secret:OBS.intent()}));
+      if(!await HTTP.confirm(draft,review))return;
+      change.config=HTTP.envelope(draft,document,review);
       if(confirmed)change.confirm_keyboard=true;
       updateBar(tr("save.saving"));
     }
     let result;
     sentPassword = !retry && OBS.secret.action === "replace";
     try {
-      result = await (retry ? api("config/reapply",JSON.stringify({format,base,confirm_keyboard:confirmed})) : OBS.post("config/apply",change,api));
+      const sent=retry ? api("config/reapply",JSON.stringify({format,base,confirm_keyboard:confirmed})) : OBS.post("config/apply",change,api);
+      if(!retry){HTTP.clearSecrets();change=null;}
+      result=await sent;
       if (result.error!==null || result.saved!==!retry || !Number.isSafeInteger(result.applied_generation)) throw new Error(tr("save.noResponse"));
     } catch (e) {
       if (!e.error || e.error === "outcome_unknown") {
@@ -1875,6 +1916,7 @@ async function submit(retry,confirmed) {
       {
         draft.settings.midi=published.settings.midi;
         draft.settings.keyboard=published.settings.keyboard;
+        draft.settings.http=published.settings.http;
         ++searchNumber; ports=null; migration=false;
       }
       saved = structuredClone(draft);
@@ -1903,7 +1945,8 @@ async function submit(retry,confirmed) {
   } catch (e) {
     switch (e.error) {
       case "validation":
-        if (e.path?.startsWith("midi")) {navigate("settings","MIDI");notice(()=>`${e.path}：${e.message}`);}
+        if(e.path?.startsWith("http")){navigate("settings","HTTP");notice(()=>HTTP.t("HTTPのURL、認証情報、送信許可、MIDI入力の自動識別を確認してください。","Check HTTP URL, credentials, permissions and automatic MIDI identification."));}
+        else if (e.path?.startsWith("midi")) {navigate("settings","MIDI");notice(()=>`${e.path}：${e.message}`);}
         else if (e.path) validationError(e); else notice(()=>tr("save.inputError",{reason:e.message}));
         break;
       case "conflict": unresolved="save.conflict";notice(()=>tr("save.noOverwrite",{refreshHint})); break;
@@ -2055,6 +2098,7 @@ function redraw(){
     showSignIn();
   }finally{translationRoot=null;bindings=original;}
   translateTree(main,target);
+  if(tab==="settings")obsStatus();
   for(const select of main.querySelectorAll('select[data-key="display"]'))select.value=Keyboard.layout.display;
   if(tab==="settings"){
     $("#runtime-detail").textContent=runtime?tr("settings.summary",{received:runtime.received,invalid:runtime.invalid,obs:OBS.diagnostic(runtime),log:runtime.log_error||tr("settings.ok"),dropped:runtime.log_drops,generation:runtime.generation??tr("midi.state.pending")}):tr("midi.state.unknown");

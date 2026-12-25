@@ -232,6 +232,11 @@ async fn language_change_during_wait_keeps_osc_execution() {
 async fn product_browser() {
     browser(false).await
 }
+#[tokio::test]
+#[ignore = "Isolated HTTP editor; local browser driver and temporary configuration"]
+async fn http_browser() {
+    drive_fixture(true, false, false, true).await
+}
 
 #[tokio::test]
 #[ignore = "Isolated browser; simulated Loopback backend, MIDI disabled"]
@@ -342,6 +347,9 @@ async fn browser(simulate: bool) {
     drive_browser(simulate, false, false).await
 }
 async fn drive_browser(simulate: bool, keyboard: bool, language: bool) {
+    drive_fixture(simulate, keyboard, language, false).await
+}
+async fn drive_fixture(simulate: bool, keyboard: bool, language: bool, http: bool) {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -363,6 +371,8 @@ async fn drive_browser(simulate: bool, keyboard: bool, language: bool) {
     let original = doc.to_string();
     fs::write(dir.join("config.json"), &original).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _lease =
+        chainhub::config::http::management_port(listener.local_addr().unwrap().port()).unwrap();
     let host = listener.local_addr().unwrap().to_string();
     let origin = format!("http://{host}");
     let token = uuid::Uuid::new_v4();
@@ -412,6 +422,18 @@ async fn drive_browser(simulate: bool, keyboard: bool, language: bool) {
     let (res, code) = tokio::join!(core, client);
     res.unwrap();
     assert!(code.success());
+    if http {
+        let content = fs::read(dir.join("config.json")).unwrap();
+        assert!(!String::from_utf8_lossy(&content).contains("C3-test-value"));
+        if let Ok(entries) = fs::read_dir(dir.join("logs")) {
+            for f in entries.flatten() {
+                let text = fs::read_to_string(f.path()).unwrap_or_default();
+                assert!(!text.contains("C3-test-value") && !text.contains("secret_dpapi"));
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+        return;
+    }
     if keyboard && language {
         let disk: Value =
             serde_json::from_slice(&fs::read(dir.join("config.json")).unwrap()).unwrap();

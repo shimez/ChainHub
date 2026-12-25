@@ -139,6 +139,7 @@ impl Drop for Ticket {
 }
 #[derive(Default)]
 pub struct Pool {
+    last: Mutex<Option<Outcome>>,
     active: AtomicUsize,
     pub changed: Notify,
     released: Notify,
@@ -187,6 +188,29 @@ pub(super) fn notify(id: usize, event: wire::Event) {
     }
 }
 impl Pool {
+    pub fn diagnostic(&self) -> serde_json::Value {
+        let now = Instant::now();
+        let registry = REGISTRY.lock().unwrap();
+        let delayed = registry
+            .slots
+            .iter()
+            .filter(|s| now.saturating_duration_since(s.control.due) > Duration::from_secs(2))
+            .count();
+        let failed = self.failed.load(Ordering::Acquire);
+        let active = registry.slots.len();
+        drop(registry);
+        let last = self.last.lock().unwrap().map(|o| {
+            let (status, reason) = match o.result {
+                Ok(n) | Err(Failure::Status(n)) => (Some(n), None),
+                Err(e) => (None, Some(format!("{e:?}"))),
+            };
+            serde_json::json!({"ms":o.elapsed.as_millis(),"status":status,"reason":reason})
+        });
+        serde_json::json!({"active":active,"suppressed":failed||delayed>0,"quarantined":failed,"overdue":delayed,"last":last})
+    }
+    pub fn record(&self, outcome: Outcome) {
+        *self.last.lock().unwrap() = Some(outcome);
+    }
     pub fn active(&self) -> usize {
         self.active.load(Ordering::Acquire)
     }
@@ -240,6 +264,32 @@ impl Pool {
             .cloned()
             .ok_or(Failure::Permission)?;
         let due = accepted + Duration::from_millis(request.timeout_ms.into());
+        let (control, rx) = self.reserve(accepted, due, port)?;
+        let owner = control.clone();
+        let (p, r, args, index) = (
+            profile.clone(),
+            request.clone(),
+            input.to_vec(),
+            index.cloned(),
+        );
+        self.spawn(owner, move |owner| {
+            owner.check()?;
+            let payload = render::Payload::build(&r, &p, &args, index.as_ref())?;
+            owner.check()?;
+            wire::run(owner, rx, &p, r.method, payload)
+        })?;
+        Ok(Ticket {
+            key,
+            approval,
+            control,
+        })
+    }
+    fn reserve(
+        self: &Arc<Self>,
+        accepted: Instant,
+        due: Instant,
+        port: u16,
+    ) -> Result<(Arc<Control>, mpsc::Receiver<wire::Event>), Failure> {
         let (tx, rx) = mpsc::sync_channel(8);
         let control = {
             let mut r = REGISTRY.lock().unwrap();
@@ -274,24 +324,21 @@ impl Pool {
             self.active.fetch_add(1, Ordering::AcqRel);
             control
         };
-        let owner = control.clone();
-        let (p, r, args, index) = (
-            profile.clone(),
-            request.clone(),
-            input.to_vec(),
-            index.cloned(),
-        );
+        Ok((control, rx))
+    }
+    fn spawn(
+        &self,
+        owner: Arc<Control>,
+        work: impl FnOnce(&Control) -> Result<bool, Failure> + Send + 'static,
+    ) -> Result<(), Failure> {
+        let id = owner.id;
         let spawned = std::thread::Builder::new()
             .name("HTTP".into())
             .spawn(move || {
                 // Any unwinding native operation is quarantined. Never recycle an
                 // uncertain slot, callback context or outstanding OS buffer.
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    owner.check()?;
-                    let payload = render::Payload::build(&r, &p, &args, index.as_ref())?;
-                    owner.check()?;
-                    wire::run(&owner, rx, &p, r.method, payload)
-                }));
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&owner)));
                 match result {
                     Ok(Ok(true)) => (),
                     Ok(Err(reason)) => owner.complete(Err(reason)),
@@ -304,14 +351,62 @@ impl Pool {
                 owner.pool.release(owner.id);
             });
         if spawned.is_err() {
-            self.release(control.id);
+            self.release(id);
             return Err(Failure::Internal);
         }
-        Ok(Ticket {
-            key,
-            approval,
-            control,
-        })
+        Ok(())
+    }
+    /// No request bytes or credentials. A stalled native connect retains its slot.
+    pub async fn probe(self: &Arc<Self>, origin: String) -> Result<(), Failure> {
+        use windows::Networking::{
+            HostName,
+            Sockets::{SocketProtectionLevel, StreamSocket},
+        };
+        let mut p = Profile::placeholder(Uuid::nil());
+        p.origin = origin;
+        let port = p.port().ok_or(Failure::Invalid)?;
+        let now = Instant::now();
+        let due = now + Duration::from_secs(3);
+        let (owner, _rx) = self.reserve(now, due, port)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.spawn(owner, move |c| {
+            let mut release = true;
+            let result = (|| {
+                let host =
+                    HostName::CreateHostName(&"127.0.0.1".into()).map_err(|_| Failure::Internal)?;
+                let socket = StreamSocket::new().map_err(|_| Failure::Internal)?;
+                let level = if p.origin.starts_with("https:") {
+                    SocketProtectionLevel::Tls12
+                } else {
+                    SocketProtectionLevel::PlainSocket
+                };
+                c.start()?;
+                let connected = socket
+                    .ConnectWithProtectionLevelAsync(&host, &port.to_string().into(), level)
+                    .and_then(|op| {
+                        while op.Status() == Ok(windows_future::AsyncStatus::Started) {
+                            if Instant::now() >= due {
+                                let _ = op.Cancel();
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        op.join()
+                    });
+                release = socket.Close().is_ok();
+                if !release {
+                    return Err(Failure::Internal);
+                }
+                c.check()?;
+                connected.map_err(|_| Failure::Connect)
+            })();
+            let _ = tx.send(result);
+            Ok(release)
+        })?;
+        tokio::time::timeout_at(due.into(), rx)
+            .await
+            .map_err(|_| Failure::Timeout)?
+            .map_err(|_| Failure::Internal)?
     }
 }
 
@@ -353,6 +448,10 @@ mod tests {
     #[tokio::test]
     async fn release_unconfirmed_fails_shutdown() {
         let pool = Pool::default();
+        pool.failed.store(true, Ordering::Release);
+        assert_eq!(pool.diagnostic()["suppressed"], true);
+        assert_eq!(pool.diagnostic()["quarantined"], true);
+        pool.failed.store(false, Ordering::Release);
         pool.active.store(1, Ordering::Release);
         assert!(pool.drain(Instant::now()).await.is_err());
         assert_eq!(pool.active(), 1);

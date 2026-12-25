@@ -24,10 +24,10 @@ const SIGN_IN: &str = "/api/sign-in";
 mod obs;
 mod sign_in;
 const PROBE: &str = "/api/obs/probe";
+const HTTP_PROBE: &str = "/api/http/probe";
 const LIST: &str = "/api/obs/candidates";
 const DEVICES: &str = "/api/midi/devices";
 const CONNECT: &str = "/api/midi/connect";
-const FORMAT: &str = "midi_v6";
 const CAPABILITY: &str = "x-chainhub-keyboard";
 const KEYBOARD: &str = "keyboard_v1";
 const OUTPUT: &str = "keyboard_v2";
@@ -54,7 +54,16 @@ async fn capability(mut req: axum::extract::Request, next: axum::middleware::Nex
             "設定画面を再読み込みしてください",
         );
     }
-    let cap = if output {
+    let http = header::HeaderName::from_static("x-chainhub-http");
+    let modern = super::matches_one(req.headers(), http.clone(), "http_v1");
+    if req.headers().contains_key(&http) && (!modern || !output) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let cap = if modern {
+        Capability::Http {
+            keyboard_confirmed: false,
+        }
+    } else if output {
         Capability::Output
     } else if supported {
         Capability::Input
@@ -63,6 +72,11 @@ async fn capability(mut req: axum::extract::Request, next: axum::middleware::Nex
     };
     req.extensions_mut().insert(KeyboardV1(cap));
     let mut response = next.run(req).await;
+    if modern {
+        response
+            .headers_mut()
+            .insert(http, header::HeaderValue::from_static("http_v1"));
+    }
     if supported {
         response.headers_mut().insert(
             CAPABILITY,
@@ -91,6 +105,7 @@ pub(super) fn takes_body(path: &str) -> bool {
             | RELEASE
             | SIGN_IN
             | PROBE
+            | HTTP_PROBE
             | LIST
             | DEVICES
             | CONNECT
@@ -133,6 +148,10 @@ impl Api {
     pub(super) fn routes(self) -> Router {
         Router::new()
             .route("/api/status", get(status))
+            .route(
+                HTTP_PROBE,
+                post(http_probe).layer(DefaultBodyLimit::max(512)),
+            )
             .route("/api/config", get(configuration))
             .route(VALIDATE, post(validate))
             .route(
@@ -282,6 +301,28 @@ fn invalid(e: ConfigError) -> Response {
     respond(StatusCode::UNPROCESSABLE_ENTITY, e.public_error())
 }
 
+async fn http_probe(
+    State(api): State<Api>,
+    axum::Extension(cap): axum::Extension<KeyboardV1>,
+    body: Bytes,
+) -> Response {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Probe {
+        origin: String,
+    }
+    let Ok(p) = serde_json::from_slice::<Probe>(&body) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    if !cap.0.http() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let result = api.status.http.probe(p.origin).await;
+    respond(
+        StatusCode::OK,
+        json!({"connected":result.is_ok(),"reason":result.err().map(|e|format!("{e:?}"))}),
+    )
+}
 async fn status(State(api): State<Api>) -> Response {
     let mut result = json!(api.status.snapshot());
     result["version"] = json!(env!("CARGO_PKG_VERSION"));
@@ -299,6 +340,7 @@ async fn status(State(api): State<Api>) -> Response {
     result["expired"] = json!(remaining == Some(0));
     result["clock_fault"] = json!(fault);
     result["midi"] = api.status.midi.snapshot();
+    result["http"] = api.status.http.diagnostic();
     result["keyboard"] = api.status.keyboard.snapshot();
     respond(StatusCode::OK, result)
 }
@@ -376,9 +418,9 @@ async fn inspect_v6(api: Api, path: &'static str, body: Bytes, cap: Capability) 
         if path != "config"
             && serde_json::from_slice::<serde_json::Value>(&body)
                 .ok()
-                .is_none_or(|v| v["format"] != FORMAT)
+                .is_none_or(|v| v["format"] != cap.format())
         {
-            return failure(StatusCode::BAD_REQUEST, "request", "midi_v6 required");
+            return failure(StatusCode::BAD_REQUEST, "request", "Editor format mismatch");
         }
         let (code, mut value) = api.status.midi.inspect_for(path, &body, start, cap);
         if path == "config" && code == 200 && api.status.editor_snapshot().2.credential_unavailable
@@ -466,7 +508,11 @@ fn public_config(raw: &RawConfig) -> PublicConfig<'_> {
     }
 }
 pub(crate) fn editor_fields(raw: &RawConfig) -> serde_json::Value {
-    json!(public_config(raw))
+    let mut doc = json!(public_config(raw));
+    if !raw.http.empty() {
+        doc["http"] = raw.http.public();
+    }
+    doc
 }
 
 async fn preview(body: String) -> Response {
@@ -503,7 +549,7 @@ async fn apply(
     body: Bytes,
 ) -> Response {
     match serde_json::from_slice::<Change<startup::SecretEdit>>(&body) {
-        Ok(change) if change.format == FORMAT => {
+        Ok(change) if change.format == cap.0.format() => {
             let edit = startup::Edit {
                 config: change.config.get().to_owned(),
                 secret: change.secret,
@@ -514,7 +560,11 @@ async fn apply(
             api.update(
                 base,
                 Some(edit),
-                if cap.0.output() && confirmed {
+                if cap.0.http() {
+                    Capability::Http {
+                        keyboard_confirmed: confirmed,
+                    }
+                } else if cap.0.output() && confirmed {
                     Capability::Confirmed
                 } else {
                     cap.0
@@ -544,11 +594,15 @@ async fn reapply(
         base: Base,
     }
     match serde_json::from_slice::<Reapply>(&body) {
-        Ok(r) if r.format == FORMAT => {
+        Ok(r) if r.format == cap.0.format() => {
             api.update(
                 r.base,
                 None,
-                if cap.0.output() && r.confirm_keyboard {
+                if cap.0.http() {
+                    Capability::Http {
+                        keyboard_confirmed: r.confirm_keyboard,
+                    }
+                } else if cap.0.output() && r.confirm_keyboard {
                     Capability::Confirmed
                 } else {
                     cap.0

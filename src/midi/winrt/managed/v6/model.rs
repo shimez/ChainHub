@@ -206,6 +206,14 @@ impl Model {
     pub fn parse(
         text: &str,
         editor: bool,
+        resolve: impl FnMut(Uuid, Direction, &str) -> Check<Binding>,
+    ) -> Check<Self> {
+        Self::parse_edit(text, editor, None, resolve)
+    }
+    pub fn parse_edit(
+        text: &str,
+        editor: bool,
+        edits: Option<(&mut http::Edits, &RawConfig)>,
         mut resolve: impl FnMut(Uuid, Direction, &str) -> Check<Binding>,
     ) -> Check<Self> {
         let root: Root = serde_json::from_str(text)?;
@@ -241,7 +249,9 @@ impl Model {
         for range in replacements.into_iter().rev() {
             input.replace_range(range, r#"{"kind":"manual"}"#)
         }
-        let mut raw = if editor {
+        let mut raw = if edits.is_some() {
+            RawConfig::from_http_editor(&input)
+        } else if editor {
             RawConfig::from_editor(&input)
         } else {
             RawConfig::from_json(&input)
@@ -257,6 +267,9 @@ impl Model {
                         .map_err(Error::Config)?;
                 }
             }
+        }
+        if let Some((edits, old)) = edits {
+            edits.resolve(&mut raw, old)?;
         }
         raw.clone().validate().map_err(Error::Config)?;
         // The legacy slots are a validation projection only. Execution is
