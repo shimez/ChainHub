@@ -20,6 +20,19 @@ impl std::fmt::Debug for Protected {
     }
 }
 impl Protected {
+    pub(crate) fn with_http_secret<T>(
+        &self,
+        entropy: Vec<u8>,
+        header: bool,
+        consume: impl FnOnce(&[u8]) -> T,
+    ) -> Result<T, Failure> {
+        let bytes = BASE64_STANDARD
+            .decode(&self.0)
+            .map_err(|_| Failure::InvalidBlob)?;
+        let plain = bound(entropy, Bytes(bytes), false)?;
+        check_secret(&plain, header)?;
+        Ok(consume(&plain.0))
+    }
     pub fn malformed(&self) -> bool {
         self.0.is_empty() || BASE64_STANDARD.decode(&self.0).is_err()
     }

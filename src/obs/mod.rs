@@ -234,7 +234,11 @@ impl Outcome {
         use crate::config::FailureClass::*;
         use Failure::*;
         match self {
-            Self::Rejected(n) if n != 100 => Ordinary,
+            // Only specified v5 request failures. Unknown, success, protocol
+            // and missing-envelope fields cannot authorize continuation.
+            Self::Rejected(
+                204 | 205 | 207 | 300 | 301 | 400..=404 | 500..=506 | 600..=607 | 700..=703,
+            ) => Ordinary,
             Self::Unsent(Full | Unavailable) => Ordinary,
             Self::Unsent(e) | Self::Unknown(e) | Self::ReadFailed(e)
                 if matches!(e, Transport | Timeout | Close(1000 | 1001 | 4009)) =>

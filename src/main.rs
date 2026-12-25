@@ -472,7 +472,13 @@ unsafe fn run() -> io::Result<()> {
                 QS_ALLINPUT,
                 MWMO_INPUTAVAILABLE,
             ) {
-                0 => break Ok(()), // A terminated OS thread is signalled even on unwind.
+                // The handle is signalled: collect the result without waiting on
+                // outstanding native requests that were isolated at shutdown.
+                0 => {
+                    break worker
+                        .join()
+                        .unwrap_or_else(|_| Err(io::Error::other("core worker failed")));
+                }
                 #[cfg(feature = "trial")]
                 WAIT_TIMEOUT => continue,
                 1 => {

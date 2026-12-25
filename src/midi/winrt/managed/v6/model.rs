@@ -247,6 +247,17 @@ impl Model {
             RawConfig::from_json(&input)
         }
         .map_err(Error::Config)?;
+        if raw.http.enabled {
+            for input in &raw.midi.inputs {
+                // Manual selections can be replaced without a settings generation.
+                // Only a durable identity can support a persisted HTTP permission.
+                if let Some(binding @ Binding::Auto(_)) = bindings.get(&input.id) {
+                    raw.http
+                        .bind_input(input.id, &serde_json::to_vec(&binding.encode())?)
+                        .map_err(Error::Config)?;
+                }
+            }
+        }
         raw.clone().validate().map_err(Error::Config)?;
         // The legacy slots are a validation projection only. Execution is
         // derived exclusively from the typed bindings below.

@@ -432,6 +432,7 @@ impl RawConfig {
             );
         }
         let mut chains = HashMap::new();
+        let mut http_requests = HashSet::new();
         let mut edges = vec![Vec::new(); self.chains.len()];
         for (i, chain) in self.chains.iter().enumerate() {
             let p = format!("chains[{i}]");
@@ -450,7 +451,10 @@ impl RawConfig {
                     }
                     Action::Midi(a) => a.validate(&self.midi, p, depth)?,
                     Action::Obs { action, .. } => action.validate(p)?,
-                    Action::HttpRequest(a) => a.validate(&self.http, p, depth, portable)?,
+                    Action::HttpRequest(a) => {
+                        a.validate(&self.http, p, depth, portable)?;
+                        http_requests.insert(std::ptr::from_ref(a.as_ref()).addr());
+                    }
                     Action::CallChain { chain_id } => {
                         edges[i].push((*chain_id, format!("{p}.chain_id")))
                     }
@@ -605,6 +609,7 @@ impl RawConfig {
         }
         self.check_http_approvals()?;
         Ok(ValidatedConfig {
+            http_requests,
             raw: self,
             chains,
             by_address,
@@ -614,6 +619,8 @@ impl RawConfig {
 
 #[derive(Debug)]
 pub struct ValidatedConfig {
+    // Box allocations remain stable for this immutable validated generation.
+    http_requests: HashSet<usize>,
     raw: RawConfig,
     chains: HashMap<ChainId, usize>,
     by_address: HashMap<String, Vec<usize>>,

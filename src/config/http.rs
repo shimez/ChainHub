@@ -1,6 +1,10 @@
-//! Data and permission boundary only. No network or WebUI dependencies.
+//! HTTP model, authorization boundary and isolated Windows transport.
+mod render;
+mod runtime;
+mod wire;
 use super::*;
 use crate::obs::{Password, Protected};
+pub use runtime::{Key, Outcome, Pool, Ticket, management_port};
 
 fn invalid() -> ConfigError {
     ConfigError::new("http", "invalid HTTP configuration or authorization")
@@ -157,6 +161,8 @@ impl Profile {
 #[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
+    #[serde(skip)]
+    routes: std::collections::BTreeMap<Uuid, String>,
     pub enabled: bool,
     pub profiles: Vec<Profile>,
     approvals: Vec<Approval>,
@@ -168,11 +174,20 @@ struct Approval {
     revision: String,
 }
 impl Settings {
+    /// Only the Windows binding decoder supplies this projection, never JSON.
+    pub fn bind_input(&mut self, id: Uuid, identity: &[u8]) -> Result<(), ConfigError> {
+        self.routes.insert(
+            id,
+            crate::startup::revision(identity).map_err(|_| invalid())?,
+        );
+        Ok(())
+    }
     pub fn empty(&self) -> bool {
         self == &Self::default()
     }
     pub fn revoke_all(&mut self) {
         self.enabled = false;
+        self.routes.clear();
         self.approvals.clear()
     }
     pub fn revoke(&mut self, id: Uuid) {
@@ -238,7 +253,16 @@ impl RawConfig {
             .iter()
             .filter(|t| included.contains(&t.chain_id))
             .collect();
-        let bytes = serde_json::to_vec(&(
+        let mut routes = std::collections::BTreeMap::new();
+        for t in &triggers {
+            if t.enabled
+                && let Match::Midi(filter) = &t.condition
+            {
+                let input = filter.key().0;
+                routes.insert(input, self.http.routes.get(&input).ok_or_else(invalid)?);
+            }
+        }
+        let mut bytes = serde_json::to_vec(&(
             profile,
             chains,
             triggers,
@@ -248,6 +272,9 @@ impl RawConfig {
             self.midi.enabled,
         ))
         .map_err(|_| invalid())?;
+        if !routes.is_empty() {
+            bytes.extend(serde_json::to_vec(&routes).map_err(|_| invalid())?);
+        }
         crate::startup::revision(&bytes).map_err(|_| invalid())
     }
     pub fn confirm_http(&mut self, id: Uuid) -> Result<(), ConfigError> {
@@ -273,7 +300,7 @@ impl RawConfig {
     }
 }
 impl ValidatedConfig {
-    /// C2 must also reserve the destination atomically against the live management listener.
+    /// Submission separately reserves the port against live management listeners.
     pub fn approved_http(&self, id: Uuid, management_port: Option<u16>) -> Option<&Profile> {
         let h = &self.config().http;
         let p = h.profile(id)?;
@@ -486,9 +513,17 @@ impl Request {
         self.check(settings, depth, portable)
             .map_err(|_| ConfigError::new(path, "invalid HTTP request"))
     }
-    // Static bounds only. Repeat the byte checks after dynamic resolution in C2.
+    // The owner repeats these checks and bounds the resolved wire representation.
     fn check(&self, settings: &Settings, depth: usize, portable: bool) -> Result<(), ConfigError> {
         let profile = settings.profile(self.profile_id).ok_or_else(invalid)?;
+        self.check_profile(profile, depth, portable)
+    }
+    fn check_profile(
+        &self,
+        profile: &Profile,
+        depth: usize,
+        portable: bool,
+    ) -> Result<(), ConfigError> {
         if !(100..=10000).contains(&self.timeout_ms)
             || self.query.len() > 32
             || self.headers.len() > 32

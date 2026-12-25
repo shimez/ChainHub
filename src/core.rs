@@ -353,7 +353,7 @@ pub fn start(
     status: Arc<Status>,
     mut halt: mpsc::Receiver<()>,
     reload: mpsc::Receiver<Request>,
-) -> io::Result<(watch::Sender<bool>, thread::JoinHandle<()>)> {
+) -> io::Result<(watch::Sender<bool>, thread::JoinHandle<io::Result<()>>)> {
     let (exit, mut stop) = watch::channel(false);
     let worker = thread::Builder::new()
         .name("ChainHub core".into())
@@ -364,20 +364,22 @@ pub fn start(
                 .build()
             {
                 Ok(rt) => {
-                    rt.block_on(async {
+                    let finished=rt.block_on(async {
                         let result = run(&status, &mut stop, &mut halt, reload).await;
                         if let Err(e) = result {
                             status.phase_with(format!("Error: {e}"),Some(serde_json::json!({"code":"phase.error","args":{"reason":e.to_string()}})));
-                            if !*stop.borrow() {
-                                let _ = stop.changed().await;
-                            }
+                            if *stop.borrow(){return Err(e)}
+                            let _ = stop.changed().await;
                         }
+                        Ok(())
                     });
                     // A timed-out native DPAPI call must not extend the Exit budget.
                     rt.shutdown_background();
+                    return finished;
                 }
                 Err(e) => status.phase_with(format!("Runtime startup failed: {e}"),Some(serde_json::json!({"code":"phase.startup_failed","args":{"reason":e.to_string()}}))),
             }
+            Ok(())
         })?;
     Ok((exit, worker))
 }
@@ -470,9 +472,10 @@ pub(super) async fn run_in(
     let midi_deadline = Instant::now() + Duration::from_secs(2);
     let deadline = Instant::now() + Duration::from_secs(1);
     drop(sockets);
-    let (keyboard_released, released, ()) = tokio::join!(
+    let (keyboard_released, released, http_released, ()) = tokio::join!(
         status.keyboard.shutdown(midi_deadline),
         status.midi.shutdown(midi_deadline),
+        lifecycle.http.drain(midi_deadline),
         async {
             if let Ok(client) = Arc::try_unwrap(lifecycle.obs) {
                 let _ = tokio::time::timeout(
@@ -484,6 +487,9 @@ pub(super) async fn run_in(
         }
     );
     drop(lifecycle.rx);
+    if http_released.is_err() {
+        log.record("ERROR", "http", "Exit: release unconfirmed");
+    }
     if !keyboard_released {
         log.record("ERROR", "keyboard", "Exit: release unconfirmed");
     }
@@ -505,7 +511,7 @@ pub(super) async fn run_in(
                 .map(|_| worker.join());
         }
     }
-    Ok(())
+    http_released
 }
 
 fn obs_event(event: obs::Diagnostic, log: &mut Log) {
@@ -534,6 +540,7 @@ enum Work {
     ),
 }
 struct Lifecycle {
+    http: Arc<chainhub::config::http::Pool>,
     keyboard: Option<mpsc::Receiver<crate::keyboard::Ticket>>,
     router: Option<crate::midi::Router>,
     obs: Arc<obs::Client>,
@@ -560,6 +567,7 @@ impl Lifecycle {
         let (events, diagnostics) = mpsc::channel(8);
         Self {
             keyboard: None,
+            http: Arc::default(),
             router: None,
             obs: Arc::new(obs::Client::new(move |event| {
                 let _ = events.try_send(event);
@@ -937,6 +945,9 @@ async fn listen(
     let mut buffer = vec![0; 65536];
     let mut engine = Engine::resume(config, sequence.0, sequence.1);
     engine.attach_obs(lifecycle.obs.clone(), lifecycle.generation);
+    if config.config().http.enabled {
+        engine.http = Some(lifecycle.http.clone())
+    }
     engine.midi = Some(status.midi.clone());
     engine.keyboard = Some(status.keyboard.clone());
     let has_output = status.keyboard.has_output();
@@ -981,6 +992,7 @@ async fn listen(
                 match receiver.rebind(next.config().osc.receive.clone()) {
                     Ok(()) if !*stop.borrow() => {
                         if status.midi.activate(lifecycle.router.take()) {
+                            engine.invalidate_http(log);
                             if !status
                                 .keyboard
                                 .retire_output(Instant::now() + Duration::from_millis(500))
@@ -1058,6 +1070,9 @@ async fn listen(
                 engine.finish_obs(done, log);
                 progress = true;
             }
+            if engine.http.is_some() {
+                progress |= engine.poll_http(log);
+            }
             if dispatch.is_none() {
                 match receiver.try_recv(&mut buffer) {
                     Ok((n, peer)) => {
@@ -1065,7 +1080,7 @@ async fn listen(
                         status.received.fetch_add(1, Ordering::Relaxed);
                         match osc::decode(&buffer[..n]) {
                             Ok(message) => {
-                                if debug {
+                                if debug && !config.config().http.enabled {
                                     log.record(
                                         "DEBUG",
                                         "osc",
@@ -1149,6 +1164,7 @@ async fn listen(
                 let deadline = engine
                     .deadline()
                     .into_iter()
+                    .chain(engine.http_deadline())
                     .chain(if has_output {
                         status.keyboard.reset_deadline()
                     } else {
@@ -1172,6 +1188,7 @@ async fn listen(
                     _=status.midi.wake.notified(),if config.config().midi.enabled=>midi_pending=true,
                     done=engine.next_obs(),if observing=>terminal=Some(done),
                     _=status.midi.completed.notified()=>completing=true,
+                    _=lifecycle.http.changed.notified(),if engine.http.is_some()=>{},
                     result=receiver.readable()=>if let Err(e)=result{break 'service Err(e)},
                     _=async{tokio::time::sleep_until(deadline.unwrap().into()).await},if deadline.is_some()=>{},
                     result=sender.writable(),if writing=>if let Err(e)=result{engine.writable(|_,_|Err(e),log)},
@@ -1183,6 +1200,7 @@ async fn listen(
         }
         tokio::task::yield_now().await;
     };
+    engine.invalidate_http(log);
     status.keyboard.close();
     if !matches!(&result, Ok(Some(_))) {
         status.midi.pause();

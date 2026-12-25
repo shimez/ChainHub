@@ -5,6 +5,40 @@ use super::super::{
 use super::*;
 mod revision;
 #[test]
+fn http_approval_tracks_real_winrt_input() {
+    let mut v = example();
+    let profile = id(90);
+    v["http"] = json!({"enabled":true,"approvals":[],"profiles":[{"id":profile,"name":"local","origin":"http://127.0.0.1:8080","auth":{"kind":"none"}}]});
+    v["chains"][0]["actions"] = json!([{"kind":"http_request","profile_id":profile,"method":"GET","path":"/","body":null,"query":[],"headers":[],"timeout_ms":3000}]);
+    let device = |n: &str| json!({"kind":"winrt","endpoint_id":n,"identity":{"kind":"usb","instance":"midi","parent":"USB\\parent","container":id(77),"ump":n}});
+    v["midi"]["inputs"][0]["binding"] = device("device-one");
+    let parse = |v: &Value| Model::disk(v.to_string().as_bytes());
+    let mut model = parse(&v).unwrap();
+    model.raw.confirm_http(profile).unwrap();
+    let mut d = model.document(None);
+    assert!(
+        parse(&d)
+            .unwrap()
+            .raw
+            .validate()
+            .unwrap()
+            .approved_http(profile, None)
+            .is_some()
+    );
+    for b in [
+        device("device-two"),
+        json!({"kind":"winrt_manual"}),
+        json!({"kind":"reselect"}),
+    ] {
+        d["midi"]["inputs"][0]["binding"] = b.clone();
+        assert!(parse(&d).is_err());
+        let mut fresh = d.clone();
+        fresh["http"]["approvals"] = json!([]);
+        let mut raw = parse(&fresh).unwrap().raw;
+        assert_eq!(raw.confirm_http(profile).is_ok(), b["kind"] == "winrt");
+    }
+}
+#[test]
 fn http_first_incompatible_save_and_offline_restore() {
     for inject in [
         Inject::Short,

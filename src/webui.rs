@@ -26,7 +26,9 @@ use std::{
     thread,
     time::Duration,
 };
-use tokio::{net::TcpListener, sync::mpsc, task::JoinSet, time::timeout};
+#[cfg(test)]
+use tokio::net::TcpListener;
+use tokio::{sync::mpsc, task::JoinSet, time::timeout};
 use windows_sys::{
     Win32::UI::{
         Shell::ShellExecuteW,
@@ -129,7 +131,17 @@ async fn serve(
     gui: &Arc<Notifications>,
     api: api::Api,
 ) -> io::Result<()> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+    let mut bound = None;
+    for _ in 0..16 {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind((Ipv4Addr::LOCALHOST, 0).into())?;
+        if let Some(lease) = chainhub::config::http::management_port(socket.local_addr()?.port()) {
+            bound = Some((lease, socket.listen(128)?));
+            break;
+        }
+    }
+    let (_lease, listener) =
+        bound.ok_or_else(|| io::Error::other("management port unavailable"))?;
     let host = listener.local_addr()?.to_string();
     let origin = format!("http://{host}");
     let token = uuid::Uuid::new_v4();

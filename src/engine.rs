@@ -1,6 +1,7 @@
 use crate::keyboard::output::{Outcome as KeyOutcome, Owner, Receipt as KeyReceipt};
 use crate::logging::Log;
 use crate::midi::{Midi, Outcome, Receipt, Request};
+use chainhub::config::http;
 use chainhub::config::key_output::KeyAction;
 use chainhub::{
     config::{Action, Chain, ChainId, Endpoint, LogMode, Retrigger, ValidatedConfig},
@@ -18,6 +19,7 @@ use std::{
 };
 use uuid::Uuid;
 
+mod request;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +33,7 @@ pub(super) struct Ticket {
 // the same callee and action. Retries keep the original registration.
 type Registration = Rc<Ticket>;
 enum Phase {
+    Http(usize, u64),
     Keyboard(KeyReceipt, bool),
     Ready,
     Midi(Receipt),
@@ -111,6 +114,8 @@ impl Drop for KeyGuard {
     }
 }
 pub struct Engine<'a> {
+    pub http: Option<Arc<http::Pool>>,
+    pending_http: Vec<http::Ticket>,
     key_wait: Vec<Ticket>,
     config: &'a ValidatedConfig,
     session: Uuid,
@@ -157,6 +162,8 @@ impl<'a> Engine<'a> {
             settings: 0,
             wait_id: 0,
             pending_obs: Vec::new(),
+            http: None,
+            pending_http: Vec::new(),
             obs_failure: None,
             obs_cancel: None,
         }
@@ -486,6 +493,7 @@ impl<'a> Engine<'a> {
             let mut old = self.runs.remove(&id).unwrap();
             restarting = old.keys.as_mut().and_then(|k| k.finish(false));
             match old.phase {
+                Phase::Http(id, _) => self.cancel_http(id, &old, log),
                 Phase::Keyboard(_, waiting) => {
                     self.key_wait.retain(|k| *k != old.key);
                     if waiting
@@ -617,6 +625,7 @@ impl<'a> Engine<'a> {
         exiting: impl Fn() -> bool,
         log: &mut Log,
     ) -> Option<KeyReceipt> {
+        self.invalidate_http(log);
         let reset = self.keyboard.as_ref().and_then(|k| k.stop_keys());
         self.key_wait.clear();
         for key in self.pending_midi.values() {
@@ -831,8 +840,8 @@ impl<'a> Engine<'a> {
                     Err(e) => self.midi_error(&run, log,serde_json::json!({"code":"dispatch.output_unsent","args":{"reason":e,"output":output.to_string()}}), format_args!("未送信: {e} ({output})")),
                 }
             }
-            Action::HttpRequest(_) => {
-                self.event(log, "ERROR", &run, "HTTP unavailable: protected stop");
+            Action::HttpRequest(request) => {
+                self.start_http(run, request, log);
             }
             Action::Obs { action, .. } => {
                 let op = match action.resolve(&run.input) {
@@ -935,7 +944,7 @@ impl<'a> Engine<'a> {
                     .and_then(|v| v.wait_ms())
                 {
                     Ok(ms) => {
-                        if self.debug() {
+                        if self.debug() && self.http.is_none() {
                             self.event(
                                 log,
                                 "DEBUG",
@@ -974,7 +983,7 @@ impl<'a> Engine<'a> {
                 let target = destination_override
                     .as_ref()
                     .unwrap_or(&self.config.config().osc.default_destination);
-                if self.debug() {
+                if self.debug() && self.http.is_none() {
                     self.event(
                         log,
                         "DEBUG",

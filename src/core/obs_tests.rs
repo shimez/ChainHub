@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 type Peer = WebSocketStream<TcpStream>;
 mod edition;
+mod http;
 
 #[tokio::test]
 async fn obs_failure_policy_controls_one_step_and_ignores_consumed_ticket() {
