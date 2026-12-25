@@ -1,0 +1,39 @@
+{
+  "format": "chainhub.action-chains",
+  "format_version": 3,
+  "product_version": "1.3.0",
+  "root_chain_id": "00000000-0000-4000-8000-000000000001",
+  "chains": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "Scene and wait",
+      "retrigger": "ignore",
+      "actions": [
+        {
+          "kind": "obs",
+          "operation": "set_current_program_scene",
+          "scene_name": {
+            "source": "fixed",
+            "value": {
+              "type": "string",
+              "value": "Stage"
+            }
+          },
+          "stop_on_failure": false
+        },
+        {
+          "kind": "wait",
+          "duration_ms": {
+            "source": "fixed",
+            "value": {
+              "type": "int32",
+              "value": 250
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "midi_outputs": [],
+  "http_profiles": []
+}

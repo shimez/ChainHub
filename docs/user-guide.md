@@ -20,6 +20,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 8. [OBS WebSocket](#8-obs-websocket)
 9. [Value Settings and Examples](#9-value-settings-and-examples)
 10. [Configuration Management and Troubleshooting](#10-configuration-management-and-troubleshooting)
+11. [HTTP Request and VLC](#11-http-request-and-vlc)
 
 ## 1. System Requirements and Setup
 
@@ -28,7 +29,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 - Windows 11 (64-bit, x64)
 - Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.2.1 executable is unsigned. Verify where it came from before running it.
+See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.3.0 executable is unsigned. Verify where it came from before running it.
 
 Before launching ChainHub, download and install the required runtime:
 
@@ -93,6 +94,7 @@ Settings contains the following categories.
 | General | Startup and other basic settings |
 | OSC | OSC reception and destinations |
 | OBS | OBS WebSocket connection settings |
+| HTTP | Profiles, credentials, permission and connection tests |
 | MIDI | Input and output devices, forwarding, and virtual MIDI ports |
 | Keyboard | Keyboard output permission, held keys and emergency release |
 | Diagnostics | Logs and detailed diagnostic information |
@@ -136,6 +138,7 @@ Confirm that **Saved and applied** is displayed before testing your configuratio
 | OSC | Send OSC messages |
 | MIDI | Send MIDI messages |
 | OBS | Control OBS through OBS WebSocket |
+| HTTP Request | Send a request to an app on this PC |
 | Wait | Wait for a specified duration |
 | Loop | Repeat the enclosed actions a specified number of times |
 | Call Chain | Call another Action Chain |
@@ -181,7 +184,7 @@ The repeat count ranges from 1 to 10,000. Loops can be nested up to eight levels
 
 ### 3.4 Call Chain
 
-If several Action Chains need the same operations, use Call Chain to reuse a common sequence.
+Call Chain calls another Action Chain. Use it to reuse a sequence across multiple chains.
 
 ```text
 Chain A
@@ -241,6 +244,7 @@ In [this example](examples/show.chainhub.json), `Opening` calls `Lights` at two 
 - **MIDI:** Default outputs follow your default. For each named output, select a registered output or the default. One choice covers all uses of that output. Names are never matched automatically. If a required output is missing, cancel, set it up in **Settings → MIDI**, then retry. A disconnected device may be selectable but cannot send until connected.
 - **OSC:** The default uses your settings. **Destination Override** keeps the sender’s IP and port. Check each destination before ticking the confirmation box. Cancel if you do not recognize a destination.
 - **OBS and input:** Verify scene names, item IDs and operations such as starting a stream. The file cannot confirm the target exists. Check that your Trigger supplies the required argument positions and types, including those used by called chains. Keyboard Triggers supply no arguments.
+- **HTTP:** Check paths, headers, bodies and trigger sources. Assign a local profile and supply excluded text and files. Import clears permission for the affected profile. Review the actions before granting it again.
 - **Keyboard:** Review the keys, long holds, Release All and possible triggers. Check both the applied and edited permissions, then tick the acknowledgment box. Adding a chain leaves permission unchanged. If output is already on, review what could run after you save.
 
 ![Stage MIDI assigned to Lights and the OSC destination confirmed; MIDI is disabled in this example](assets/1.1.0/assign-en.png)
@@ -249,7 +253,7 @@ In [this example](examples/show.chainhub.json), `Opening` calls `Lights` at two 
 
 **Compatibility.** Both editions read the same files. Switching editions under the same Windows account requires no import. After the Trial time limit you can still edit and share chains, but new starts from triggers remain restricted.
 
-Any Keyboard action, even Release All inside a loop or a called chain, requires v2. Versions through 1.1.1 cannot read it. All other chains use v1. See [JSON formats and examples](chain-file.md).
+Including loops and called chains, HTTP Request or OBS with Stop chain on failure off requires v3 (1.3.0 or later). Otherwise use v2 for Keyboard actions (1.2.0 or later) and v1 for the rest. See [JSON formats and examples](chain-file.md).
 
 **If the file is rejected**, no chains are added. Use a ChainHub export, not `config.json`. For a broken reference, unsupported version or incomplete download, ask for a fresh export. For files over 512 KiB, export a smaller starting chain. Shorten names if numbering makes them too long. If communication fails, check that ChainHub is running and retry.
 
@@ -340,7 +344,7 @@ Key Down on a main key held by an earlier Key Down updates its modifiers and own
 
 **Recovery.** Up to six main keys can be held across chains, including temporary presses. A shared modifier stays down until its last key is released and can affect other typing. Avoid pressing the same physical keys. Use **Emergency key release** under Settings → Keyboard without saving, or **Release All Keys** in the tray. To stop further actions, use **Stop All Chains**. If release is unconfirmed, release physical keys, check the status and retry. Forced termination cannot guarantee release. At Trial expiry, holds from completed chains are released; running chains continue and release remaining keys when they finish.
 
-**Sharing and rollback.** Export uses JSON v2 if any reachable action is Keyboard, including inside loops or called chains. Otherwise it uses v1. Import leaves permission unchanged. Check the actions before adding triggers, especially if output is already on.
+**Sharing and rollback.** Files with Keyboard actions use v2 or v3. Import leaves keyboard output permission unchanged. Check the actions before adding triggers, especially if output is already on.
 
 Version 1.1.1 and earlier cannot load settings with output enabled or any Keyboard action. Before the first such save, ChainHub backs up the previous configuration. Exit ChainHub, keep a separate copy of `%LOCALAPPDATA%\ChainHub`, then copy the appropriate `config.pre-keyboard.<revision>.bak` to `config.json` in that folder before starting the older version. Later edits will be absent. Older versions may reject `ui-preferences.json` with a layout choice. Set it aside and select the language again.
 
@@ -397,7 +401,7 @@ Avoid accidentally sending messages back to ChainHub's own OSC receive endpoint.
 
 OSC actions include a catalog of VRChat OSC addresses. You can search by function name or address without needing to remember the address yourself.
 
-1. Click **Choose from list** in the OSC action.
+1. Click **Select from list** in the OSC action.
 2. Enter a term such as `Jump` in the search field.
 3. Click the desired suggestion. If prompted, review the argument settings and choose how to apply the suggestion.
 4. Check the address and argument settings.
@@ -406,7 +410,7 @@ The catalog supports Japanese and English and contains 112 entries across 11 cat
 
 See the Quick Start for the VRChat jump example.
 
-![Search results for Jump and the suggested argument in Choose from list](assets/1.0.0/Q07-en.png)
+![Search results for Jump and the suggested argument in Select from list](assets/1.0.0/Q07-en.png)
 
 *Finding a VRChat OSC address*
 
@@ -428,13 +432,15 @@ You can register up to 16 MIDI inputs and 16 MIDI outputs. Registering a device 
 
 In a MIDI action, you can use the default output or select a registered output device individually.
 
-![Studio Keys selected in the Add MIDI input dialog](assets/1.0.0/G03-en.png)
+![Selecting the main DMK25Pro input](assets/1.3.0/midi-en.png)
 
-*Choosing a simulated input device*
+**Multiple ports.** On a DMK25Pro, register `DONNER DMK25Pro` for the fader and `MIDIIN2 (DONNER DMK25Pro)` for DAW controls. Select the input per trigger and configure Pass Through per input. Check the extra details for identical names. List order and group numbers alone cannot identify a device.
 
 ### 6.2 Automatic and Manual Connection
 
 Automatic connection is used when a connected device can be uniquely identified as the same device that was registered previously. If a Bluetooth device's identifying information changes, for example, automatic reconnection may not be possible.
+
+On supported USB devices, ChainHub reconnects only to the original port when it can verify its identity. Older registrations are not upgraded automatically. Reselect the port if identification changes. Manual and new multiport registrations cannot coexist in the same direction. A trigger using a manual input or one awaiting reselection prevents saving HTTP permission for that route.
 
 For manually connected devices, search for and select the port again after restarting ChainHub or disconnecting the device. Selecting the port again through **Edit registration** retains existing references from triggers and actions.
 
@@ -556,7 +562,7 @@ Enable the WebSocket v5 (RPC 1) server in OBS.
 1. Open **Settings → OBS** in ChainHub.
 2. Check **Enable OBS**.
 3. Enter the IPv4 address and port. For OBS on the same PC, the usual destination is `127.0.0.1:4455`.
-4. If a password is required, enter it using **Set or change**.
+4. If a password is required, enter it using **Set / Change**.
 5. Click **Test connection with these settings**.
 6. Save and apply your changes, then confirm that **Connected** is displayed.
 
@@ -566,7 +572,7 @@ Passwords are protected using the Windows user-specific Data Protection API (DPA
 
 ### 8.2 OBS Action
 
-Add an **OBS** action to an Action Chain, then select the operation and target. Choose from the retrieved suggestions, or enter the target's exact name or required item ID when necessary.
+Add an **OBS** action to an Action Chain, then select the operation and target. Use **Fetch list** to get suggestions, or enter the target's exact name or required item ID when necessary. See [section 11](#11-http-request-and-vlc) for failure handling.
 
 | Category | Operations |
 |---|---|
@@ -658,7 +664,7 @@ When `/cue` is received from the sending application, a Program Change message i
 
 ### 9.6 Example: Integrate VRChat with OBS
 
-You can combine the VRChat jump example from the Quick Start with an OBS scene change or other actions in the same Action Chain. Use **Choose from list** to simplify the configuration of VRChat OSC actions.
+You can combine the VRChat jump example from the Quick Start with an OBS scene change or other actions in the same Action Chain. Use **Select from list** to simplify the configuration of VRChat OSC actions.
 
 First verify the connection and settings for each application, then arrange the appropriate actions in the required order.
 
@@ -759,6 +765,8 @@ You can open these locations from the system tray menu. We recommend using the W
 
 Run only one edition at a time.
 
+Versions through 1.2.1 cannot read settings with HTTP, OBS with Stop chain on failure off or the new USB MIDI port identity. Before the first incompatible save, HTTP and multiport changes create separate backups (`config.pre-http.*.bak` and `config.pre-midi-group.*.bak`). Keep a copy of the current settings. Restore a `config.json` compatible with the older version; the latest backup may already include incompatible changes. Review HTTP credentials and permissions.
+
 To roll back, exit ChainHub and restore the matching old executable and configuration. However, do not overwrite current virtual MIDI port management records with an outdated backup. If the management state or device identity is uncertain, check the actual port state before taking further action. Check your OBS credentials as well.
 
 If the global Keyboard setting in a previous configuration was disabled but individual Keyboard triggers were enabled, those individual triggers will be active in the current version. The old global switch is no longer used, so disable any triggers you do not need.
@@ -796,3 +804,39 @@ Operation is not guaranteed for every Windows environment, every external device
 ---
 
 For license information, see [LICENSE](../LICENSE) and the [Third-Party Notices](../THIRD-PARTY-NOTICES.md).
+
+## 11. HTTP Request and VLC
+
+### 11.1 Add a profile
+
+HTTP Request sends a request to an app running on this PC. HTTP starts off. This example uses a MIDI fader to control playback volume in VLC.
+
+1. In VLC’s advanced preferences, enable the Web interface, set a Lua HTTP password and restart VLC. Restrict access to this PC. ChainHub’s destination limit does not restrict who can connect to VLC.
+2. In **Settings → HTTP**, enable HTTP and add a profile. Name it `VLC` and enter `http://127.0.0.1:8080`. Match the port to VLC. Use `http` or `https` with `127.0.0.1` and an explicit port. ChainHub’s own management port is reserved.
+3. Choose Basic, leave the username blank and use **Set / Change** to enter the VLC password. **Test connection with these settings** checks TCP/TLS only. It does not authenticate, perform an action, save changes or grant permission.
+
+![VLC profile with Basic authentication and permission still off](assets/1.3.0/profile-en.png)
+
+Choose no authentication, Basic, Bearer or API Key. Windows protects saved credentials for the current user. Select **Keep saved credentials** to leave them unchanged. Re-enter or remove credentials when changing the URL or authentication settings. Plain HTTP does not encrypt credentials in transit. Check which app owns the port and which inputs, including OSC, can trigger a request.
+
+### 11.2 Control volume with a MIDI fader
+
+1. Register the fader input under [MIDI](#6-midi). In **Action Chains**, create `VLC Volume` and select **Restart**.
+2. Add **HTTP Request**, select the `VLC` profile and choose **Select from list** → **VLC media player** → **Set volume**. Select **MIDI fader**.
+3. In **Triggers**, select the MIDI input and `VLC Volume`. For a DMK25Pro, match Control Change, channel 1, controller 7 and any value. Input argument 3 maps 0–127 to 0–100% volume.
+4. In **Settings → HTTP**, select **Allow requests to this profile** below the profile heading. Choose **Save and apply**, review the triggers and operations, then **Allow and save**. Changes to a profile, credentials, actions or trigger routes may require confirmation again.
+5. Start playback in VLC with audio output active at a low volume. Move the fader slowly and check the volume in VLC.
+
+![MIDI fader using input argument 3 and a range of 0–127](assets/1.3.0/volume-en.png)
+
+The catalog includes play, stop, pause, resume, next, previous, seek, open a file and set volume. Selecting the same operation preserves your input. Review changes before replacing an operation.
+
+### 11.3 Custom requests and failure handling
+
+Choose GET, POST, PUT, PATCH or DELETE. Set the path, query, additional headers and optional JSON or text body. GET cannot have a body. Query values, JSON values and text bodies accept fixed values, input arguments and Loop Index. The volume example uses GET `/requests/status.json` with `command=volume`. A single Linear conversion maps argument 3 to an Int32 `val` from 0 to 256. Input 64 gives 129; a fixed 50% gives 128.
+
+The timeout is 100–10000 ms (default 3000 ms). A 2xx response with a completely read body counts as HTTP success. Check the actual result in the app. The body is not passed to later actions. ChainHub does not follow redirects or retry automatically.
+
+**Stop chain on failure** defaults to on for HTTP Request and OBS. Failure stops the sequence, including callers. Turn it off to continue after ordinary communication failures or rejected operations. Missing permission, certificate errors and invalid values still stop execution. Stopping cannot undo an operation that has already reached the app.
+
+Up to four requests can occupy slots, including those being cleaned up. Busy means the request was not sent. Ignore discards new triggers while the chain runs. Even with Restart, intermediate values or the final value may be missed. Reduce the input rate and check **Settings → Diagnostics** and the receiving app.

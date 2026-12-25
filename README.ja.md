@@ -6,18 +6,19 @@
 
 **ひとつの入力で、一連の操作を実行。**
 
-ChainHubは、Windowsの通知領域に常駐する軽量なオープンソースのマクロツールです。OSCメッセージ、MIDI入力、ホットキーをきっかけに、OSC送信、MIDI送信、キー操作、OBS制御を自由に組み合わせて実行できます。
+ChainHubはWindowsの通知領域に常駐する軽量なオープンソースのマクロツールです。OSCメッセージ、MIDI入力、ホットキーをきっかけに、OSC・MIDI送信、キー操作、OBS制御、同じPCのアプリへのHTTPリクエストを組み合わせられます。
 
 「何をするか」を **Action Chain** にまとめ、「いつ実行するか」を **Trigger** で決めます。同じ手順をMIDIパッドとキーボードのどちらからでも呼び出せます。
 
-![OSC・Keyboard・MIDI入力からTriggerを経てAction Chainを起動。出力はOSC・OBS・Keyboard・MIDI。MIDI転送は別経路](docs/assets/flow-ja.svg)
+![OSC・Keyboard・MIDI入力からTriggerを経てAction Chainを起動。出力はOSC・OBS・Keyboard・HTTP・MIDI。MIDI転送は別経路](docs/assets/flow-ja.svg)
 
 ## 主な特徴
 
-- **実行の流れ** — Waitによる待機、Loopによる繰り返し、Call Chainによる処理の再利用、Stop Other Chainsによる他のChainの停止に対応しています。
+- **実行の流れ** — Waitによる待機、Loopによる繰り返し、Call Chainによる別のAction Chainの呼び出し、Stop Other Chainsによる他のChainの停止に対応しています。
 - **入力値の活用** — MIDIフェーダーの値をOBSの音量に変換するなど、受け取った値を操作に使えます。
+- **[同じPCのアプリを操作](docs/user-guide.ja.md#11-http-requestとvlc)** — VLCの9操作から選ぶほか、HTTP Requestを手動で設定できます。接続先ごとに起動元と操作を確認して送信を許可します。
 - **[VRChat用OSC Addressカタログ](docs/user-guide.ja.md#54-vrchat用osc-addressカタログ)** — アドレスを覚えていなくても、11カテゴリ・112件の候補から目的の操作を検索・選択できます。
-- **MIDI連携** — 仮想MIDIポートで同じPCのアプリと接続できます。MIDI Pass ThroughはChainとは独立して、対応メッセージのすべて（Full）または有効なTriggerに一致しないもの（Filtered）を転送します。
+- **MIDI連携** — 対応USB機器では複数のポートを個別に登録できます。仮想MIDIポートで同じPCのアプリと接続できます。MIDI Pass ThroughはChainとは独立して、対応メッセージのすべて（Full）または有効なTriggerに一致しないもの（Filtered）を転送します。
 - **[共有と再利用](docs/user-guide.ja.md#37-action-chainを共有する)** — Import／Exportで呼び出し先もまとめてJSONに保存し、別のPCで使ったり、他の人に渡したりできます。
 
 ## 活用事例
@@ -27,6 +28,7 @@ ChainHubは、Windowsの通知領域に常駐する軽量なオープンソー�
 | MIDIパッドを押す | OBSのシーンを切り替え、MIDIでシンセの音色を変更する |
 | OSCデバイスのボタンを押す | 前面のアプリにショートカットを送る |
 | ホットキーを押す | VRChatにOSCでアバターのパラメーターを送り、少し待ってOBSのシーンを切り替える |
+| MIDIフェーダーを動かす | HTTP RequestのVLCカタログで再生音量を調整する |
 
 利用できる操作はアプリや機器の設定によって異なります。[キーボード出力](docs/user-guide.ja.md#45-キーボード出力)は初期状態で無効です。許可する前に、起動元と入力先を確認してください。
 
@@ -42,9 +44,9 @@ ChainHubは、Windowsの通知領域に常駐する軽量なオープンソー�
 
 ![ホットキーと実行先の設定](docs/assets/1.0.0/Q04-ja.png)
 
-**Settings** — OSC、MIDI、Keyboard、OBSの設定や動作状態を確認します。画面はOSCの受信ポートを初期値の19000から9001に変更した例です。
+**Settings** — OSC、MIDI、Keyboard、OBS、HTTPの設定や動作状態を確認します。画面はOSCの受信ポートを初期値の19000から9001に変更した例です。
 
-![このPCだけでOSCを受信する設定例](docs/assets/1.2.0/settings-osc-ja.png)
+![このPCだけでOSCを受信する設定例](docs/assets/1.3.0/settings-osc-ja.png)
 
 ## 動作環境・入手方法
 
@@ -63,14 +65,14 @@ Fullは時間制限なし。Trialは起動から60分後、Triggerによる新�
 
 ## パフォーマンス
 
-1.2.1の実行ファイル `chainhub.exe` は両Editionとも約5.7 MiBです。
+実行ファイルのサイズは版やビルド条件によって異なります。
 
 1.2.0開発時のFull Editionで、待機時のPrivate Bytesは約2.43 MiB、Working Setは約16.05 MiBでした。単一PCで約30秒観測した区間末の値です（WebUI未起動、ローカルOSC、キーボード出力有効、Triggerなし、OBS・MIDI無効）。配布版の性能や長期安定性を保証する値ではありません。[測定条件と過去の記録](docs/measurements.ja.md)
 
 ## ドキュメント
 
 - [はじめに（Quick Start）](distribution/Quick-Start.ja.md) · [利用ガイド](docs/user-guide.ja.md)
-- [キーボード出力の対応キー](docs/keyboard-keys.ja.md) · [Action ChainのJSON交換形式 v1・v2](docs/chain-file-v1.md)
+- [キーボード出力の対応キー](docs/keyboard-keys.ja.md) · [Action ChainのJSON交換形式 v1・v2・v3](docs/chain-file-v1.md)
 - [変更履歴](CHANGELOG.md)
 
 ## ソースコードからのビルド

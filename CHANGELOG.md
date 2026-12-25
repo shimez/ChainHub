@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 — Unreleased / 公開日未定
+
+- Send HTTP requests to apps on this PC. Save credentials and allow requests per profile. / HTTP Requestで同じPCのアプリを操作できます。接続先ごとに認証情報と送信許可を設定できます。
+- Choose from nine VLC controls and map a MIDI fader to volume. / VLCの9操作を一覧から選び、MIDIフェーダーで音量を調整できます。
+- Choose whether an HTTP Request or OBS action stops the chain on failure. Safety checks still apply. / HTTP RequestとOBSで、失敗時にChainを停止するかをActionごとに選べます。安全上必要な停止は維持されます。
+- Register separate ports on supported USB MIDI devices and reconnect to the original port when identified. / 対応するUSB MIDI機器の複数ポートを個別に登録し、元のポートを識別できたときに自動で再接続できます。
+- Share chains using JSON v3 and assign local HTTP profiles on import. Versions 1 and 2 remain supported. / 交換JSON v3に対応し、取り込み時にHTTP接続先を割り当てられます。v1・v2も引き続き使用できます。
+
 ## 1.2.1 — Unreleased / 公開日未定
 
 - The Japanese WebUI now calls the action **Stop Other Chains**, matching the English name, and clarifies which keys it releases. / 日本語WebUIのAction名を英語と同じ **Stop Other Chains** に統一し、解除するキーの説明を明確にしました。

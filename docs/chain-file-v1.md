@@ -1,10 +1,32 @@
-# ChainHub Action Chain JSON 交換形式 v1・v2
+# ChainHub Action Chain JSON 交換形式 v1・v2・v3
 
 [English](chain-file.md) · [利用ガイド](user-guide.ja.md#37-action-chainを共有する) · [対応キー](keyboard-keys.ja.md)
 
-起点と、Loop内を含むすべての呼び出し先に `keyboard` が1件でもあればv2、なければv1です。全解除だけでもv2です。無関係なChainや出力許可は判定に含みません。版と内容が一致しないファイルは全体を拒否します。1.1.1以前はv2を読めません。取込時に出力許可は変更されません。
+起点からLoop内とすべてのCall Chainの呼び出し先を調べ、次の順で形式を決めます。無関係なChainや許可設定は対象外です。
 
-## Keyboard Action（v2のみ）
+1. HTTP Request、または失敗時停止がオフのOBSを含む場合はv3（1.3.0以降）。
+2. それ以外で `keyboard` を含む場合は全解除だけでもv2（1.2.0以降）。
+3. 残りはv1。未対応版や内容と版の不一致は全体を拒否します。
+
+## HTTP Requestと失敗時停止（v3）
+
+[VLC音量の例](examples/volume.chainhub.json)は第3引数を0～127から0～256に変換します。[OBS単独の例](examples/obs-continue.chainhub.json)はシーン切替の通常失敗後も次のWaitへ進みます。実行前に対象と起動元を確認してください。
+
+`http_profiles` はv3のみ必須で、HTTPのないOBS単独例では空配列です。各枠はファイル内の `id`、中立名 `name`（A～P）、認証方式のヒント `auth_kind`（`none`、`basic`、`bearer`、`api_key`）の3項目。同じ接続先を参照するActionは1枠を共有します。URL、認証情報、許可は移送しません。取り込み先で明示的に割り当て、送信を再許可してください。
+
+`kind: http_request` の必須項目：
+
+|項目|内容|
+|---|---|
+|`profile_id`|上記の枠のID|
+|`method`, `path`|GET／POST／PUT／PATCH／DELETE、固定の絶対パス|
+|`query`, `headers`|順序付きの `{name,value}` 配列、各32件まで。クエリ値はV、追加ヘッダー値は固定文字列|
+|`body`|なしは `null`（GETはこれのみ）。または `{kind:"text",value:V}`、`{kind:"json",root:Node}`。Nodeは `null`、`{value:V}`、`{array:[Node]}`、`{object:[{name,node}]}`|
+|`timeout_ms`|整数100～10000|
+
+HTTPとOBSの `stop_on_failure` は省略時true、出力時はオフの場合だけ `false` を記録します。保護上の停止は解除できません。パスやヘッダー、値は共有前に確認してください。カタログの公開固定値（例 `command=volume`）を除き、共有を選ばない固定文字列は `{"rebind":"text"}`、ローカルファイルは `{"rebind":"local_file"}` として受け手が指定し直します。秘密を含む疑いのある内容は拒否されます。
+
+## Keyboard Action（v2・v3）
 
 `kind` は `keyboard`。以下の各行のキーだけを追加します。数値は固定整数です。
 
@@ -16,18 +38,18 @@
 |`consumer`|`usage`（Consumerページ0C）|
 |`release_all`|なし|
 
-キー操作の `usage` はページ07の対応番号です。`modifiers` は0～255、下位ビットから左Ctrl・Shift・Alt・Win、右Ctrl・Shift・Alt・Winです。禁止組み合わせは不可。例：`{"kind":"keyboard","message":"key_down_up","usage":104,"modifiers":0,"hold_ms":50}`。表示配列は含めません。以下の共通構造・上限は両版に適用します。
+キー操作の `usage` はページ07の対応番号です。`modifiers` は0～255、下位ビットから左Ctrl・Shift・Alt・Win、右Ctrl・Shift・Alt・Winです。禁止組み合わせは不可。例：`{"kind":"keyboard","message":"key_down_up","usage":104,"modifiers":0,"hold_ms":50}`。表示配列は含めません。以下の共通構造・上限は全形式に適用します。
 
-`.chainhub.json` は、1件の起点から呼び出す処理をまとめて移すためのファイルです。通常の `config.json`（設定Schema Version 1）とは別の形式です。Trigger、Settings、MIDI登録・端点識別情報・転送、OBS接続・認証情報は収録しません。Chain名、出力の表示名、送信先、対象名、引数の文字列は共有されます。操作は[利用ガイド](user-guide.ja.md#37-action-chainを共有する)を参照してください。
+`.chainhub.json` は、1件の起点から呼び出す処理をまとめて移すためのファイルです。通常の `config.json`（設定Schema Version 1）とは別の形式です。Trigger、Settings、MIDI登録・端点識別情報・転送、OBS接続・認証情報は収録しません。Chain名、出力の表示名、送信先、対象名、引数の文字列が共有される場合があります。操作は[利用ガイド](user-guide.ja.md#37-action-chainを共有する)を参照してください。
 
 ## 外側のオブジェクト
 
-UTF-8のJSONオブジェクトを1件だけ格納します。出力はBOMなし、入力は先頭のUTF-8 BOMを1個だけ許容します。拡張子によらず内容で識別します。キーと列挙値は大文字・小文字を区別します。以下の6キーはすべて必須です。
+UTF-8のJSONオブジェクトを1件だけ格納します。出力はBOMなし、入力は先頭のUTF-8 BOMを1個だけ許容します。拡張子によらず内容で識別します。キーと列挙値は大文字・小文字を区別します。以下の6キーは共通で必須です。v3は `http_profiles` を加えた7キーです。
 
 |キー|型・意味|
 |---|---|
 |`format`|文字列 `chainhub.action-chains`|
-|`format_version`|整数トークン `1` または `2`。`1.0` や文字列は不可|
+|`format_version`|整数トークン `1`、`2` または `3`。`1.0` や文字列は不可|
 |`product_version`|作成製品の版を表す文字列。ピリオドで区切ったASCII数字3組、各1～10桁、単独の0を除き先頭ゼロ不可。形式の互換判定には使わない|
 |`root_chain_id`|起点のChain ID。配列の先頭かどうかで判定しない|
 |`chains`|1～128件。各要素は `id`、`name`、`retrigger`（`ignore` または `restart`）、`actions`（実行順の配列、空も可）|
@@ -47,7 +69,8 @@ IDはファイル内だけで有効な小文字ハイフン付きUUID（8-4-4-4-
 |`call_chain`|`chain_id`: 同じファイルのChain ID。Loop内も同じ|
 |`osc`|`address`: `/` で始まる文字列。`arguments`: Vの配列。任意の `destination_override` は `ip`（IPv4文字列）と `port`（整数1～65535）。省略時は受け手の既定。Addressと固定文字列引数にNUL不可|
 |`midi`|`output`、`message`、`channel` とメッセージ固有の値。下記参照|
-|`obs`|`operation` と操作固有の項目。下記参照|
+|`obs`|`operation` と操作固有の項目。下記参照。任意の `stop_on_failure` は上記参照|
+|`http_request`|v3の必須項目と任意の `stop_on_failure`。上記参照|
 
 ## 値と変換
 
@@ -98,7 +121,7 @@ IDはファイル内だけで有効な小文字ハイフン付きUUID（8-4-4-4-
 
 - 入力（BOM・空白込み）と正規化出力はそれぞれ524,288 bytesまで。JSONの深さは最外オブジェクトを1として配列を含め48まで。値はコンテナを含みキーを除いて65,536個まで。各文字列とキーはエスケープ展開後のUTF-8で16,384 bytesまで。
 - Actionはファイル全体で2,048件まで。Loop自身、本体の各Action、各Callを数えます。Loopは各Chainで8階層、Callは最長経路16辺まで。起点不明、循環、欠落参照、起点から到達不能なChain、未使用の枠を拒否します。
-- 未対応の形式・版、不正UTF-8、コメント、末尾カンマ、余分なデータ、重複キー（エスケープ展開後）、未知キー、必須キー欠落、`null`、不正な型・範囲は全件拒否します。順序が意味を持つ配列と、省略可能な項目の有無を保持してください。
+- 未対応の形式・版、不正UTF-8、コメント、末尾カンマ、余分なデータ、重複キー（エスケープ展開後）、未知キー、必須キー欠落、許可されていない `null`、不正な型・範囲は全件拒否します。順序が意味を持つ配列と、省略可能な項目の有無を保持してください。
 - 取込側では連番後の名前も同じ文字列上限で検査します。割当不足、OSC個別宛先の未確認、追加後の設定検証要求相当が2 MiBを超える場合も追加できません。追加だけでは保存・実行しません。
 
 ## 正常例

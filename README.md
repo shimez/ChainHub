@@ -6,18 +6,19 @@
 
 **One input. A sequence of actions.**
 
-ChainHub is a lightweight, open-source macro tool that runs in the Windows system tray. Use an OSC message, a MIDI event or a hotkey to send OSC and MIDI messages, press keys and control OBS in any order.
+ChainHub is a lightweight, open-source macro tool for the Windows system tray. Use an OSC message, a MIDI event or a hotkey to send OSC or MIDI, press keys, control OBS and make HTTP requests to apps on this PC.
 
 An **Action Chain** defines what happens. A **Trigger** determines when it runs. You can start the same sequence from both a MIDI pad and a keyboard shortcut.
 
-![OSC, Keyboard and MIDI inputs trigger an Action Chain with OSC, OBS, Keyboard and MIDI outputs. MIDI forwarding runs independently.](docs/assets/flow.svg)
+![OSC, Keyboard and MIDI inputs trigger an Action Chain with OSC, OBS, Keyboard, HTTP and MIDI outputs. MIDI forwarding runs independently.](docs/assets/flow.svg)
 
 ## Key features
 
-- **Control the sequence** — Pause with Wait, repeat steps with Loop, reuse a sequence with Call Chain and stop other running chains with Stop Other Chains.
+- **Control the sequence** — Pause with Wait, repeat steps with Loop, call another Action Chain with Call Chain and stop other running chains with Stop Other Chains.
 - **Use incoming values** — Convert input values to control an action, such as adjusting OBS volume with a MIDI fader.
+- **[Control local apps](docs/user-guide.md#11-http-request-and-vlc)** — Choose one of nine VLC controls or configure a custom HTTP Request. Review which triggers and actions can send requests to each profile.
 - **[VRChat OSC Address Catalog](docs/user-guide.md#54-vrchat-osc-address-catalog)** — Search 112 entries across 11 categories and select an operation without memorizing addresses.
-- **Connect MIDI apps** — Link apps on the same PC with virtual MIDI ports. MIDI Pass Through runs independently of chains. Full forwards all supported messages. Filtered excludes messages that match an enabled MIDI trigger.
+- **Connect MIDI apps** — Register multiple ports on supported USB devices. Link apps on the same PC with virtual MIDI ports. MIDI Pass Through runs independently of chains. Full forwards all supported messages. Filtered excludes messages that match an enabled MIDI trigger.
 - **[Share and reuse chains](docs/user-guide.md#37-share-action-chains)** — Use Import and Export to save a chain and its dependencies in one JSON file for another PC or another user.
 
 ## Examples
@@ -27,6 +28,7 @@ An **Action Chain** defines what happens. A **Trigger** determines when it runs.
 | Tap a MIDI pad | Switch scenes in OBS and send a MIDI program change to a synthesizer. |
 | Press a button on an OSC device | Send a shortcut to the active app. |
 | Press a hotkey | Send an avatar parameter to VRChat over OSC, wait a moment, then switch scenes in OBS. |
+| Move a MIDI fader | Adjust playback volume with the VLC catalog in HTTP Request. |
 
 Available actions depend on your apps and devices. [Keyboard output](docs/user-guide.md#45-keyboard-output) is off by default. Check the triggers and the active window before enabling it.
 
@@ -42,9 +44,9 @@ Open the editor in a browser on the same PC and choose English or Japanese.
 
 ![A hotkey and its target chain](docs/assets/1.0.0/Q04-en.png)
 
-**Settings** — Configure OSC, MIDI, Keyboard and OBS and check their status. This example changes the OSC receive port from the default of 19000 to 9001.
+**Settings** — Configure OSC, MIDI, Keyboard, OBS and HTTP and check their status. This example changes the OSC receive port from the default of 19000 to 9001.
 
-![OSC configured to receive messages from this PC only](docs/assets/1.2.0/settings-osc-en.png)
+![OSC configured to receive messages from this PC only](docs/assets/1.3.0/settings-osc-en.png)
 
 ## Requirements and ways to get ChainHub
 
@@ -63,14 +65,14 @@ Full has no time limit. After 60 minutes, Trial stops accepting new starts from 
 
 ## Performance
 
-The 1.2.1 executable (`chainhub.exe`) is about 5.7 MiB in both editions.
+Executable size varies by version and build settings.
 
 In a Full Edition development build for 1.2.0, private bytes were about 2.43 MiB and the working set was 16.05 MiB at idle. These readings come from the end of a roughly 30-second test on one PC with local OSC, keyboard output on, no triggers, OBS and MIDI off, and the WebUI unopened. They do not predict performance or long-term stability of the distributed build. [Test conditions and historical results](docs/measurements.md)
 
 ## Documentation
 
 - [Quick Start](distribution/Quick-Start.md) · [User Guide](docs/user-guide.md)
-- [Keyboard output: supported keys](docs/keyboard-keys.md) · [Action Chain JSON formats v1 and v2](docs/chain-file.md)
+- [Keyboard output: supported keys](docs/keyboard-keys.md) · [Action Chain JSON formats v1, v2 and v3](docs/chain-file.md)
 - [Changelog](CHANGELOG.md)
 
 ## Building from Source

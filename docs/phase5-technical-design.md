@@ -1,5 +1,122 @@
 # ChainHub Phase 5 技術設計・調査結果
 
+v0.2.11｜製品1.3.0 HTTP Request・OBS失敗時制御・USB MIDI複数ポート｜2026年12月25日｜最終承認待ち
+
+[MP-F受け入れ・MP-G着手承認](midi-multiport-mp-f-acceptance.md)に基づく改訂。[HTTP工程D](http-request-d-acceptance.md)とMP-A～Fの実施範囲は受け入れ済み。[MP-E](midi-multiport-mp-e-acceptance.md)でD-R02を解除した。D-R01の限定受容、その他のHOLD・制約を継承する。今回の改訂と1.3.0配布候補の最終承認は別判断。現行採用版は1.2.1 Full／Trial。
+
+本節は1.3.0の変更点を示す。変更のない要件には従来の承認内容を適用し、末尾に旧版と承認履歴を保存する。
+
+## 1.3.0 技術設計差分
+
+### B-D01 通信所有者（B-H01／HTTP-R01）
+
+1. `Engine` は検証済み設定世代の現在のActionを渡す。`Pool` は同じ不変設定内のBoxに属する要求、起点、HTTP有効・許可、明示ポートを検査する。設定検証時に到達経路を含む改訂を照合済み。受付時刻から100～10000 ms（既定3000）の単調時計期限を設定する。管理待受と全世代・全Poolの要求枠を一つの台帳で排他予約。4枠使用中はBusy、待ち行列なし。管理側はbind後listen前に予約し競合時最大16候補を試す。
+
+2. 枠ごとに所有スレッドと非同期WinHTTPセッションを作る。未使用時の常駐所有者・周期監視なし。入力のコピーとスレッド生成は受付側、動的解決・DPAPI・全WinHTTP呼出・回収待ちは所有者側。再検査済みプロファイルと要求は専有コピー。管理ポートは解放まで競合不能。世代・許可は設定適用単位で不変であり、旧票を失効させてから新設定へ移る。
+
+3. 送信直前に同じ登録のロック内で期限・失効・重複開始を確認しStartedへ遷移。取消先行なら送信しない。Started以降は相手側の操作を取り消せず、送信API呼出前の競合も結果不明となり得る。ロックを保持してOS通信を行わない。コールバックには非再利用の数値IDのみ渡す。要求ごとに同時1 I/O、通知は8件の有界チャネルに必要なスカラーだけをコピー。満杯は異常として扱う。取消はチャネルと独立に終端を確定し、待機解除も通知する。
+
+4. Send→Receive→Headers→Read→EOF。進捗で期限を延ばさない。所有者とコアの最短期限待受の双方で判定し、最初の論理終端だけを保持。期限後の成功は採用しない。スケジューラによる判定遅れはあり得る。相手側の処理成立は判定しない。
+
+5. コアは登録ID、session、設定世代、root、run通番、wait通番、現在のプロファイルID・許可改訂を照合する。Restart、他Chain停止、トレイ全停止、適用、終了時は未消費の結果も破棄する。旧票は新runを変更しない。Trial満了時は既存の新規起点制限をRestart前に適用する。
+
+6. 要求close後の最終HANDLE_CLOSINGまで送受バッファと枠を保持し、親ハンドルのclose成功後に枠を返す。最終通知欠落・close失敗は安全側に隔離し再利用しない。期限から2秒を超えて未回収の枠があれば新規受付を抑止。終了時はキー・MIDI等と並行して最大2秒回収を待ち、未確認時はログとコアのエラーを終了側へ返す。DLL内の永久停滞やプロセス終了時間の上限は実証していない。
+
+MIDI起点は有効なAuto入力の全識別情報を許可に結合し、Wait・Loop・Call後もHTTP受付直前に所有serialと設定世代を再照合する。
+
+### B-D02 B-F01 判定規則とOBS現状
+
+[C1の保存・停止契約](http-request-c1.md)と[C2の実行規則](http-request-c2.md)を適用する。OBSは接続世代、操作種別、登録と段階を照合する。Get失敗後はSetを送らず、再接続時に旧操作を再投入しない。
+
+判定優先順：①破棄済み票→無視 ②停止・失効・安全拒否→中断 ③現行票不整合→強制失敗 ④正当な成功→次へ ⑤下表で明示した通常失敗のみチェックボックス参照 ⑥その他は強制失敗。未送信でrequestなし、Get失敗でGetの種別が返る場合を含め、実際の段階と発行記録の組合せを照合する。
+
+|分類|OFFで継続可|OFFでも中断・保護|
+|---|---|---|
+|HTTP|Busy、通常接続失敗、通信断、総期限、正常な非2xx（3xxは追従なし、401/403、429、5xxを含む）|無効、未許可、宛先不正、TLS証明書／保護ポリシー違反、不正framing、応答過大、秘密欠落・復号失敗、内部資源障害|
+|OBS送信前|有効かつ同世代のDisconnected／Connecting／Identifying、通常の接続失敗によるRetrying、Full、通常の認証拒否4009|Disabled、Stopped、世代違い、原因不明NotReady、InvalidEndpoint、Protect、InvalidBlob、Unprotect、PasswordRequired、Unsupported、Malformed、TooLarge。Suspendedは明示した4009以外不可|
+|OBS実行|整合するRejected(code)（600等）、通常のTransport、Timeout、通常切断Close 1000/1001、認証拒否4009。Unsent／ReadFailed／Unknownは原因と段階も確認|Cancelled、Lost、その他Close、対応矛盾、異常なStatus単独、制御不能なプロトコル異常。Unknownというだけで許可しない|
+|共通|上記だけ|変換・型・引数不足、Loop範囲、サイズ、秘密、出力拒否、内部矛盾、未知エラー、ユーザー停止、Stop Other Chains対象、Stop All Chains、再適用、終了、Restart旧run|
+
+異なるIDの遅延通知は現在の完了として採用しない。相関異常を認識した場合に通常Timeoutへ埋没させないよう、既知の廃棄済みIDと未説明の不一致を区別する。影響のある未説明不一致は保護終了。旧ONでも正常に対応する応答や既知遅延の扱いは維持し、旧版との差の有無を検証する。既存のTimeout終端前に相関違反を観測したかの伝達が必要。
+
+ログ例：`ERROR action=OBS root=R run=7 position=2.1 stage=Awaiting outcome=Unknown reason=Timeout decision=continued`。失敗と判断を同じイベントで記録し、停止はstopped、失効はinvalidated、通常完了のDEBUGを兼用しない。診断は世代・位置・分類・数値status・経過のみ。接続先文字列、要求、応答、入力値、認証、相手由来の説明は残さない。高頻度時も有界ログの既存欠落表示を維持。
+
+OFFではフレームを保ったまま一度だけPCを進め、末尾は既存の親復帰処理へ渡す。後続Waitやキー操作も通常順。ON・保護失敗は親も含めrunを戻さず所有分回収。Stop Other Chainsは発行元以外を失効、全自製保持解除・再同期成功後に発行元継続。トレイStop All Chainsは全停止・全回収、Release All Keysは解除のみ。Restartは旧所有回収後に開始。
+
+### B-D03 通信境界・秘密（HTTP-R03）
+
+URLは構造化して再構成。初期は静的な127.0.0.1十進表記、明示ポート1～65535のみ。userinfo、別名、特殊数値IP、fragment、二重authority、逆斜線、dot segment、符号化された区切り・二重解釈、制御文字、不正percentやUTF-8を拒否。パスは絶対パス、値はUTF-8成分単位で一回符号化。APIキーはヘッダー専用。名前はASCII token、値は可視ASCIIと空白に制限、大小無視で重複禁止。Host、Connection、Content-Length、Transfer-Encoding、TE、Upgrade、Trailer、Expect、Content-Type、Cookie、Authorization、Proxy-*、認証用キー名等は予約。型からContent-Typeを生成。プロキシ・自動ログオン・自動認証・Cookie・redirect・自動展開・接続再試行を抑止。システムTLSのチェーン、期限、IP SAN、失効検査を維持し例外なし。TLSの詳細は[C2](http-request-c2.md)を参照。
+
+WebUIの待受 はloopback動的ポート。待受生成と送信開始を同じ宛先管理で直列化。管理ポートを公開前に予約し、同一宛先のHTTP票と競合すれば別ポートで再bind、確保不能なら安全側失敗。送信中は宛先予約を解放完了まで維持。照合はスキーム・パスを問わずIP＋port、テストにも適用。外部アプリ自身による再転送やファイル参照は防げないため操作単位で確認する。
+
+上限：最大16プロファイル、各32クエリ／追加ヘッダー、符号化後request-target 4096 bytes、認証込みアプリ生成ヘッダー8 KiB、応答ヘッダー16 KiB、送受Body各64 KiB、JSON深さ16・1024ノード。宣言長・実読取・展開前生成サイズを制限。不正長・重複キー・非有限値は拒否。応答は逐次破棄。通信量は同時枠と1要求上限で制約、時間当たりの総量保証なし。連続Busyの無制限タスク生成を防ぎ既存の公平なstep処理へ戻す。
+
+OBS `secret.rs` と `startup.rs` を参考にユーザーDPAPIとUI禁止、用途・ID・正規化origin・認証方式・ユーザー名／ヘッダー名を結合。秘密は短寿命の消去対象、Keep／Replace／Deleteをプロファイルごとに明示。結合条件変更時Keep禁止。保存済み平文・暗号文をWebUIへ返さず設定有無のみ、入力欄再表示なし。秘密欠落では有効化不可。同一ユーザー侵害や平文HTTPの盗聴耐性はない。接続確認は明示クリックでTCP／TLS接続まで、認証・HTTP操作・状態取得なし。未許可でもこの限定確認だけ別途同意し実行可。結果は接続可否で認証成功を示さない。
+
+### B-D04 設定・API・交換（B-X01）
+
+Schema 1の任意 `http:{enabled,profiles,approvals}`。profileは `id,name,origin,auth`、authは `kind:none|basic|bearer|api_key` と該当時 `username` または `header`、保存時のみ `secret_dpapi`。IDはUUID。許可は対象プロファイル改訂と到達元・操作・Triggerの確認済み集合に結合。初期・Import時は空。保存側で旧版と正規化比較し、変更分は明示再確認がない限り許可を無効化。全体OFFで全許可解除。設定更新APIは `midi_v6` から別の `http_v1` へ（MIDI機器ツール契約とは別）。旧タブ・競合・秘密処理失敗は部分適用せず、従来の一括保存・適用、再取得、再適用を維持。初回非互換保存の直前に原本を上書き不可で退避、再読取照合・競合再確認。失敗時は保存中止。復帰は停止後に旧原本を戻す。Schema 1でも旧版からの読取可否を区別する。
+
+HTTP Actionは `kind:http_request,profile_id,method,path,query,headers,body,timeout_ms,stop_on_failure`。queryは順序付き `{name,value:ValueSource}`、headersは `{name,value:string}`、bodyはnull、`{kind:text,value:ValueSource}` または `{kind:json,root:Node}`。Nodeは `null`、`{value:ValueSource}`、`{array:[Node]}`、`{object:[{name,node}]}` のいずれか。JSONは型付き木から一度シリアライズ。Textは文字列、数値の十進表現、true/false。既存の固定・input_argument＋convert・loop_indexを再利用。OBSはoperationと同じ階層に任意bool `stop_on_failure` を追加し、既存の全19保存operationに一括適用。両種とも欠落はtrue、null・他型拒否、trueは正規出力で省略しfalseは必ず保存。その他Actionに当該欄は禁止。
+
+交換の根は従来の6欄 `format,format_version,product_version,root_chain_id,chains,midi_outputs`。全到達DAGを一度ずつ走査し、HTTPまたはOBS falseならv3（Keyboard併存含む）、他はKeyboard有無で2/1。v3だけ `http_profiles:[{id,name,auth_kind}]` を追加しOBS単独OFFなら空。nameはファイル内表示用の中立名。認証種別はヒントのみ。HTTPのprofile_idはファイル内UUIDへ置換。同一参照は同じスロットへ。未知版、版と内容矛盾、余剰・未参照・重複・欠落スロット、循環、旧版への新欄混入は全拒否。旧版向けにOFFを削除する変換は禁止。旧版はv3を明示拒否。既存512 KiB・文字列16 KiB等の交換制限を維持し超過時は切捨てず拒否。
+
+共有は通常の公開可能な操作名、数値、変換、パス、非秘密のヘッダー・Bodyを確認後に保持。origin、認証（暗号文含む）、許可、Trigger、実機登録、利用者固有パスは含めない。認証はプロファイル専用。任意文字列の秘密判別は完全にはできないため、手動の自由文字列は既定除外、非秘密と明示した欄だけを送出。疑わしい秘密はExport拒否。ローカルパス等は交換専用の値 `{rebind:"local_file"}` にし、Import後に固定値へ置換するまで適用不可。他の必須除外値は `{rebind:"text"}`。構文上置換不能なら共有拒否。秘密用欄に転用しない。割当は名前・IDの自動一致を禁止。全ID再生成、到達操作・両種のOFF・Keyboard・Stop警告を確認して未許可で下書き追加。既存Trigger接続やHTTP・Keyboard許可の付与を伴わない。Rust側で同じ検査を行う。
+
+### B-D05 カタログ（HTTP-R04／05）
+
+日英ラベル、検索語、対応版、出典、利用条件、既定Method・origin参照・path・認証ヒント・headers・body、操作別query、型・範囲・単位・既定値・変換規則を静的データ化。コード実行・外部取得なし。プリセットはCC #3 0～127、割合 #1 0～1、百分率 #1 0～100。入力範囲と引数は変更可。端点を汎用Linearへ展開しInt32へ最後に一度だけ丸める。CC 64→129。固定50%→128。カタログ名・IDを実行条件にしない。通常データから一意に再構成できない場合は手動表示を優先し、再選択で置換確認。VLCのファイル指定はローカル固定URIのみを案内し、共有時は再指定。状態取得は初期操作に含めない。
+
+## 日英WebUI・カタログ・共有の確定事項
+
+一覧の判定には同梱のVLC定義を使用。再選択はメソッド、パス、追加ヘッダー・本文の有無、クエリの件数・順序・名前と固定コマンドで照合する。パラメーターを独自に編集していても同じ操作なら初期化しない。追加行などがある場合は置換確認へ進む。初期値は GET `/`、クエリ・追加ヘッダー・本文なし。履歴やカタログIDは保存しない。
+
+共有時はさらに可変項目が簡易編集で認識できる形式か検査する。合致しても自動で含める固定文字列は正式定義のリテラルだけ。例えば `command=volume` は対象、`input=file:///…` は対象外。手入力でも定義と同一なら同じ公開値として扱う。構造の不一致時は通常の文字列確認に戻す。Rust側の秘密・禁止項目検査と確認後の再検査、v1／v2／v3選択条件は維持。JSONモジュールをWebUIと単体試験で共用する。
+
+WinHTTPの結果分類に従う。12152は保護停止、本文長不足はInvalid。実行中再入力とBusyは別に集計する。USB入力の同一性が曖昧な場合は候補を強制表示しない。
+
+## USB MIDI複数ポートと統合
+
+MP-R01：同方向の端点・UMP・USB親・Containerから関連し得る欠落と矛盾を検査。親のみ、Containerのみ、UMPのみ残る場合、未確定列挙、部分取得失敗を含む。独立機器の局所障害は分離。
+
+MP-R02：HTTP先行、MIDI先行、同時導入で退避を独立検証。直前の退避を無条件に使わず、復元先で読める世代を明示選択。原本・現設定を保全。
+
+MP-R03／MP-V07：日英で既存名が異なれば追加表示なし。同名等で必要な場合のみ補足。Group＋1をWindows正式番号としない。C2で日英表示に反映。
+
+MP-C2-R01：Manual所有は同方向の新形式との独立性を証明できず併用保留。反対方向は独立。
+
+MP-C2-R02：正常列挙で一部不在なら不在のみ再接続待ち。残存登録は厳格一致・登録表示を維持。未確定・属性不足・変更を区別し代用しない。
+
+MP-C2-R03：Watcher更新・開通前後照合・所有・世代・各経路・許可・WebUIを隔離統合試験後に有効化。MP-V03/06/07は制御、日英両ブラウザー、DMK25Pro代表条件まで。
+
+MP-D追補：UI-R01は日英ともHTTP接続先の見出し直下、表示名・URLより前に既存の送信許可欄を置く。初期OFF・確認・失効条件は維持。
+
+|要求|設計|担当工程|検証|対象|
+|---|---|---|---|---|
+|MP-S01|MP-D01|MP-C1|MP-V01|物理と論理|
+|MP-S02|MP-D02|MP-C1|MP-V02|排他|
+|MP-S03|MP-D03|MP-C2|MP-V03|復帰|
+|MP-S04|MP-D04|MP-C1|MP-V04|保存|
+|MP-S05|MP-D05|MP-C1|MP-V05|HTTP|
+|MP-S06|MP-D06|MP-C2|MP-V06|既存機能|
+|MP-S07|MP-D07|MP-C2|MP-V07|画面|
+|MP-S08|MP-D08|MP-D|MP-V08|軽量性|
+|MP-S09|MP-D09|MP-E|MP-V09|実機完了|
+
+- MP-D01 物理と論理：既存の物理根拠に方向・端点・Instance・UMP・Transport・Groupを結合。機種・名前・順序に依存しない。
+- MP-D02 排他：旧排他は維持し、全行を証明できる別Groupの新形式同士だけを分離。照合・排他・表示を分ける。
+- MP-D03 復帰：検索・保存・open前後・Ready・監視更新ごとに再検査。所有serial、接続・設定・列挙世代を維持。
+- MP-D04 保存：Schema 1のusb_groupを追加。初回非互換保存前にrevision・ACL付き原本を別退避。
+- MP-D05 HTTP：全識別を既存入力経路の許可照合に含める。Call祖先を含む関連許可のみ失効。
+- MP-D06 既存機能：WinRT MIDI 1.0、既存の出力FIFOと転送、Loopback例外、交換先出力の明示再割当を維持。
+- MP-D07 画面：必要時だけ補助表記。判別不能、待機、再選択、許可再確認を日英表示。
+- MP-D08 軽量性：既存CMを列挙・検証時だけ利用。サービス非対応時は新形式の推測照合禁止。
+- MP-D09 実機完了：第3引数Int32を0..127から0..256へLinear変換。HTTP許可・4枠・Ignore/Busy契約を維持。
+
+## 従来版と承認履歴
+
+# ChainHub Phase 5 技術設計・調査結果
+
 v0.2.10｜製品1.2.1 用語追補｜2026年12月23日｜Approved
 
 承認履歴（1.2.1）：Advisor最終評価PASS、人間のA案採用により、用語追補を含む本版を正式承認。製品ビルド元 `bff802c2d47a5de172532b1ac347602b74b05781` のFull／Trialを技術的に正式採用。外部公開は別判断。

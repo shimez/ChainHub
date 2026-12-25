@@ -1,0 +1,60 @@
+{
+  "format": "chainhub.action-chains",
+  "format_version": 3,
+  "product_version": "1.3.0",
+  "root_chain_id": "00000000-0000-4000-8000-000000000001",
+  "chains": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "name": "VLC Volume",
+      "retrigger": "restart",
+      "actions": [
+        {
+          "kind": "http_request",
+          "profile_id": "00000000-0000-4000-8000-000000000002",
+          "method": "GET",
+          "path": "/requests/status.json",
+          "query": [
+            {
+              "name": "command",
+              "value": {
+                "source": "fixed",
+                "value": {
+                  "type": "string",
+                  "value": "volume"
+                }
+              }
+            },
+            {
+              "name": "val",
+              "value": {
+                "source": "input_argument",
+                "index": 3,
+                "convert": {
+                  "from": "int32",
+                  "in_max": 127,
+                  "in_min": 0,
+                  "kind": "linear",
+                  "out_end": 256,
+                  "out_start": 0,
+                  "to": "int32"
+                }
+              }
+            }
+          ],
+          "headers": [],
+          "timeout_ms": 3000,
+          "body": null
+        }
+      ]
+    }
+  ],
+  "midi_outputs": [],
+  "http_profiles": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "A",
+      "auth_kind": "basic"
+    }
+  ]
+}

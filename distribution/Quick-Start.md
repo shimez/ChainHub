@@ -25,7 +25,7 @@ If the runtime is missing or outdated, ChainHub may fail to start.
 
 Windows MIDI Services Tools are required only for managing virtual MIDI ports. You do not need them for normal use.
 
-The prebuilt 1.2.1 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
+The prebuilt 1.3.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
 
 ## 2. Launch ChainHub
 
@@ -119,7 +119,7 @@ If you use VRChat, try combining several actions to make your avatar jump.
 
 1. Create an Action Chain named `VRChat Jump`.
 2. Add an OSC action.
-3. Click **Choose from list** in the OSC Address field.
+3. Click **Select from list** in the OSC Address field.
 4. Search for `Jump`, then select `/input/Jump` and apply the suggestion.
 5. Set the argument type to Int32 and its value to `1`.
 6. Add a Wait action and set its duration to `500` ms.
@@ -136,7 +136,7 @@ Your Action Chain should look like this:
 
 This simulates pressing the jump button, waiting for half a second, and releasing it.
 
-ChainHub includes a built-in OSC address catalog for VRChat. Use **Choose from list** to search by operation name without having to remember OSC addresses.
+ChainHub includes a built-in OSC address catalog for VRChat. Use **Select from list** to search by operation name without having to remember OSC addresses.
 
 #### Add a Trigger
 
@@ -158,7 +158,7 @@ Save a sequence as a file to keep for later, reuse on another PC or send to some
 2. In **Action Chains**, choose **Import** below the list and open the `.chainhub.json` file. Reassign individual MIDI outputs, confirm OSC overrides and review OBS actions and input arguments. For keyboard actions, review the keys and current permission and tick the acknowledgment box.
 3. Choose **Add**. The copies are independent and unsaved. Duplicate names get a number such as `(2)`. Set up a Trigger if needed, then choose **Save and apply**.
 
-An export is not a full configuration backup. It excludes triggers, device registrations, connection settings and keyboard output permission. Import leaves local permission unchanged. If the chain or any chain it calls contains a Keyboard action, the file uses v2 and the recipient needs 1.2.0 or later. Other files use v1.
+Exports omit triggers, device registrations, connection settings, credentials and permissions. HTTP Request or OBS with Stop chain on failure off requires v3 (1.3.0 or later). Otherwise, a Keyboard action requires v2 (1.2.0 or later); the rest use v1. Called chains count too.
 
 ### Send a key to the active app
 
@@ -166,6 +166,10 @@ An export is not a full configuration backup. It excludes triggers, device regis
 2. Follow [step 5](#5-add-a-keyboard-trigger) to create a trigger. Select the Action Chain containing the Keyboard action from step 1 as the target and check **Enable this Trigger**. Review any other triggers that can start this chain. **All Interfaces** allows OSC from the network to trigger keystrokes. Keep **Local Only** unless you need remote control.
 3. Under **Settings → Keyboard**, select **Allow keyboard output** and choose **Save and apply**. Check the permission box in the dialog, then choose **Save and apply** again. Output starts off. Permission persists across restarts, so review later edits before saving.
 4. Activate the intended app before triggering the chain. **Key Down** can stay held after the chain ends. Pair it with **Key Up**. Use **Release All Keys** in the tray for emergency release. Chains can press keys again.
+
+### USB MIDI and HTTP Request
+
+For multiple USB MIDI ports or VLC on this PC, see sections 6 and 11 of the [User Guide](https://github.com/shimez/ChainHub/blob/main/docs/user-guide.md). HTTP starts off. After importing, assign a profile and review the actions before allowing requests.
 
 ## 9. Stop or Exit ChainHub
 
@@ -205,7 +209,7 @@ Both editions share settings for the same Windows user. Exit one before starting
 
 ## 11. Update ChainHub
 
-Version 1.1.1 and earlier cannot load settings containing Keyboard actions or enabled output. To roll back, exit ChainHub and restore your previous settings. Do not overwrite current virtual MIDI port management records with older copies.
+Versions through 1.2.1 cannot load configurations that use HTTP, disable Stop chain on failure for OBS or use the new USB MIDI port identity. Version 1.1.1 and earlier cannot load settings containing Keyboard actions or enabled output. To roll back, exit ChainHub and restore your previous settings. Do not overwrite current virtual MIDI port management records with older copies.
 
 1. Select **Open Configuration Folder** from the system tray menu.
 2. Select **Exit** to quit ChainHub.

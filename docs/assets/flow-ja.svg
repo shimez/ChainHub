@@ -1,6 +1,6 @@
 <svg xml:lang="ja" xmlns="http://www.w3.org/2000/svg" width="1080" height="448" viewBox="0 0 1080 448" role="img" aria-labelledby="title desc">
   <title id="title">ChainHubの入力から操作までの流れ</title>
-  <desc id="desc">OSC、Keyboard、MIDIの入力がTriggerの条件に一致すると、Action Chainが起動します。アプリや機器の操作と実行の制御を組み合わせられます。下の破線はAction Chainを経由しないMIDI転送です。</desc>
+  <desc id="desc">OSC、Keyboard、MIDIの入力がTriggerの条件に一致すると、Action Chainが起動します。同じPCへのHTTP Requestを含むアプリや機器の操作と実行の制御を組み合わせられます。下の破線はAction Chainを経由しないMIDI転送です。</desc>
   <defs>
     <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path fill="#63ddc7" d="M0 0 10 5 0 10Z"/></marker>
   </defs>
@@ -11,21 +11,23 @@
     <rect x="24" y="276" width="140" height="56" rx="11"/>
     <rect x="222" y="159" width="128" height="74" rx="12"/>
     <rect x="394" y="48" width="356" height="296" rx="16" fill="#183737" stroke="#63ddc7" stroke-width="2"/>
-    <rect x="810" y="60" width="246" height="56" rx="11"/>
-    <rect x="810" y="132" width="246" height="56" rx="11"/>
-    <rect x="810" y="204" width="246" height="56" rx="11"/>
-    <rect x="810" y="276" width="246" height="56" rx="11"/>
+    <rect x="810" y="52" width="246" height="48" rx="11"/>
+    <rect x="810" y="112" width="246" height="48" rx="11"/>
+    <rect x="810" y="172" width="246" height="48" rx="11"/>
+    <rect x="810" y="232" width="246" height="48" rx="11"/>
+    <rect x="810" y="292" width="246" height="48" rx="11"/>
   </g>
   <g fill="none" stroke="#63ddc7" stroke-width="3" stroke-linejoin="round">
     <path d="M164 88H191V304H164"/>
     <path d="M164 196H218" marker-end="url(#tip)"/>
     <path d="M350 196H390" marker-end="url(#tip)"/>
-    <path d="M750 196H778M778 88V304"/>
-    <path d="M778 88H806" marker-end="url(#tip)"/>
-    <path d="M778 160H806" marker-end="url(#tip)"/>
-    <path d="M778 232H806" marker-end="url(#tip)"/>
-    <path d="M778 304H806" marker-end="url(#tip)"/>
-    <path stroke-dasharray="7 5" d="M94 332V392H386M642 392H933V336" marker-end="url(#tip)"/>
+    <path d="M750 196H778M778 76V316"/>
+    <path d="M778 76H806" marker-end="url(#tip)"/>
+    <path d="M778 136H806" marker-end="url(#tip)"/>
+    <path d="M778 196H806" marker-end="url(#tip)"/>
+    <path d="M778 256H806" marker-end="url(#tip)"/>
+    <path d="M778 316H806" marker-end="url(#tip)"/>
+    <path stroke-dasharray="7 5" d="M94 332V392H386M642 392H933V344" marker-end="url(#tip)"/>
     <path stroke="#39615f" stroke-width="1.5" d="M418 102H726M418 216H726"/>
   </g>
   <g text-anchor="middle" font-family="Segoe UI, Arial, 'Yu Gothic UI', Meiryo, 'Noto Sans JP', sans-serif" font-size="22" font-weight="600" fill="#f3f8ff">
@@ -43,15 +45,16 @@
       <text x="572" y="131">アプリ・機器の操作</text>
       <text x="572" y="245">実行の制御</text>
     </g>
-    <text x="572" y="165">OSC · OBS</text>
+    <text x="572" y="165" font-size="21">OSC · OBS · HTTP Request</text>
     <text x="572" y="196">Keyboard · MIDI</text>
     <text x="572" y="279">Wait · Loop · Call Chain</text>
     <text x="572" y="311">Stop Other Chains</text>
     <g font-size="21">
-      <text x="933" y="95">OSC対応アプリ・機器</text>
-      <text x="933" y="167">OBS Studio</text>
-      <text x="933" y="239">前面のアプリ・OS</text>
-      <text x="933" y="311">MIDI対応アプリ・機器</text>
+      <text x="933" y="83">OSC対応アプリ・機器</text>
+      <text x="933" y="143">OBS Studio</text>
+      <text x="933" y="203">前面のアプリ・OS</text>
+      <text x="933" y="263" font-size="18">同じPCのアプリ（VLC等）</text>
+      <text x="933" y="323">MIDI対応アプリ・機器</text>
     </g>
     <text x="514" y="389" font-size="23" fill="#7df2dd">MIDI Pass Through</text>
     <text x="514" y="417" font-size="19">MIDI転送（Full / Filtered）</text>

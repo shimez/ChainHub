@@ -1,12 +1,30 @@
-# ChainHub Action Chain JSON v1 and v2
+# ChainHub Action Chain JSON v1, v2 and v3
 
 [日本語](chain-file-v1.md) · [User Guide](user-guide.md) · [Key list](keyboard-keys.md)
 
-A `.chainhub.json` file contains one root chain and all chains it calls, including calls inside loops. Use integer `format_version` **2** if any reachable action is `keyboard`, even `release_all` alone. Otherwise use **1**. ChainHub rejects a mismatch, an unknown version or an invalid action as a whole. Versions through 1.1.1 cannot read v2.
+A `.chainhub.json` file contains one root chain and all chains it calls, including calls inside loops. Choose integer `format_version` **3** for any HTTP Request or OBS action with Stop chain on failure off (requires 1.3.0 or later). Otherwise use **2** for any `keyboard` action, even `release_all` alone (requires 1.2.0 or later), and **1** for the rest. Unknown versions, mismatches and invalid actions reject the entire file.
 
-The UTF-8 object has exactly six fields: `format` (`chainhub.action-chains`), `format_version`, `product_version` (a three-part version string), `root_chain_id`, `chains` and `midi_outputs`. The product version does not select the format. Each chain has `id`, `name`, `retrigger` (`ignore` or `restart`) and ordered `actions`. MIDI output slots have `id` and `name`. IDs are unique lowercase, hyphenated, nonzero UUIDs. Import assigns fresh IDs and reconnects calls inside the imported group. Triggers, output permission, key labels and credentials are never transferred.
+The UTF-8 object has six common fields: `format` (`chainhub.action-chains`), `format_version`, `product_version` (a three-part version string), `root_chain_id`, `chains` and `midi_outputs`. The product version does not select the format. Each chain has `id`, `name`, `retrigger` (`ignore` or `restart`) and ordered `actions`. MIDI output slots have `id` and `name`. IDs are unique lowercase, hyphenated, nonzero UUIDs. Import assigns fresh IDs and reconnects calls inside the imported group. Triggers, output permission, key labels and credentials are never transferred. Version 3 requires a seventh field, `http_profiles`.
 
-## Keyboard actions (v2)
+## HTTP Request and failure handling (v3)
+
+The [VLC volume sample](examples/volume.chainhub.json) maps argument 3 from 0–127 to 0–256. The [OBS sample](examples/obs-continue.chainhub.json) continues to Wait after an ordinary scene change failure. Review targets and triggers before running either example.
+
+Only v3 includes `http_profiles`. Use an empty array for OBS alone. Each slot contains a file-local `id`, a neutral `name` (A–P) and an `auth_kind` hint (`none`, `basic`, `bearer` or `api_key`). Actions sharing a profile use one slot. URLs, credentials and permissions stay local. Assign each profile explicitly and renew permission after import.
+
+Required fields for `kind: http_request`:
+
+| Field | Contents |
+|---|---|
+| `profile_id` | Profile slot ID |
+| `method`, `path` | GET, POST, PUT, PATCH or DELETE and a fixed absolute path |
+| `query`, `headers` | Ordered arrays of `{name,value}`, up to 32 entries each. Query values use V; additional headers use fixed strings. |
+| `body` | `null` for no body (required for GET), `{kind:"text",value:V}` or `{kind:"json",root:Node}`. Node is `null`, `{value:V}`, `{array:[Node]}` or `{object:[{name,node}]}`. |
+| `timeout_ms` | Integer from 100 to 10000 |
+
+HTTP and OBS default to `stop_on_failure` true. Export writes the field only for `false`. Safety checks still apply. Review paths, headers and values before sharing. Except for public catalog literals such as `command=volume`, fixed strings excluded from sharing use `{"rebind":"text"}`. Local files use `{"rebind":"local_file"}`. The recipient supplies replacements. Suspected secrets are rejected.
+
+## Keyboard actions (v2 and v3)
 
 Set `kind` to `keyboard` and `message` to one of the following. Include exactly the additional fields shown, as fixed integers.
 
@@ -24,13 +42,13 @@ Key messages use page 07. Bits 0–7 of `modifiers` represent left Ctrl, Shift, 
 {"kind":"keyboard","message":"key_down_up","usage":104,"modifiers":0,"hold_ms":50}
 ```
 
-Both formats retain `stop_all_chains` for **Stop Other Chains**. Other runs stop. ChainHub releases every key it holds, including those held by the issuing sequence. That sequence continues after successful key release and synchronization. Existing [simple](examples/simple.chainhub.json) and [multi-chain](examples/show.chainhub.json) v1 files remain valid.
+All formats retain `stop_all_chains` for **Stop Other Chains**. Other runs stop. ChainHub releases every key it holds, including those held by the issuing sequence. That sequence continues after successful key release and synchronization. Existing [simple](examples/simple.chainhub.json) and [multi-chain](examples/show.chainhub.json) v1 files remain valid.
 
-Both formats allow 512 KiB each for input and normalized output, 128 chains, 16 MIDI slots, 2,048 actions, eight nested loops and 16 call edges along a path. JSON depth is limited to 48, values to 65,536 and individual strings and keys to 16,384 UTF-8 bytes. Duplicate or unknown keys, missing references, cycles, unreachable chains and unused slots are invalid.
+All formats allow 512 KiB each for input and normalized output, 128 chains, 16 MIDI slots, 2,048 actions, eight nested loops and 16 call edges along a path. JSON depth is limited to 48, values to 65,536 and individual strings and keys to 16,384 UTF-8 bytes. Duplicate or unknown keys, missing references, cycles, unreachable chains and unused slots are invalid.
 
 ## File rules and examples
 
-This is a transfer format, separate from configuration schema version 1. Export writes UTF-8 without a BOM. Import accepts one leading UTF-8 BOM. Field names and enum values are case-sensitive. `product_version` has three groups of 1–10 ASCII digits separated by periods, with no leading zeros except `0` itself. No comments, trailing commas, null values or extra data are allowed.
+This is a transfer format, separate from configuration schema version 1. Export writes UTF-8 without a BOM. Import accepts one leading UTF-8 BOM. Field names and enum values are case-sensitive. `product_version` has three groups of 1–10 ASCII digits separated by periods, with no leading zeros except `0` itself. No comments, trailing commas, unexpected null values or extra data are allowed.
 
 Use `root_chain_id` to find the entry point, regardless of array order. Nonblank names may repeat. Include each reachable chain once, retaining every call. A chain may have an empty action list. MIDI registrations and forwarding settings stay local. Names, OSC overrides, OBS targets and argument values can reveal private information.
 
@@ -50,7 +68,8 @@ Each object has `kind` plus the fields below. V denotes a value object. Fields a
 | `call_chain` | `chain_id`: ID in this file, including for calls inside loops |
 | `osc` | `address` starting with `/`; `arguments` array of V; optional `destination_override` with IPv4 string `ip` and integer `port` 1–65535. Omit for the recipient’s default. No NUL in addresses or fixed string arguments. |
 | `midi` | `output`, `channel`, `message` and its fields below |
-| `obs` | `operation` and its fields below |
+| `obs` | `operation`, its fields below and optional `stop_on_failure` as described above |
+| `http_request` | Required v3 fields and optional `stop_on_failure` as described above |
 
 ## Values and conversions
 
