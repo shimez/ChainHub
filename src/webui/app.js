@@ -171,14 +171,13 @@ function creationButtons(cls) {
 }
 function sidebar() {
   const chains = tab === "chains";
-  return `<aside><h2>${tabs[tab]} <span class="count">${draft[tab].length}</span></h2>
+  return `<aside data-list="${tab}"><h2>${tabs[tab]} <span class="count">${draft[tab].length}</span></h2>
     ${draft[tab].map(item => `<button class="list-item" data-action="select:${item.id}" ${item === current() ? "aria-current=true" : ""}>
       ${icon(chains ? tab : item.kind)}<span><b>${esc(title(item,draft[tab]))}</b><small>${chains
         ? htmlText("sidebar.chainSummary",{actions:item.actions.length?plural("actions",item.actions.length):tr("sidebar.noActions"),mode:item.mode})
         : `${item.enabled ? tr("sidebar.enabled") : tr("sidebar.disabled")} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`).join("")}
     ${draft[tab].length ? creationButtons("add") : `<small>${htmlText("sidebar.empty")}</small>`}
-    ${chains&&draft.chains.length?importButton():""}
-    ${!chains?`<div class="input-links">${button("monitor","Input Monitor","diagnostics","plain")}</div>`:""}</aside>`;
+    ${chains&&draft.chains.length?importButton():""}</aside>`;
 }
 const importButton=()=>button("import",tr("file.import"),"import","plain file-import");
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
@@ -1262,7 +1261,6 @@ main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
   const [action,id,position] = target.dataset.action.split(":");
-  if(action==="monitor")return navigate("monitor");
   if(action.startsWith("http")){
     const h=draft.settings.http,p=h.profiles[id];
     if(action==="httpSettings")return navigate("settings","HTTP");

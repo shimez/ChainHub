@@ -437,7 +437,7 @@ aside .file-import { width:100%; justify-content:center }
   main { grid-template-columns:100%; padding-top:12px; padding-bottom:140px }
   .top { height:60px }
   aside { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:4px }
-  aside h2,aside:has(>.input-links)>.add { grid-column:1/-1 }
+  aside h2,aside[data-list="triggers"]>.add { grid-column:1/-1 }
   aside h2 { padding:6px }
   .list-item { gap:6px; padding:7px; margin:0 }
   aside>.add { margin:0 }
@@ -469,8 +469,6 @@ header .top{gap:8px}
 button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
 .row,.bar,.midi-tools,.midi-head,.midi-group h4{flex-wrap:wrap}
 main.wrap{padding-bottom:var(--bar-height,155px)}
-.input-links { display:grid; gap:8px; margin-top:10px }
-.input-links button { white-space:normal; line-height:1.5 }
 #input-status { padding:10px 6px; border-top:1px solid var(--line); color:#ffcf81 }
 #input-monitor { grid-column:1/-1 }
 .im .row { flex-wrap:wrap }
