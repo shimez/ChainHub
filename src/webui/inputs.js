@@ -55,7 +55,7 @@ export function learned(c){
   throw Error();
 }
 
-export function inputTools({icon,context,insert,updateBar,notice}){
+export function inputTools({icon,context,insert,addManually,updateBar,notice}){
   const banner=document.querySelector("#input-status");
   const dialog=document.createElement("dialog");
   dialog.className="im im-learn";
@@ -153,15 +153,16 @@ export function inputTools({icon,context,insert,updateBar,notice}){
     }
     bind(root);paint(root);
   }
-  function learn(){
-    if(owner||context().blocked||!context().draft.chains.length)return;
-    dialog.innerHTML=`<div class="row"><h2 id="im-title">${icon("input")}${t("learn")}</h2><strong class="push" data-im="timer"></strong></div>
-      <p class="im-warning">${t("warning")}</p><div data-im="options">${fields(true)}</div>
+  function addTrigger(){
+    if(owner||dialog.open||!context().draft.chains.length)return;
+    dialog.innerHTML=`<div class="row"><h2 id="im-title">${icon("plus")}${tr("sidebar.addTrigger")}</h2><strong class="push" data-im="timer"></strong></div>
+      <h3>${icon("input")}${t("learn")}</h3>
+      <p class="im-warning" data-im="warning"></p><div data-im="options">${fields(true)}</div>
       <p class="hint im-target" data-im="target" hidden></p>${scope()}
       <strong data-im="state" role="status"></strong><div class="im-events" data-im="rows"></div>
       <small data-im="stats"></small><p class="hint" data-im="feedback"></p>
       <div class="row rule">${btn("cancel","ended","close")}${btn("retry","retry","refresh")}
-      ${btn("detect","detect","input","primary push")}${btn("use","use","choose","primary push")}</div>`;
+      ${btn("manual","manual","plus","push")}${btn("detect","detect","input","primary")}${btn("use","use","choose","primary push")}</div>`;
     el(dialog,"cancel").textContent=tr("dialog.cancel");
     dialog.oncancel=e=>{e.preventDefault();leave()};
     bind(dialog);paint(dialog);dialog.showModal();
@@ -178,9 +179,13 @@ export function inputTools({icon,context,insert,updateBar,notice}){
     };
     root.onclick=e=>{
       const b=e.target.closest("button");
-      if(!b||b.disabled)return;
+      if(!b||b.disabled||b.hidden||root===dialog&&!dialog.open)return;
       const s=owner;
       switch(b.dataset.im){
+        case "manual":
+          if(s||document.hidden||!context().draft.chains.length)return;
+          leave();
+          return addManually();
         case "detect":case "start":return start(root);
         case "end":case "cancel":return leave();
         case "copy":return copy(s);
@@ -226,7 +231,9 @@ export function inputTools({icon,context,insert,updateBar,notice}){
       el(root,"options").hidden=started;
       el(root,"target").hidden=!started;
       if(started)el(root,"target").textContent=safe(target(s));
-      el(root,"detect").hidden=!!s;
+      el(root,"warning").textContent=t(started?"warning":"beforeDetection");
+      el(root,"detect").disabled=context().blocked;
+      el(root,"manual").hidden=el(root,"detect").hidden=!!s;
       el(root,"use").hidden=el(root,"retry").hidden=!s;
       el(root,"use").disabled=!live||!items.some(r=>r.id===s.selected);
       el(root,"retry").disabled=!live;
@@ -412,5 +419,5 @@ export function inputTools({icon,context,insert,updateBar,notice}){
   window.addEventListener("pagehide",()=>{leave();clearTimeout(watchTimer);watchId++});
   window.addEventListener("pageshow",watch);
   watch();
-  return {active:()=>!!owner,learn,markup,attach,leave,localize:announce};
+  return {active:()=>!!owner,addTrigger,markup,attach,leave,localize:announce};
 }

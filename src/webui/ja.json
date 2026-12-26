@@ -14,6 +14,8 @@
   "im.keysLeft": "Keyboard 残り{seconds}秒",
   "im.left": "残り{seconds}秒",
   "im.start": "監視開始",
+  "im.manual": "手動設定",
+  "im.beforeDetection": "検出を開始すると、Triggerによる新規Chainの起動が一時停止します。MIDIパススルーは継続します。",
   "im.detect": "検出開始",
   "im.target": "検出対象：{types}{port}",
   "im.end": "終了",

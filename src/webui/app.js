@@ -167,8 +167,7 @@ function showDialog(heading, text, confirmLabel, onConfirm) {
 function creationButtons(cls) {
   if (tab === "chains") return button("new",tr("sidebar.addChain"),"plus",cls);
   if (!draft.chains.length) return "";
-  return button("new",tr("sidebar.addTrigger"),"plus",cls) +
-    button("learn",tr("im.learn"),"input",cls,!!unresolved);
+  return button("new",tr("sidebar.addTrigger"),"plus",cls);
 }
 function sidebar() {
   const chains = tab === "chains";
@@ -1250,12 +1249,20 @@ function fileAction(importing) {
   picker.click();
 }
 
+function addManually() {
+  if (tab === "triggers" && !draft.chains.length) return showDialog(tr("trigger.noTarget"),tr("trigger.prerequisite"));
+  const key = crypto.randomUUID();
+  draft[tab].push(tab === "chains" ? chain(key,tr("name.chain")) : trigger(key,tr("name.trigger"),"/",selected.chains));
+  navigate(tab,key);
+  const name = $('main input[type=text],main input:not([type])');
+  name.focus();
+  name.select();
+}
 main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
   const [action,id,position] = target.dataset.action.split(":");
   if(action==="monitor")return navigate("monitor");
-  if(action==="learn")return inputs.learn();
   if(action.startsWith("http")){
     const h=draft.settings.http,p=h.profiles[id];
     if(action==="httpSettings")return navigate("settings","HTTP");
@@ -1325,16 +1332,7 @@ main.onclick = e => {
     case "ref": return navigate("triggers",id);
     case "target": return navigate("chains",id);
     case "caller": return navigate("chains",id,position);
-    case "new": {
-      if (tab === "triggers" && !draft.chains.length) return showDialog(tr("trigger.noTarget"),tr("trigger.prerequisite"));
-      const key = crypto.randomUUID();
-      draft[tab].push(tab === "chains" ? chain(key,tr("name.chain")) : trigger(key,tr("name.trigger"),"/",selected.chains));
-      navigate(tab,key);
-      const name = $('main input[type=text],main input:not([type])');
-      name.focus();
-      name.select();
-      return;
-    }
+    case "new": return tab==="triggers" ? inputs.addTrigger() : addManually();
     case "delete":
       if (tab === "chains") {
         const sources = [
@@ -2143,7 +2141,7 @@ function redraw(){
   });
 }
 const inputs=inputTools({
-  icon,updateBar,notice,
+  icon,updateBar,notice,addManually,
   context:()=>({base,draft,appliedSettings,blocked:busy||unsupported||!!unresolved}),
   insert(item){
     draft.triggers.push(item);
