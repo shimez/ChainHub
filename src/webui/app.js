@@ -164,6 +164,12 @@ function showDialog(heading, text, confirmLabel, onConfirm) {
   dialog.onclose = () => { if (dialog.returnValue === "ok") onConfirm?.(); };
   dialog.showModal();
 }
+function creationButtons(cls) {
+  if (tab === "chains") return button("new",tr("sidebar.addChain"),"plus",cls);
+  if (!draft.chains.length) return "";
+  return button("new",tr("sidebar.addTrigger"),"plus",cls) +
+    button("learn",tr("im.learn"),"input",cls,!!unresolved);
+}
 function sidebar() {
   const chains = tab === "chains";
   return `<aside><h2>${tabs[tab]} <span class="count">${draft[tab].length}</span></h2>
@@ -171,10 +177,9 @@ function sidebar() {
       ${icon(chains ? tab : item.kind)}<span><b>${esc(title(item,draft[tab]))}</b><small>${chains
         ? htmlText("sidebar.chainSummary",{actions:item.actions.length?plural("actions",item.actions.length):tr("sidebar.noActions"),mode:item.mode})
         : `${item.enabled ? tr("sidebar.enabled") : tr("sidebar.disabled")} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`).join("")}
-    ${draft[tab].length ? button("new",chains ? tr("sidebar.addChain") : tr("sidebar.addTrigger"),"plus","add") : `<small>${htmlText("sidebar.empty")}</small>`}
+    ${draft[tab].length ? creationButtons("add") : `<small>${htmlText("sidebar.empty")}</small>`}
     ${chains&&draft.chains.length?importButton():""}
-    ${!chains?`<div class="input-links">${draft.chains.length?button("learn",tr("im.learn"),"input",draft[tab].length?"":"primary",!!unresolved):""}
-    ${button("monitor","Input Monitor","diagnostics","plain")}</div>`:""}</aside>`;
+    ${!chains?`<div class="input-links">${button("monitor","Input Monitor","diagnostics","plain")}</div>`:""}</aside>`;
 }
 const importButton=()=>button("import",tr("file.import"),"import","plain file-import");
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
@@ -969,8 +974,9 @@ function editorMarkup(){
     const item = current();
     const editor = !item ? `<h2>${icon(tab)}${htmlText(tab==="chains"?"chain.empty":"trigger.empty")}</h2><p>${tab==="chains" ? tr("empty.actions") :
       draft.chains.length ? tr("empty.triggers") :
-      tr("empty.prerequisite")}</p>${tab==="triggers" && !draft.chains.length ? button("chains",tr("empty.goChains"),"chain","primary") :
-      button("new",tab==="chains"?tr("sidebar.addChain"):tr("sidebar.addTrigger"),"plus","primary")}${tab==="chains"?importButton():""}` :
+      tr("empty.prerequisite")}</p>${tab==="chains" ? creationButtons("primary")+importButton() :
+      !draft.chains.length ? button("chains",tr("empty.goChains"),"chain","primary") :
+      `<div class="row">${creationButtons("primary")}</div>`}` :
       tab === "chains" ? chainEditor(item) : triggerEditor(item);
     return `${sidebar()}<section>${editor}</section>`;
 }

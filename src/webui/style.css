@@ -437,7 +437,8 @@ aside .file-import { width:100%; justify-content:center }
   main { grid-template-columns:100%; padding-top:12px; padding-bottom:140px }
   .top { height:60px }
   aside { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:4px }
-  aside h2 { grid-column:1/-1; padding:6px }
+  aside h2,aside:has(>.input-links)>.add { grid-column:1/-1 }
+  aside h2 { padding:6px }
   .list-item { gap:6px; padding:7px; margin:0 }
   aside>.add { margin:0 }
   .bar { flex-wrap:wrap }
