@@ -173,6 +173,21 @@ pub(super) fn input(h: &Shared, s: Serial, rx: Receiver<Slot>, route: Route) -> 
                     drop(guard);
                     h.edit(|st, _| {
                         if st.live {
+                            if let Some(at) = slot.3
+                                && st.current(stamp)
+                                && st.settings.enabled
+                            {
+                                h.admission.history().midi(
+                                    at,
+                                    crate::inputs::history::Midi {
+                                        port: id,
+                                        connection: stamp.connection,
+                                        serial: stamp.serial,
+                                        bytes: [msg.status, msg.data[0], msg.data[1]],
+                                        len: msg.len,
+                                    },
+                                );
+                            }
                             st.receive_at(stamp, id, msg, slot.2)
                         } else {
                             let (matches, forward) = route(id, msg);

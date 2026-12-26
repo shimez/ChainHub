@@ -373,7 +373,12 @@ impl Drop for Reservation {
 
 // The reader owns the permit until it publishes the outcome. Dequeuing (or
 // abandoning) an unfinished slot cannot make room while the reader is active.
-struct Slot(Receiver<(Reservation, Result<Short>)>, u64, u64);
+struct Slot(
+    Receiver<(Reservation, Result<Short>)>,
+    u64,
+    u64,
+    Option<crate::inputs::history::Arrival>,
+);
 
 #[cfg(test)]
 impl Slot {
@@ -412,6 +417,7 @@ impl Sink {
         )
     }
     fn capture(&self, read: impl FnOnce() -> Result<Short>) {
+        let arrival = self.admission.history().arrival();
         let stamp = self.admission.stamp();
         let entry = self.gate.as_ref().map(|g| g.enter());
         let generation = match &entry {
@@ -426,7 +432,11 @@ impl Sink {
             return;
         };
         let (complete, slot) = mpsc::sync_channel(1);
-        if self.queue.try_send(Slot(slot, generation, stamp)).is_err() {
+        if self
+            .queue
+            .try_send(Slot(slot, generation, stamp, arrival))
+            .is_err()
+        {
             self.lost.fetch_add(1, Ordering::Relaxed);
             return;
         }

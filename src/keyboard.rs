@@ -1,6 +1,8 @@
 //! Keyboard ingress. Only the core consumes tickets. The hook never takes
 //! the control lock or retains a reference to a configuration document.
 mod coordination;
+mod monitor;
+pub(crate) use monitor::{Monitor, observed_name};
 pub(crate) mod output;
 mod state;
 #[cfg(test)]
@@ -248,7 +250,9 @@ impl Keyboard {
             return;
         }
         if let Some(w) = &mut c.worker {
-            if (c.active.is_none() && self.gate.output.lock().unwrap().is_none()) || c.exiting {
+            if (c.active.is_none() && self.gate.output.lock().unwrap().is_none() && !w.monitoring())
+                || c.exiting
+            {
                 w.stop();
             } else if !w.stopping {
                 w.update(if c.lease.is_some() {

@@ -42,7 +42,11 @@ const NAMED: &[(u8, &str)] = &[
     (111, "NumDivide"),
 ];
 
-fn name(vk: u8) -> Option<String> {
+pub fn allowed(vk: u8) -> bool {
+    matches!(vk,b'A'..=b'Z'|b'0'..=b'9'|96..=105|112..=122|124..=135)
+        || NAMED.iter().any(|(code, _)| *code == vk)
+}
+pub fn name(vk: u8) -> Option<String> {
     Some(match vk {
         b'A'..=b'Z' => char::from(vk).to_string(),
         b'0'..=b'9' => format!("Digit{}", vk - b'0'),
@@ -88,6 +92,12 @@ impl Hotkey {
                 return None;
             }
             modifiers |= bit;
+        }
+        Self::from_allowed(vk, modifiers)
+    }
+    pub fn from_allowed(vk: u8, modifiers: u8) -> Option<Self> {
+        if !allowed(vk) || modifiers > 7 {
+            return None;
         }
         let ctrl = modifiers & 1 != 0;
         let alt = modifiers & 2 != 0;

@@ -195,7 +195,6 @@ impl Status {
     pub fn config_busy(&self) -> bool {
         self.config_busy.load(Ordering::Acquire)
     }
-    #[cfg(test)]
     pub fn configuration(&self) -> (u64, Option<Arc<ValidatedConfig>>) {
         let state = self.state.lock().unwrap();
         (state.generation, state.applied.clone())
@@ -1104,10 +1103,14 @@ async fn listen(
             } else if dispatch.is_none() {
                 match receiver.try_recv(&mut buffer) {
                     Ok((n, peer)) => {
+                        let arrival = engine.admission.history().arrival();
                         progress = true;
                         status.received.fetch_add(1, Ordering::Relaxed);
                         match osc::decode(&buffer[..n]) {
                             Ok(message) => {
+                                if let Some(at) = arrival {
+                                    engine.admission.history().osc(at, peer, &buffer[..n]);
+                                }
                                 if debug && !config.config().http.enabled {
                                     log.record(
                                         "DEBUG",

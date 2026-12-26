@@ -1,5 +1,62 @@
 use super::*;
 
+#[test]
+fn invalidate_after_precheck_cannot_adopt_new_boundary() {
+    for mode in [Mode::Learn, Mode::Monitor] {
+        let p = Port::new(Default::default());
+        let mut c = Control::default();
+        let old = p.boundary.load(SeqCst);
+        assert!(p.valid(old));
+        let req = Request::Start {
+            mode,
+            generation: 7,
+            base: 0,
+            request_id: Uuid::new_v4(),
+            keys: false,
+            source: Source::All,
+            port: None,
+        };
+        p.invalidate();
+        let permit = p.exclusive.clone().try_acquire_owned().unwrap();
+        assert_eq!(
+            c.commit(&p, 7, req, Some(permit), Instant::now(), old).0,
+            503
+        );
+        assert!(!c.active() && p.exclusive.try_acquire().is_ok());
+        assert_eq!(p.snapshot()["mode"], "idle");
+        assert_eq!(p.snapshot()["starts_paused"], false);
+        p.barrier(1, true);
+        p.barrier(4, true);
+        p.barrier(2, true);
+        for flag in [1, 2, 4] {
+            assert!(!p.valid(p.boundary.load(SeqCst)));
+            p.barrier(flag, false);
+        }
+        assert!(p.valid(p.boundary.load(SeqCst)));
+        assert!(!p.valid(old));
+    }
+}
+#[test]
+fn public_status_contains_no_owner_data() {
+    for mode in [Mode::Learn, Mode::Monitor] {
+        let p = Port::new(Default::default());
+        let mut c = Control::default();
+        let token = start(&mut c, &p, Instant::now(), mode);
+        let s = p.snapshot();
+        assert_eq!(
+            s["mode"],
+            if mode == Mode::Learn {
+                "learn"
+            } else {
+                "monitor"
+            }
+        );
+        assert_eq!(s["starts_paused"], mode == Mode::Learn);
+        assert!(!s.to_string().contains(&token.to_string()));
+        assert_eq!(s.as_object().unwrap().len(), 5);
+    }
+}
+
 #[tokio::test]
 async fn cancelled_commands_and_busy_operations_cannot_take_ownership() {
     use futures_util::FutureExt;
@@ -13,6 +70,8 @@ async fn cancelled_commands_and_busy_operations_cannot_take_ownership() {
             base: 0,
             request_id: Uuid::new_v4(),
             keys: false,
+            source: Source::All,
+            port: None,
         })
     };
     let busy = p.exclusive.try_acquire().unwrap();
@@ -42,6 +101,8 @@ fn start(c: &mut Control, p: &Port, now: Instant, mode: Mode) -> Uuid {
         base: 0,
         request_id: Uuid::new_v4(),
         keys: true,
+        source: Source::All,
+        port: None,
     };
     let (code, v) = c.apply(p, 7, request, Some(permit), now);
     assert_eq!(code, 200);
@@ -138,6 +199,8 @@ fn stale_heartbeat_never_renews_and_lost_ack_cannot_reopen() {
             base,
             request_id: c.last_start.unwrap(),
             keys: false,
+            source: Source::All,
+            port: None,
         };
         assert_eq!(c.apply(&p, 7, request, None, t + TTL).0, 409);
     }

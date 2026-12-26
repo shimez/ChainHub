@@ -308,16 +308,33 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             WM_WTSSESSION_CHANGE => {
                 APP.with_borrow(|app| {
                     if let Some(a) = app {
-                        a.status.inputs.invalidate()
+                        let inputs = &a.status.inputs;
+                        match wp as u32 {
+                            WTS_SESSION_LOCK => inputs.barrier(1, true),
+                            WTS_SESSION_UNLOCK => inputs.barrier(1, false),
+                            WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT | WTS_SESSION_LOGOFF => {
+                                inputs.barrier(2, true)
+                            }
+                            WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_LOGON => {
+                                inputs.barrier(2, false)
+                            }
+                            _ => inputs.invalidate(),
+                        }
                     }
                 });
                 0
             }
             WM_POWERBROADCAST => {
-                if wp as u32 == PBT_APMSUSPEND {
+                if matches!(
+                    wp as u32,
+                    PBT_APMSUSPEND
+                        | PBT_APMRESUMEAUTOMATIC
+                        | PBT_APMRESUMECRITICAL
+                        | PBT_APMRESUMESUSPEND
+                ) {
                     APP.with_borrow(|app| {
                         if let Some(a) = app {
-                            a.status.inputs.invalidate()
+                            a.status.inputs.barrier(4, wp as u32 == PBT_APMSUSPEND)
                         }
                     });
                 }
@@ -474,6 +491,9 @@ unsafe fn run() -> io::Result<()> {
             web_error: None,
         }));
         let registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) != 0;
+        if !registered {
+            APP.with_borrow(|s| s.as_ref().unwrap().status.inputs.barrier(8, true));
+        }
         let handles = [worker.as_raw_handle(), target.fallback.as_raw_handle()];
         let mut msg = MSG::default();
         #[cfg(feature = "trial")]

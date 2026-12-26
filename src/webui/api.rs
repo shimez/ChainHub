@@ -340,7 +340,7 @@ async fn inputs(State(api): State<Api>, body: Bytes) -> Response {
             "Invalid session request",
         );
     };
-    let (code, data) = api.status.inputs.submit(request).await;
+    let (code, data) = api.status.inputs.dispatch(request, Some(&api.status)).await;
     respond(StatusCode::from_u16(code).unwrap(), data)
 }
 async fn status(State(api): State<Api>) -> Response {

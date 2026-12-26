@@ -25,8 +25,15 @@ use windows_sys::{
     core::w,
 };
 const UPDATE: u32 = WM_APP + 1;
+const SUBSCRIBE: u32 = WM_APP + 2;
+#[derive(Default)]
+struct Demand {
+    active: bool,
+    pending: Option<(u64, mpsc::Sender<bool>)>,
+}
 
 struct Shared {
+    demand: Mutex<Demand>,
     gate: Arc<Gate>,
     desired: Mutex<Option<Arc<Table>>>,
     thread: AtomicU32,
@@ -40,6 +47,7 @@ pub(super) struct Worker {
 impl Worker {
     pub fn start(gate: Arc<Gate>, hook_needed: bool) -> io::Result<(Self, mpsc::Receiver<bool>)> {
         let shared = Arc::new(Shared {
+            demand: Mutex::default(),
             gate,
             desired: Mutex::default(),
             thread: AtomicU32::new(0),
@@ -67,6 +75,28 @@ impl Worker {
             },
             rx,
         ))
+    }
+    pub fn monitoring(&self) -> bool {
+        self.shared.demand.lock().unwrap().active
+    }
+    fn signal(&self) {
+        let id = self.shared.thread.load(SeqCst);
+        if id == 0 || unsafe { PostThreadMessageW(id, SUBSCRIBE, 0, 0) } == 0 {
+            self.shared.gate.failed.store(true, SeqCst);
+        }
+    }
+    pub fn subscribe(&self, boundary: u64) -> mpsc::Receiver<bool> {
+        let (tx, rx) = mpsc::channel();
+        *self.shared.demand.lock().unwrap() = Demand {
+            active: true,
+            pending: Some((boundary, tx)),
+        };
+        self.signal();
+        rx
+    }
+    pub fn unsubscribe(&self) {
+        *self.shared.demand.lock().unwrap() = Demand::default();
+        self.signal();
     }
     pub fn finished(&self) -> bool {
         self.handle.as_ref().is_some_and(|h| h.is_finished())
@@ -110,6 +140,7 @@ fn release_needs_thread_exit_and_success() {
     let (exit, wait) = mpsc::channel();
     control.worker = Some(Worker {
         shared: Arc::new(Shared {
+            demand: Mutex::default(),
             gate: keyboard.gate.clone(),
             desired: Mutex::default(),
             thread: AtomicU32::new(0),
@@ -133,6 +164,7 @@ fn release_needs_thread_exit_and_success() {
 }
 
 struct Local {
+    keys: Option<super::monitor::Keys>,
     gate: Arc<Gate>,
     input: Option<(Arc<Table>, State)>,
     own: usize,
@@ -204,8 +236,18 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let Some(local) = slot else { return };
             let stamp = local.gate.inputs.admission.stamp();
             if k.flags & LLKHF_INJECTED != 0 && k.dwExtraInfo == local.own {
+                if k.flags & LLKHF_UP != 0
+                    && k.vkCode <= 255
+                    && let Some(keys) = &mut local.keys
+                {
+                    keys.own_up(k.vkCode as u8)
+                }
                 return;
             }
+            let arrival = local
+                .keys
+                .as_ref()
+                .and_then(|_| local.gate.inputs.admission.history().arrival());
             if k.vkCode <= 255 {
                 local
                     .gate
@@ -216,9 +258,6 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             if k.vkCode > 255 {
                 return;
             }
-            let Some((table, state)) = &mut local.input else {
-                return;
-            };
             let scan = (k.scanCode & 255) as usize;
             let event = Event {
                 vk: k.vkCode as u8,
@@ -230,6 +269,17 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 down: k.flags & LLKHF_UP == 0,
                 injected: k.flags & LLKHF_INJECTED != 0,
                 extra: k.dwExtraInfo,
+            };
+            if let Some(keys) = &mut local.keys {
+                let history = local.gate.inputs.admission.history();
+                if let Some(key) = keys.step(event)
+                    && let Some(at) = arrival
+                {
+                    history.key(at, key)
+                }
+            }
+            let Some((table, state)) = &mut local.input else {
+                return;
             };
             state.boundary(stamp);
             if let Some((index, id)) = state.step(table, event, local.own)
@@ -415,6 +465,7 @@ fn run(shared: &Shared, ready: mpsc::Sender<bool>, hook_needed: bool) -> bool {
             return UnregisterClassW(class, module) != 0;
         }
         LOCAL.set(Some(Local {
+            keys: None,
             gate: shared.gate.clone(),
             input: None,
             own: super::output::tag(),
@@ -431,9 +482,47 @@ fn run(shared: &Shared, ready: mpsc::Sender<bool>, hook_needed: bool) -> bool {
         if ready.send(ok).is_ok() && ok {
             let mut msg = MSG::default();
             while !shared.quit.load(SeqCst) && GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                if msg.hwnd.is_null() && msg.message == UPDATE {
+                if msg.hwnd.is_null() && msg.message == SUBSCRIBE {
+                    let (active, pending) = {
+                        let mut demand = shared.demand.lock().unwrap();
+                        (demand.active, demand.pending.take())
+                    };
+                    if let Some((boundary, ack)) = pending {
+                        let valid = || {
+                            shared.gate.inputs.valid(boundary)
+                                && shared.gate.ready()
+                                && !shared.quit.load(SeqCst)
+                                && LOCAL
+                                    .with_borrow(|s| s.as_ref().is_some_and(|l| l.session.ready()))
+                        };
+                        if !valid() || !available() {
+                            continue;
+                        }
+                        if h.is_null() {
+                            h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0)
+                        }
+                        if h.is_null() {
+                            continue;
+                        }
+                        let keys = super::monitor::Keys::new(|vk| GetAsyncKeyState(vk as i32) < 0);
+                        if valid() {
+                            LOCAL.with_borrow_mut(|s| s.as_mut().unwrap().keys = Some(keys));
+                            let _ = ack.send(true);
+                        }
+                    } else if !active {
+                        LOCAL.with_borrow_mut(|s| s.as_mut().unwrap().keys = None);
+                        if !h.is_null() && shared.desired.lock().unwrap().is_none() {
+                            if UnhookWindowsHookEx(h) != 0 {
+                                h = null_mut()
+                            } else {
+                                shared.gate.failed.store(true, SeqCst)
+                            }
+                        }
+                    }
+                } else if msg.hwnd.is_null() && msg.message == UPDATE {
                     if !shared.gate.fenced.load(SeqCst) {
-                        let need = shared.desired.lock().unwrap().is_some();
+                        let need = shared.desired.lock().unwrap().is_some()
+                            || shared.demand.lock().unwrap().active;
                         if need && h.is_null() {
                             h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook), module, 0);
                             if h.is_null() {
