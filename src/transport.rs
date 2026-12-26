@@ -57,6 +57,25 @@ impl Receiver {
     pub fn try_recv(&self, data: &mut [u8]) -> io::Result<(usize, std::net::SocketAddr)> {
         self.socket()?.try_recv_from(data)
     }
+    /// Probe the nonblocking socket itself, including data whose readiness
+    /// notification has not yet been delivered to the async runtime.
+    pub fn discard(&self, data: &mut [u8]) -> io::Result<()> {
+        use windows_sys::Win32::Networking::WinSock::{WSAGetLastError, recv};
+        let socket = self.socket()?;
+        // SAFETY: live socket and exclusive writable slice for the whole call.
+        if unsafe {
+            recv(
+                socket.as_raw_socket() as usize,
+                data.as_mut_ptr(),
+                data.len().min(i32::MAX as usize) as i32,
+                0,
+            )
+        } < 0
+        {
+            return Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }));
+        }
+        Ok(())
+    }
     pub fn new(settings: Receive) -> io::Result<Self> {
         let socket = bind(&settings)?;
         Ok(Self {

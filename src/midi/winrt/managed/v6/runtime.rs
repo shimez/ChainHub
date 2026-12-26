@@ -95,6 +95,12 @@ fn convert(e: Error) -> ApplyError {
     }
 }
 impl Midi {
+    pub fn management_changing(&self) -> bool {
+        self.management.changing()
+    }
+    pub fn admission(&self) -> crate::inputs::Admission {
+        self.h.admission.clone()
+    }
     pub fn new() -> Arc<Self> {
         let h = Shared::new();
         let (wake, completed) = h.edit(|s, _| {
@@ -522,7 +528,10 @@ impl Midi {
             s.stats.retain(|id, _| model.bindings.contains_key(id));
             s.settings = settings;
             s.refresh_cycles();
-            s.router = router;
+            s.router = router.map(|mut r| {
+                r.admission = self.admission();
+                r
+            });
             s.last_error = None;
             s.last_detail = None;
             true
@@ -580,7 +589,17 @@ impl State {
             .find(|l| l.reg.id == id && l.reg.key.direction == Output && self.current(l.stamp))
             .map(|l| l.stamp)
     }
+    #[cfg(test)]
     pub(in crate::midi::winrt::managed) fn receive(&mut self, stamp: Stamp, id: Uuid, msg: Short) {
+        self.receive_at(stamp, id, msg, 0)
+    }
+    pub(in crate::midi::winrt::managed) fn receive_at(
+        &mut self,
+        stamp: Stamp,
+        id: Uuid,
+        msg: Short,
+        epoch: u64,
+    ) {
         if !self.current(stamp)
             || !self.settings.enabled
             || self.leases[&stamp.serial].reg.id != id
@@ -594,7 +613,7 @@ impl State {
         }
         let mut matched = false;
         if let Some(router) = &mut self.router {
-            router.begin(id, stamp.serial as usize, msg);
+            router.begin_at(id, stamp.serial as usize, msg, epoch);
             while router.busy() {
                 if let Some((_, _, _, hit)) = router.advance() {
                     matched = hit;

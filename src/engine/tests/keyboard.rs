@@ -209,6 +209,29 @@ fn call_loop_ownership_stop_other_and_tray() {
     });
 }
 #[test]
+fn learn_keeps_hold_and_allows_the_original_run_to_release() {
+    for mode in [Retrigger::Ignore, Retrigger::Restart] {
+        let cfg = config(vec![(mode, vec![K(Down(4, 1)), wait(), K(Up(4))])]);
+        with_log(|log| {
+            let k = Keyboard::new();
+            let m = k.fake_output(0);
+            let mut e = Engine::new(&cfg);
+            e.keyboard = Some(k);
+            let id = cfg.config().chains[0].id();
+            e.request(id, input(3000), log);
+            settle(&mut e, log);
+            e.admission.transition();
+            e.request(id, input(1), log);
+            assert_eq!(e.next, 1);
+            assert_eq!(m.lock().unwrap().held, [162, 30]);
+            e.expire(e.deadline().unwrap(), log);
+            settle(&mut e, log);
+            assert!(m.lock().unwrap().held.is_empty());
+            assert_eq!(e.active_count(), 0);
+        });
+    }
+}
+#[test]
 fn restart_waits_ignore_preserves_release_does_not_stop() {
     for mode in [Retrigger::Restart, Retrigger::Ignore] {
         let cfg = config(vec![

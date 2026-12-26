@@ -121,6 +121,7 @@ impl Keyboard {
             && epoch & 1 != 0
         {
             self.gate.submit(Ticket {
+                stamp: self.gate.inputs.admission.stamp(),
                 generation: table.generation,
                 epoch,
                 index,
@@ -187,6 +188,22 @@ fn event(vk: u8, down: bool) -> Event {
         injected: false,
         extra: 0,
     }
+}
+#[test]
+fn learn_resume_requires_modifier_and_key_release() {
+    let table = Table::build(&fixture(&["ctrl"], json!([])), 1).unwrap();
+    let mut s = State::sync(&table, |_| false);
+    s.boundary(1);
+    s.step(&table, event(0xa2, true), 7);
+    assert!(s.step(&table, event(b'K', true), 7).is_some());
+    s.boundary(2);
+    assert!(s.step(&table, event(b'K', true), 7).is_none());
+    s.step(&table, event(b'K', false), 7);
+    assert!(s.step(&table, event(b'K', true), 7).is_none());
+    s.step(&table, event(b'K', false), 7);
+    s.step(&table, event(0xa2, false), 7);
+    s.step(&table, event(0xa2, true), 7);
+    assert!(s.step(&table, event(b'K', true), 7).is_some());
 }
 #[test]
 fn held_modifiers_repeats_sync_and_changed_vk() {
@@ -390,6 +407,7 @@ async fn queue_epoch_capture_and_engine_boundary() {
     keyboard.publish(1);
     let submit = || {
         keyboard.gate.submit(Ticket {
+            stamp: keyboard.gate.inputs.admission.stamp(),
             generation: 1,
             epoch: keyboard.gate.epoch.load(SeqCst),
             index: 0,
@@ -410,6 +428,14 @@ async fn queue_epoch_capture_and_engine_boundary() {
         keyboard.accept(t, 1, &cfg, &mut engine, &mut log);
     }
     assert_eq!(engine.active_count(), 0);
+    submit();
+    keyboard.gate.inputs.admission.transition();
+    submit();
+    keyboard.gate.inputs.admission.transition();
+    for _ in 0..2 {
+        keyboard.accept(rx.try_recv().unwrap(), 1, &cfg, &mut engine, &mut log);
+    }
+    assert_eq!(engine.sequence().1, 0);
     submit();
     keyboard.accept(rx.try_recv().unwrap(), 2, &cfg, &mut engine, &mut log);
     assert_eq!(engine.active_count(), 0);

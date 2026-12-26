@@ -293,6 +293,45 @@ fn product_route_matrix_fifo_and_retained_generation() {
             _ => vec![0x3c9f, 0x4c0, 0x13d8f, 0x13e8f],
         };
         assert_eq!(words, expected);
+        // A delayed slot still participates in match/filter, even when it
+        // arrives after both transitions. Exercise the same output FIFO.
+        let mut during = fixture(vec![usb(1, Input), usb(2, Output)]);
+        during.settings = valid.config().midi.clone();
+        during.router = crate::midi::Router::prepare(&valid).unwrap();
+        let admission = during.router.as_ref().unwrap().admission.clone();
+        let source = open(&mut during, 1);
+        let target = open(&mut during, 2);
+        admission.transition();
+        during.receive_at(source, id(1), hit, 1);
+        during.action(target, 7, msg(4), ZERO).unwrap();
+        admission.transition();
+        for (note, epoch) in [(61, 0), (62, 1)] {
+            during.receive_at(source, id(1), short(&[0x8f, note, 1]).unwrap(), epoch);
+        }
+        assert_eq!(
+            during.leases[&target.serial]
+                .fifo
+                .iter()
+                .map(|j| j.msg.packed())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let route = during.router.as_mut().unwrap();
+        assert!(matches!(route.step(|_| true), crate::midi::Step::Idle));
+        for epoch in [0, 1, 2, 2] {
+            route.begin_at(id(1), source.serial as usize, hit, epoch);
+            assert!(route.advance().unwrap().3);
+            route.dispatch(&during.wake);
+        }
+        admission.transition();
+        admission.transition();
+        for _ in 0..2 {
+            assert!(matches!(
+                route.step(|_| panic!()),
+                crate::midi::Step::Continue
+            ))
+        }
+        assert!(matches!(route.step(|_| true), crate::midi::Step::Idle));
         // Do not consume starts: even failed admission cannot change filtering.
         for _ in 0..=CAP {
             st.receive(input, id(1), hit);

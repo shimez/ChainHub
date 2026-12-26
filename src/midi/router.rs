@@ -9,6 +9,7 @@ use std::io;
 
 #[derive(Default)]
 struct Event {
+    epoch: u64,
     serial: usize,
     args: [i32; 3],
     len: usize,
@@ -23,6 +24,7 @@ struct Scan {
     index: usize,
 }
 pub struct Router {
+    pub(super) admission: crate::inputs::Admission,
     rules: HashMap<Key, Vec<(Filter, usize)>>,
     roots: Vec<ChainId>,
     scan: Option<Scan>,
@@ -96,6 +98,7 @@ impl Router {
             slots.push(event()?)
         }
         Ok(Some(Self {
+            admission: Default::default(),
             rules,
             roots,
             scan: None,
@@ -113,7 +116,11 @@ impl Router {
     pub(super) fn busy(&self) -> bool {
         self.scan.is_some()
     }
+    #[cfg(test)]
     pub(super) fn begin(&mut self, id: Uuid, serial: usize, msg: Short) {
+        self.begin_at(id, serial, msg, 0)
+    }
+    pub(super) fn begin_at(&mut self, id: Uuid, serial: usize, msg: Short, epoch: u64) {
         let [a, b] = msg.data.map(i32::from);
         let voice = match msg.status >> 4 {
             8 => Voice::NoteOff,
@@ -139,6 +146,7 @@ impl Router {
         ];
         e.len = voice.fields().len();
         e.serial = serial;
+        e.epoch = epoch;
         e.count = 0;
         e.cursor = 0;
         self.scan = Some(Scan {
@@ -179,6 +187,13 @@ impl Router {
         if e.count == 0 {
             return;
         }
+        // Forwarding has already consumed the match decision, including
+        // Filtered hits. Only discard the roots, never the raw MIDI word.
+        if !self.admission.accepts(e.epoch) {
+            e.bits.fill(0);
+            e.count = 0;
+            return;
+        }
         if self.waiting == CAP {
             self.lost += 1;
             self.roots_lost += e.count as u64;
@@ -201,7 +216,7 @@ impl Router {
             self.head = (self.head + 1) % CAP;
             self.waiting -= 1;
         }
-        if !live(e.serial) {
+        if !self.admission.accepts(e.epoch) || !live(e.serial) {
             e.bits.fill(0);
             e.count = 0;
             return Step::Continue;

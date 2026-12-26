@@ -26,12 +26,14 @@ const CAPACITY: usize = 32;
 const LEASE: Duration = Duration::from_secs(30);
 
 pub struct Ticket {
+    stamp: u64,
     generation: u64,
     epoch: u64,
     index: usize,
     id: TriggerId,
 }
 struct Gate {
+    inputs: Arc<crate::inputs::Port>,
     // Low bit: accepting. All other bits identify the admission epoch.
     epoch: AtomicU64,
     saturated: AtomicU64,
@@ -90,7 +92,14 @@ pub struct Keyboard {
     receiver: Mutex<Option<mpsc::Receiver<Ticket>>>,
 }
 impl Keyboard {
+    #[cfg(test)]
     pub fn new() -> Arc<Self> {
+        Self::with_inputs(Arc::new(crate::inputs::Port::new(Default::default())))
+    }
+    pub fn registering(&self) -> bool {
+        self.control.lock().unwrap().lease.is_some()
+    }
+    pub fn with_inputs(inputs: Arc<crate::inputs::Port>) -> Arc<Self> {
         let (tx, rx) = mpsc::channel(CAPACITY);
         Arc::new(Self {
             #[cfg(test)]
@@ -98,6 +107,7 @@ impl Keyboard {
             #[cfg(test)]
             deny_prepare: AtomicBool::new(false),
             gate: Arc::new(Gate {
+                inputs,
                 epoch: AtomicU64::new(0),
                 saturated: AtomicU64::new(0),
                 tx,
@@ -140,7 +150,10 @@ impl Keyboard {
         log: &mut Log,
     ) {
         let raw = config.config();
-        if t.generation != generation || t.epoch & 1 == 0 {
+        if !self.gate.inputs.admission.accepts(t.stamp)
+            || t.generation != generation
+            || t.epoch & 1 == 0
+        {
             return;
         }
         if let Some(row) = raw.triggers.get(t.index)

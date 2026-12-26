@@ -52,12 +52,20 @@ pub(super) struct Event {
 }
 
 pub(super) struct State {
+    stamp: u64,
     held: [bool; 256],
     scan: [u8; 512],
     sides: u8,
     waiting: u8,
 }
 impl State {
+    pub fn boundary(&mut self, stamp: u64) {
+        if self.stamp != stamp && stamp & 1 == 0 {
+            self.waiting |= self.sides;
+            self.sides = 0;
+        }
+        self.stamp = stamp;
+    }
     // During an applied-generation swap, an observed down must not turn into
     // a new edge merely because the asynchronous snapshot has not caught up.
     pub fn retain_pressed(&mut self, old: &Self, table: &Table) {
@@ -85,6 +93,7 @@ impl State {
             }
         }
         Self {
+            stamp: 0,
             held,
             scan: [0; 512],
             sides: 0,

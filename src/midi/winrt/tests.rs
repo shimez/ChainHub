@@ -198,6 +198,24 @@ fn concurrent_input_peak_includes_readers_before_publication() {
 }
 
 #[test]
+fn reserved_slots_keep_entry_epoch_across_both_edges() {
+    let (sink, rx) = Sink::new();
+    sink.capture(|| {
+        sink.admission.transition();
+        sink.capture(|| {
+            sink.admission.transition();
+            short(&[0x80, 60, 0])
+        });
+        short(&[0x90, 60, 100])
+    });
+    sink.capture(|| short(&[0xf8]));
+    for stamp in 0..3 {
+        let slot = rx.try_recv().unwrap();
+        assert_eq!(slot.2, stamp);
+        assert!(slot.finish(Duration::ZERO).is_ok());
+    }
+}
+#[test]
 fn overlapping_callbacks_and_read_failure_keep_wire_order() {
     let (sink, rx) = Sink::new();
     sink.capture(|| {

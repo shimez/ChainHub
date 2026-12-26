@@ -179,6 +179,23 @@ async fn c01_queued_osc_and_midi_candidates() {
             );
         }
     }
+    // One accepted root, one in the cursor, two waiting. Neither old suffix
+    // may restart the live root after Learn (including across Trial expiry).
+    at(-1);
+    let mut e = Engine::new(&cfg);
+    e.admission = m.admission();
+    g.input(0x01c0);
+    g.input(0x01c0);
+    candidate(&m, &mut e, &mut log);
+    assert_eq!(e.sequence().1, 1);
+    e.admission.transition();
+    at(0);
+    e.admission.transition();
+    for _ in 0..2 {
+        assert!(matches!(m.step(1), Step::Continue))
+    }
+    assert!(matches!(m.step(1), Step::Idle));
+    assert_eq!(e.sequence().1, 1);
     assert_eq!(m.snapshot()["trigger_lost"], 0);
     assert!(m.shutdown(Instant::now() + Duration::from_secs(2)).await);
     assert!(log.finish(Duration::from_secs(2)));

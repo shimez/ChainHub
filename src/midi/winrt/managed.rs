@@ -456,6 +456,7 @@ enum Exit {
 }
 
 struct Shared {
+    admission: crate::inputs::Admission,
     start: Instant,
     state: Mutex<State>,
     wake: Condvar,
@@ -463,6 +464,7 @@ struct Shared {
 impl Shared {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            admission: Default::default(),
             start: Instant::now(),
             state: Mutex::default(),
             wake: Condvar::new(),

@@ -373,7 +373,7 @@ impl Drop for Reservation {
 
 // The reader owns the permit until it publishes the outcome. Dequeuing (or
 // abandoning) an unfinished slot cannot make room while the reader is active.
-struct Slot(Receiver<(Reservation, Result<Short>)>, u64);
+struct Slot(Receiver<(Reservation, Result<Short>)>, u64, u64);
 
 #[cfg(test)]
 impl Slot {
@@ -389,6 +389,7 @@ impl Slot {
 // Reserve in callback entry order, before reading RawData. A later callback
 // can finish first without overtaking an earlier slot. No wait on the ABI side.
 struct Sink {
+    admission: crate::inputs::Admission,
     gate: Option<Arc<managed::Gate>>,
     queue: SyncSender<Slot>,
     capacity: Arc<InputSlots>,
@@ -401,6 +402,7 @@ impl Sink {
         (
             Self {
                 gate: None,
+                admission: Default::default(),
                 queue,
                 capacity: Arc::default(),
                 rejected: Default::default(),
@@ -410,6 +412,7 @@ impl Sink {
         )
     }
     fn capture(&self, read: impl FnOnce() -> Result<Short>) {
+        let stamp = self.admission.stamp();
         let entry = self.gate.as_ref().map(|g| g.enter());
         let generation = match &entry {
             Some(e) => match e.generation {
@@ -423,7 +426,7 @@ impl Sink {
             return;
         };
         let (complete, slot) = mpsc::sync_channel(1);
-        if self.queue.try_send(Slot(slot, generation)).is_err() {
+        if self.queue.try_send(Slot(slot, generation, stamp)).is_err() {
             self.lost.fetch_add(1, Ordering::Relaxed);
             return;
         }

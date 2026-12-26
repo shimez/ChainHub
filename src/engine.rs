@@ -129,6 +129,7 @@ pub struct Engine<'a> {
     obs: Option<Arc<obs::Client>>,
     pub midi: Option<Arc<Midi>>,
     pub keyboard: Option<Arc<crate::keyboard::Keyboard>>,
+    pub admission: crate::inputs::Admission,
     pending_midi: BTreeMap<(Instant, u64), Ticket>,
     settings: u64,
     wait_id: u64,
@@ -159,6 +160,7 @@ impl<'a> Engine<'a> {
             obs: None,
             midi: None,
             keyboard: None,
+            admission: Default::default(),
             pending_midi: BTreeMap::new(),
             settings: 0,
             wait_id: 0,
@@ -487,6 +489,9 @@ impl<'a> Engine<'a> {
             return;
         }
         // Only external roots pass here. Admission precedes even Restart cancellation.
+        if self.admission.stamp() & 1 != 0 {
+            return;
+        }
         #[cfg(feature = "trial")]
         if crate::trial::sample().remaining_ms == 0 {
             return;

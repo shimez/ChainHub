@@ -202,6 +202,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let k = unsafe { &*(l as *const KBDLLHOOKSTRUCT) };
         LOCAL.with_borrow_mut(|slot| {
             let Some(local) = slot else { return };
+            let stamp = local.gate.inputs.admission.stamp();
             if k.flags & LLKHF_INJECTED != 0 && k.dwExtraInfo == local.own {
                 return;
             }
@@ -230,10 +231,13 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 injected: k.flags & LLKHF_INJECTED != 0,
                 extra: k.dwExtraInfo,
             };
+            state.boundary(stamp);
             if let Some((index, id)) = state.step(table, event, local.own)
+                && stamp & 1 == 0
                 && epoch & 1 != 0
             {
                 local.gate.submit(Ticket {
+                    stamp,
                     generation: table.generation,
                     epoch,
                     index,
@@ -254,6 +258,7 @@ unsafe extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 return false;
             }
             local.gate.close();
+            local.gate.inputs.invalidate();
             local.input = None;
             let ready = local.session.ready();
             if local.gate.session(ready) {

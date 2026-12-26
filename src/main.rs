@@ -2,6 +2,7 @@
 
 mod core;
 mod engine;
+mod inputs;
 mod keyboard;
 mod logging;
 mod menu;
@@ -23,6 +24,7 @@ use windows_sys::{
         Foundation::*,
         System::{
             LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::*,
             Threading::{CreateEventW, CreateMutexW, SetEvent},
         },
         UI::{Shell::*, WindowsAndMessaging::*},
@@ -303,10 +305,25 @@ unsafe fn show_menu(hwnd: HWND) {
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            #[cfg(feature = "trial")]
+            WM_WTSSESSION_CHANGE => {
+                APP.with_borrow(|app| {
+                    if let Some(a) = app {
+                        a.status.inputs.invalidate()
+                    }
+                });
+                0
+            }
             WM_POWERBROADCAST => {
+                if wp as u32 == PBT_APMSUSPEND {
+                    APP.with_borrow(|app| {
+                        if let Some(a) = app {
+                            a.status.inputs.invalidate()
+                        }
+                    });
+                }
                 // A sent broadcast can be dispatched inside the wait. Queue a
                 // wake so the loop resamples interrupt time even without input.
+                #[cfg(feature = "trial")]
                 PostMessageW(hwnd, WM_NULL, 0, 0);
                 1
             }
@@ -456,6 +473,7 @@ unsafe fn run() -> io::Result<()> {
             web: None,
             web_error: None,
         }));
+        let registered = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) != 0;
         let handles = [worker.as_raw_handle(), target.fallback.as_raw_handle()];
         let mut msg = MSG::default();
         #[cfg(feature = "trial")]
@@ -497,6 +515,9 @@ unsafe fn run() -> io::Result<()> {
             }
         };
         target.detach();
+        if registered {
+            WTSUnRegisterSessionNotification(hwnd);
+        }
         if let Some(server) = APP.take().and_then(|app| app.web) {
             server.shutdown();
         }

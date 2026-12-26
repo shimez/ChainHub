@@ -17,6 +17,7 @@ use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
 const VALIDATE: &str = "/api/config/validate";
+const INPUTS: &str = "/api/inputs/session";
 const APPLY: &str = "/api/config/apply";
 const REAPPLY: &str = "/api/config/reapply";
 const CAPTURE: &str = "/api/keyboard/capture";
@@ -99,6 +100,7 @@ pub(super) fn takes_body(path: &str) -> bool {
     matches!(
         path,
         VALIDATE
+            | INPUTS
             | APPLY
             | REAPPLY
             | CAPTURE
@@ -148,6 +150,7 @@ impl Api {
     pub(super) fn routes(self) -> Router {
         Router::new()
             .route("/api/status", get(status))
+            .route(INPUTS, post(inputs).layer(DefaultBodyLimit::max(4096)))
             .route(
                 HTTP_PROBE,
                 post(http_probe).layer(DefaultBodyLimit::max(512)),
@@ -220,6 +223,9 @@ impl Api {
         // until consumed, including a published but unapplied save.
         let Ok(_permit) = self.updates.try_acquire() else {
             return failure(StatusCode::CONFLICT, "busy", "Configuration busy");
+        };
+        let Ok(_exclusive) = self.status.inputs.exclusive.try_acquire() else {
+            return input_busy();
         };
         let saving = json.is_some();
         let (reply, result) = oneshot::channel();
@@ -323,8 +329,23 @@ async fn http_probe(
         json!({"connected":result.is_ok(),"reason":result.err().map(|e|format!("{e:?}"))}),
     )
 }
+fn input_busy() -> Response {
+    failure(StatusCode::CONFLICT, "busy", "Input session busy")
+}
+async fn inputs(State(api): State<Api>, body: Bytes) -> Response {
+    let Ok(request) = serde_json::from_slice(&body) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "request",
+            "Invalid session request",
+        );
+    };
+    let (code, data) = api.status.inputs.submit(request).await;
+    respond(StatusCode::from_u16(code).unwrap(), data)
+}
 async fn status(State(api): State<Api>) -> Response {
     let mut result = json!(api.status.snapshot());
+    result["inputs"] = api.status.inputs.snapshot();
     result["version"] = json!(env!("CARGO_PKG_VERSION"));
     result["revision"] = json!(crate::REVISION);
     result["head"] = json!(env!("CHAINHUB_HEAD"));
@@ -386,6 +407,9 @@ async fn capture(
     let keyboard = &api.status.keyboard;
     match serde_json::from_slice(&body) {
         Ok(Capture::Begin { generation }) => {
+            let Ok(_exclusive) = api.status.inputs.exclusive.try_acquire() else {
+                return input_busy();
+            };
             if !api.status.config_busy()
                 && let Some(token) = keyboard.begin(generation)
             {
@@ -414,7 +438,16 @@ async fn capture(
 
 async fn inspect_v6(api: Api, path: &'static str, body: Bytes, cap: Capability) -> Response {
     let start = std::time::Instant::now();
+    let permit = if path == "midi/connect" {
+        let Ok(p) = api.status.inputs.exclusive.clone().try_acquire_owned() else {
+            return input_busy();
+        };
+        Some(p)
+    } else {
+        None
+    };
     api.inspect(move |api| {
+        let _permit = permit;
         if path != "config"
             && serde_json::from_slice::<serde_json::Value>(&body)
                 .ok()
@@ -435,6 +468,14 @@ async fn inspect_v6(api: Api, path: &'static str, body: Bytes, cap: Capability) 
     .await
 }
 async fn management(State(api): State<Api>, uri: axum::http::Uri, body: Bytes) -> Response {
+    let _permit = if matches!(uri.path(), CREATE | REMOVE) {
+        let Ok(p) = api.status.inputs.exclusive.try_acquire() else {
+            return input_busy();
+        };
+        Some(p)
+    } else {
+        None
+    };
     let (code, data) = api.status.midi.loopback(uri.path(), uri.query(), &body);
     respond(StatusCode::from_u16(code).unwrap(), data)
 }

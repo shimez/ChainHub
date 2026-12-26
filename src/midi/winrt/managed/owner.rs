@@ -173,7 +173,7 @@ pub(super) fn input(h: &Shared, s: Serial, rx: Receiver<Slot>, route: Route) -> 
                     drop(guard);
                     h.edit(|st, _| {
                         if st.live {
-                            st.receive(stamp, id, msg)
+                            st.receive_at(stamp, id, msg, slot.2)
                         } else {
                             let (matches, forward) = route(id, msg);
                             st.route(stamp, msg, matches, forward);
@@ -267,6 +267,7 @@ fn session(h: &Shared, s: Serial, route: Route) -> Result<Exit> {
         match &port {
             Port::Input(_) => {
                 let (mut sink, rx) = Sink::new();
+                sink.admission = h.admission.clone();
                 h.edit(|st, _| st.leases.get_mut(&s).unwrap().attach_input(&mut sink));
                 token = Some(port.subscribe(sink)?);
                 if h.edit(|st, t| st.ready(s, t)) {

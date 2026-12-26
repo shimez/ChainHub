@@ -118,6 +118,7 @@ pub struct MenuStatus {
 }
 
 pub struct Status {
+    pub inputs: Arc<crate::inputs::Port>,
     pub http: Arc<chainhub::config::http::Pool>,
     pub keyboard: Arc<crate::keyboard::Keyboard>,
     pub midi: Arc<crate::midi::Midi>,
@@ -132,9 +133,12 @@ pub struct Status {
 }
 impl Status {
     pub fn new(notify: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
+        let midi = crate::midi::Midi::new();
+        let inputs = Arc::new(crate::inputs::Port::new(midi.admission()));
         Arc::new(Self {
-            keyboard: crate::keyboard::Keyboard::new(),
-            midi: crate::midi::Midi::new(),
+            keyboard: crate::keyboard::Keyboard::with_inputs(inputs.clone()),
+            inputs,
+            midi,
             http: Arc::default(),
             config_busy: AtomicBool::new(false),
             state: Mutex::new(State {
@@ -445,6 +449,7 @@ pub(super) async fn run_in(
             tokio::select! {biased;
                 _=stop.changed()=>break,
                 Some(())=halt.recv()=>{},
+                _=status.inputs.wake.notified()=>status.inputs.offline(),
                 Some(event)=lifecycle.diagnostics.recv()=>obs_event(event,&mut log),
                 Some(event)=lifecycle.midi_rx.recv()=>log.record("WARN","midi",event),
                 Some(op)=lifecycle.reload.recv()=>lifecycle.prepare(status,false,op),
@@ -543,6 +548,7 @@ enum Work {
     ),
 }
 struct Lifecycle {
+    inputs: crate::inputs::Control,
     http: Arc<chainhub::config::http::Pool>,
     keyboard: Option<mpsc::Receiver<crate::keyboard::Ticket>>,
     router: Option<crate::midi::Router>,
@@ -569,6 +575,7 @@ impl Lifecycle {
         let (tx, rx) = mpsc::channel(1);
         let (events, diagnostics) = mpsc::channel(8);
         Self {
+            inputs: Default::default(),
             keyboard: None,
             http: Arc::default(),
             router: None,
@@ -593,7 +600,11 @@ impl Lifecycle {
         }
     }
     fn prepare(&mut self, status: &Status, initial: bool, op: Request) {
-        if status.config_busy() {
+        if matches!(op, Request::Reload) {
+            status.inputs.invalidate();
+            self.inputs.close(&status.inputs);
+        }
+        if status.config_busy() || self.inputs.active() {
             match op {
                 Request::Save { reply, .. } => {
                     let _ = reply.send(Err(io::Error::other("busy")));
@@ -874,6 +885,7 @@ impl Lifecycle {
 }
 
 struct Dispatch<'a> {
+    stamp: u64,
     indices: std::slice::Iter<'a, usize>,
     input: Rc<[Value]>,
     seen: HashSet<ChainId>,
@@ -893,6 +905,7 @@ pub(crate) fn dispatch_test_datagram(
 impl<'a> Dispatch<'a> {
     fn new(config: &'a ValidatedConfig, message: osc::Message) -> Self {
         Self {
+            stamp: 0,
             indices: config.candidate_indices(&message.address).iter(),
             input: message.arguments.into(),
             seen: HashSet::new(),
@@ -902,6 +915,9 @@ impl<'a> Dispatch<'a> {
     }
     // Return true only when the next datagram may be read.
     fn step(&mut self, config: &ValidatedConfig, engine: &mut Engine<'_>, log: &mut Log) -> bool {
+        if !engine.admission.accepts(self.stamp) {
+            return true;
+        }
         if !self.scanned {
             if let Some(&i) = self.indices.next() {
                 let trigger = &config.config().triggers[i];
@@ -947,6 +963,7 @@ async fn listen(
     let debug = config.config().log_mode == LogMode::Debug;
     let mut buffer = vec![0; 65536];
     let mut engine = Engine::resume(config, sequence.0, sequence.1);
+    engine.admission = status.inputs.admission.clone();
     engine.attach_obs(lifecycle.obs.clone(), lifecycle.generation);
     if config.config().http.enabled {
         engine.http = Some(lifecycle.http.clone())
@@ -1036,7 +1053,7 @@ async fn listen(
                 engine.cancel_key_waits(log);
                 status.keyboard.switch_failed();
             }
-            let mut progress = false;
+            let mut progress = lifecycle.inputs.service(status, lifecycle.generation);
             if has_output {
                 status.keyboard.service_output();
                 #[cfg(feature = "trial")]
@@ -1044,7 +1061,7 @@ async fn listen(
                     status.keyboard.expire_output();
                     key_expiry = None;
                 }
-                progress = engine.poll_keys(log);
+                progress |= engine.poll_keys(log);
             }
             if let Some(rx) = &mut lifecycle.keyboard
                 && let Ok(ticket) = rx.try_recv()
@@ -1076,7 +1093,15 @@ async fn listen(
             if engine.http.is_some() {
                 progress |= engine.poll_http(log);
             }
-            if dispatch.is_none() {
+            if lifecycle.inputs.retrying() {
+                dispatch = None;
+            } else if lifecycle.inputs.draining {
+                dispatch = None;
+                lifecycle
+                    .inputs
+                    .drain(&status.inputs, || receiver.discard(&mut buffer));
+                progress = true;
+            } else if dispatch.is_none() {
                 match receiver.try_recv(&mut buffer) {
                     Ok((n, peer)) => {
                         progress = true;
@@ -1093,7 +1118,9 @@ async fn listen(
                                         ),
                                     )
                                 }
-                                dispatch = Some(Dispatch::new(config, message));
+                                let mut cursor = Dispatch::new(config, message);
+                                cursor.stamp = engine.admission.stamp();
+                                dispatch = Some(cursor);
                             }
                             Err(e) => {
                                 status.invalid.fetch_add(1, Ordering::Relaxed);
@@ -1176,6 +1203,7 @@ async fn listen(
                     .deadline()
                     .into_iter()
                     .chain(engine.http_deadline())
+                    .chain(lifecycle.inputs.deadline())
                     .chain(if has_output {
                         status.keyboard.reset_deadline()
                     } else {
@@ -1194,13 +1222,14 @@ async fn listen(
                     // Wake only: leave all tickets in the bounded FIFO until
                     // stop and configuration barriers have been serviced.
                     _=status.keyboard.notified()=>{},
+                    _=status.inputs.wake.notified()=>{},
                     Some(event)=lifecycle.diagnostics.recv()=>obs_event(event,log),
                     Some(event)=lifecycle.midi_rx.recv()=>log.record("WARN","midi",event),
                     _=status.midi.wake.notified(),if config.config().midi.enabled=>midi_pending=true,
                     done=engine.next_obs(),if observing=>terminal=Some(done),
                     _=status.midi.completed.notified()=>completing=true,
                     _=lifecycle.http.changed.notified(),if engine.http.is_some()=>{},
-                    result=receiver.readable()=>if let Err(e)=result{break 'service Err(e)},
+                    result=receiver.readable(),if !lifecycle.inputs.draining=>if let Err(e)=result{break 'service Err(e)},
                     _=async{tokio::time::sleep_until(deadline.unwrap().into()).await},if deadline.is_some()=>{},
                     result=sender.writable(),if writing=>if let Err(e)=result{engine.writable(|_,_|Err(e),log)},
                 }
@@ -1211,6 +1240,11 @@ async fn listen(
         }
         tokio::task::yield_now().await;
     };
+    if result.is_err() {
+        lifecycle.inputs.failed(&status.inputs)
+    } else {
+        lifecycle.inputs.close(&status.inputs)
+    }
     engine.invalidate_http(log);
     status.keyboard.close();
     if !matches!(&result, Ok(Some(_))) {
@@ -1515,6 +1549,32 @@ mod tests {
         let sid = stopper.id();
         raw.chains.push(stopper);
         let cfg = raw.validate().unwrap();
+        // Learn, unlike Stop, invalidates the unaccepted suffix of a datagram.
+        for steps in [0, 1, 5, 6] {
+            let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+            let mut log = Log::open(folder.clone(), |_| {}).unwrap();
+            let mut engine = Engine::new(&cfg);
+            let mut cursor = Dispatch::new(
+                &cfg,
+                osc::Message {
+                    address: "/go".into(),
+                    arguments: vec![],
+                },
+            );
+            for _ in 0..steps {
+                assert!(!cursor.step(&cfg, &mut engine, &mut log))
+            }
+            let before = (engine.sequence(), engine.counts());
+            engine.admission.transition();
+            engine.request(sid, Rc::from([]), &mut log);
+            engine.admission.transition();
+            assert!(cursor.step(&cfg, &mut engine, &mut log));
+            assert_eq!((engine.sequence(), engine.counts()), before);
+            assert!(log.finish(Duration::from_secs(1)));
+            if folder.exists() {
+                std::fs::remove_dir_all(folder).unwrap();
+            }
+        }
         for reason in ["exit", "reload"] {
             for steps in [1, 5, 6] {
                 let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
