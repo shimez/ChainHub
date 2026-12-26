@@ -115,6 +115,10 @@ let bindings = [];
 function field(obj, key, label, options, compact = false, number = "") {
   const id = bindings.push({obj,key}) - 1;
   const attrs = `data-key="${key}" data-field="${id}" aria-label="${label}"`;
+  // A single-line input would silently strip line breaks from learned OSC text.
+  if(tab==="triggers"&&(key==="address"||key==="value"&&obj.type==="String")&&/[\r\n]/.test(obj[key])){
+    return `<label>${compact?"":label}<textarea class="osc-lines" ${attrs} spellcheck="false">\n${esc(obj[key])}</textarea></label>`;
+  }
   if (typeof obj[key] === "boolean") return `<label class="choice"><input type="checkbox" ${attrs} ${obj[key] ? "checked" : ""}>${label}</label>`;
   const control = options
     ? `<select ${attrs}>${options.map(option => {
@@ -169,7 +173,7 @@ function sidebar() {
         : `${item.enabled ? tr("sidebar.enabled") : tr("sidebar.disabled")} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`).join("")}
     ${draft[tab].length ? button("new",chains ? tr("sidebar.addChain") : tr("sidebar.addTrigger"),"plus","add") : `<small>${htmlText("sidebar.empty")}</small>`}
     ${chains&&draft.chains.length?importButton():""}
-    ${!chains?`<div class="input-links">${button("learn",tr("im.learn"),"input",draft[tab].length?"":"primary",!!unresolved)}
+    ${!chains?`<div class="input-links">${draft.chains.length?button("learn",tr("im.learn"),"input",draft[tab].length?"":"primary",!!unresolved):""}
     ${button("monitor","Input Monitor","diagnostics","plain")}</div>`:""}</aside>`;
 }
 const importButton=()=>button("import",tr("file.import"),"import","plain file-import");
@@ -2139,7 +2143,7 @@ const inputs=inputTools({
     draft.triggers.push(item);
     navigate("triggers",item.id);
     const similar=draft.triggers.filter(t=>t!==item&&t.kind===item.kind&&(
-      t.kind==="OSC"?t.address===item.address:t.kind==="Keyboard"?Keyboard.combination(t)===Keyboard.combination(item):
+      t.kind==="OSC"?oscOverlap(t,item):t.kind==="Keyboard"?Keyboard.combination(t)===Keyboard.combination(item):
       t.input===item.input&&t.message===item.message&&Object.entries(item.conditions).every(([k,c])=>{
         const other=t.conditions[k];
         return c.op==="any"||other.op==="any"||(other.op==="exact"?+other.value===+c.value:+other.min<=+c.value&&+c.value<=+other.max);
@@ -2147,6 +2151,17 @@ const inputs=inputTools({
     notice(()=>tr("im.draft")+(similar.length?" "+tr("im.overlap",{name:display(similar[0])}):""));
   }
 });
+function oscOverlap(t,item){
+  if(t.address!==item.address)return false;
+  if(t.mode==="Address Only")return true;
+  return t.args.length===item.args.length&&t.args.every(({type,value},i)=>{
+    const other=item.args[i];
+    if(type!==other.type)return false;
+    if(type==="Float32")return Math.fround(value)===Math.fround(other.value);
+    if(type==="Int32")return Number(value)===Number(other.value);
+    return value===other.value;
+  });
+}
 const selectLayout=mount(icon,()=>busy||dragging||signInBusy||pairTask||OBS.probing()||Keyboard.capturing(),redraw);
 staticLabels();
 $("#status").textContent=tr("header.loading");

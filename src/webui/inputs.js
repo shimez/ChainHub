@@ -1,5 +1,5 @@
-import {tr,escapeText as esc} from "./i18n.js";
-import {httpApi as api,trigger,midiMatch,voices} from "./config.js";
+import {tr,locale,escapeText as esc} from "./i18n.js";
+import {httpApi as api,trigger,midiMatch,voices,readValue} from "./config.js";
 import {keys,modifiers,reserved} from "./keyboard.js";
 
 const t=(key,args)=>tr(`im.${key}`,args);
@@ -18,7 +18,8 @@ const keyText=r=>[...["Ctrl","Alt","Shift","Win"].filter((_,i)=>r.modifiers&(1<<
 function message(r,learn){
   if(r.kind==="keyboard")return keyText(r)+(learn?"":r.down?" ↓":" ↑");
   if(r.kind==="osc"){
-    const args=learn?["Address Only",`${r.types??""} (${r.types?.length??0})`]:r.arguments?.map(a=>`${a.type} ${JSON.stringify(a.value)}`);
+    const args=r.arguments?.map(a=>`${learn?readValue(a).type:a.type} ${JSON.stringify(a.value)}`);
+    if(learn&&!args?.length)return `${r.address} · ()`;
     return [r.address,...args??[],r.truncated?t("short"):""].filter(Boolean).join(" · ");
   }
   if(r.message==="system")return "System · "+r.bytes.map(n=>n.toString(16).toUpperCase().padStart(2,"0")).join(" ");
@@ -30,8 +31,17 @@ function message(r,learn){
 }
 export function learned(c){
   const item={id:crypto.randomUUID(),name:tr("name.trigger"),target:"",enabled:false,kind:names[c.kind]};
-  if(c.kind==="osc"&&c.address?.startsWith("/"))
-    return {...trigger(item.id,item.name,c.address,"",false),mode:"Address Only",args:[]};
+  if(c.kind==="osc"&&c.address?.startsWith("/")&&!c.truncated&&Array.isArray(c.arguments)){
+    const args=c.arguments.map(a=>{
+      const v=a.value;
+      if(!(a.type==="int32"&&Number.isInteger(v)&&v>=-2147483648&&v<=2147483647||
+          a.type==="float32"&&Number.isFinite(v)&&Number.isFinite(Math.fround(v))||
+          a.type==="string"&&typeof v==="string"&&!v.includes("\0")||
+          a.type==="bool"&&typeof v==="boolean"))throw Error();
+      return readValue(a);
+    });
+    return {...trigger(item.id,item.name,c.address,"",false),mode:"Exact Match",args};
+  }
   if(c.kind==="keyboard"){
     const m=mods(c.modifiers);
     if(keys.includes(c.key)&&c.modifiers>=0&&c.modifiers<8&&!reserved(c.key,m))return {...item,key:c.key,modifiers:m};
@@ -94,12 +104,21 @@ export function inputTools({icon,context,insert,updateBar,notice}){
       ${Object.entries(names).map(([v,n])=>`<option value="${v}">${n}</option>`).join("")}</select></label>
       <label>${t("port")}<select data-im="port"><option value="">${t("ports")}</option>
       ${ports().map((p,i)=>`<option value="${esc(p.id)}">${i+1}. ${esc(safe(p.name))}</option>`).join("")}</select></label></div>
-      <label class="choice"><input type="checkbox" data-im="keys">${t("keys")} <strong data-im="countdown"></strong></label>
+      <label class="choice"><input type="checkbox" data-im="keys">${t("keys")} <strong data-im="countdown"></strong></label>`;
+  }
+  function scope(){
+    return `
       <p class="im-scope" data-im="scope" hidden>${t("scope")}</p>`;
+  }
+  function target(s){
+    const types=s.type==="all"?["OSC","MIDI",...(s.keyEnd?["Keyboard"]:[])]:[names[s.type]];
+    const name=s.port?ports().find(p=>p.id===s.port)?.name:t("ports");
+    const port=types.includes("MIDI")?(locale==="ja"?`（${name}）`:` (${name})`):"";
+    return t("target",{types:types.join(" / "),port});
   }
   function markup(){
     return `<section class="im" id="input-monitor"><div class="row"><h2>${icon("diagnostics")}Input Monitor</h2>
-      <strong class="push" role="status" data-im="state"></strong></div>${fields(false)}
+      <strong class="push" role="status" data-im="state"></strong></div>${fields(false)}${scope()}
       <div class="row">${btn("start","start","input","primary")}${btn("end","end","stop")}${btn("pause","pause","wait")}
       ${btn("clear","clear","delete")}${btn("copy","copy","duplicate")}<small class="push" data-im="stats"></small></div>
       <p class="hint" role="status" data-im="feedback"></p>
@@ -135,9 +154,10 @@ export function inputTools({icon,context,insert,updateBar,notice}){
     bind(root);paint(root);
   }
   function learn(){
-    if(owner||context().blocked)return;
+    if(owner||context().blocked||!context().draft.chains.length)return;
     dialog.innerHTML=`<div class="row"><h2 id="im-title">${icon("input")}${t("learn")}</h2><strong class="push" data-im="timer"></strong></div>
-      <p class="im-warning">${t("warning")}</p>${fields(true)}
+      <p class="im-warning">${t("warning")}</p><div data-im="options">${fields(true)}</div>
+      <p class="hint im-target" data-im="target" hidden></p>${scope()}
       <strong data-im="state" role="status"></strong><div class="im-events" data-im="rows"></div>
       <small data-im="stats"></small><p class="hint" data-im="feedback"></p>
       <div class="row rule">${btn("cancel","ended","close")}${btn("retry","retry","refresh")}
@@ -202,6 +222,10 @@ export function inputTools({icon,context,insert,updateBar,notice}){
     const s=owner,learn=root===dialog,live=s?.phase==="live",items=live?s.rows.filter(r=>visible(r,s)):[];
     options(root);
     if(learn){
+      const started=!!s?.lease;
+      el(root,"options").hidden=started;
+      el(root,"target").hidden=!started;
+      if(started)el(root,"target").textContent=safe(target(s));
       el(root,"detect").hidden=!!s;
       el(root,"use").hidden=el(root,"retry").hidden=!s;
       el(root,"use").disabled=!live||!items.some(r=>r.id===s.selected);
@@ -227,13 +251,19 @@ export function inputTools({icon,context,insert,updateBar,notice}){
   }
   function prune(s){
     const n=now(),before=s.rows.length;
-    if(s.keyEnd&&s.keyEnd<=n){
+    const expired=s.keyEnd>0&&s.keyEnd<=n;
+    if(expired){
       s.keyEnd=0;el(s.root,"keys").checked=false;
       el(s.root,"scope").hidden=true;
+      if(!s.learn&&s.type==="keyboard"){
+        s.type="all";
+        el(s.root,"type").value=s.type;
+      }
+      options(s.root);
     }
     s.rows=s.rows.filter(r=>r.expires>n&&(r.kind!=="keyboard"||s.keyEnd>n));
     if(s.learn&&s.selected==null)s.selected=s.rows[0]?.id;
-    return before!==s.rows.length;
+    return expired||before!==s.rows.length;
   }
   function tick(s){
     if(!current(s))return;
@@ -248,6 +278,7 @@ export function inputTools({icon,context,insert,updateBar,notice}){
   async function start(root){
     if(owner||document.hidden)return;
     const learn=root===dialog,keys=el(root,"keys").checked;
+    if(learn&&(context().blocked||!context().draft.chains.length))return leave();
     const s=owner={root,learn,phase:"prepare",type:el(root,"type").value,port:el(root,"port").disabled?"":el(root,"port").value,
       rows:[],number:0,cursor:0,epoch:0,...context()};
     el(root,"feedback").textContent="";
@@ -367,7 +398,7 @@ export function inputTools({icon,context,insert,updateBar,notice}){
       if(!current(s))return;
       if(latest.base!==x.inputs.base||latest.active||latest.starts_paused||latest.osc!=="ready")throw Error();
       const ctx=context();
-      if(ctx.blocked||ctx.base!==s.base||ctx.draft!==s.draft||now()>=s.deadline||now()>=s.ttl)throw Error();
+      if(ctx.blocked||!ctx.draft.chains.length||ctx.base!==s.base||ctx.draft!==s.draft||now()>=s.deadline||now()>=s.ttl)throw Error();
       if(midi){
         const device=m=>m.inputs.find(i=>i.id===midi.port);
         const edited=ctx.draft.settings.midi;

@@ -15,6 +15,7 @@
   "im.left": "{seconds}s left",
   "im.start": "Start monitoring",
   "im.detect": "Start detection",
+  "im.target": "Detecting: {types}{port}",
   "im.end": "End",
   "im.pause": "Pause",
   "im.resume": "Resume",

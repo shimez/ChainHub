@@ -3,13 +3,23 @@ import assert from "node:assert/strict";
 import {learned} from "../src/webui/inputs.js";
 import {voices} from "../src/webui/config.js";
 
-test("Learn uses only the address and never an incoming OSC value",()=>{
-  const row=learned({kind:"osc",address:"/sample",arguments:[123]});
-  assert.equal(row.mode,"Address Only");
+test("Learn preserves the entire typed OSC condition in order",()=>{
+  const args=[["int32",-2147483648],["float32",-0],["string","x\n<y>"],["bool",false],["bool",true]];
+  const row=learned({kind:"osc",address:"/sample",arguments:args.map(([type,value])=>({type,value}))});
+  assert.equal(row.mode,"Exact Match");
   assert.equal(row.enabled,false);
   assert.equal(row.target,"");
-  assert.deepEqual(row.args,[]);
+  assert.deepEqual(row.args.map(v=>[v.type,v.value]),[["Int32","-2147483648"],["Float32","-0"],["String","x\n<y>"],["Bool","False"],["Bool","True"]]);
   assert.equal(row.address,"/sample");
+});
+test("A complete empty OSC argument list is distinct from missing or unsupported data",()=>{
+  const osc={kind:"osc",address:"/empty"};
+  const empty=learned({...osc,arguments:[]});
+  assert.equal(empty.mode,"Exact Match");
+  assert.deepEqual(empty.args,[]);
+  for(const extra of [{},{arguments:null},{arguments:[],truncated:true},...[
+    ["blob","data"],["int32",2147483648],["float32",Infinity],["string","x\0y"],["bool",1]
+  ].map(([type,value])=>({arguments:[{type,value}]}))])assert.throws(()=>learned({...osc,...extra}));
 });
 test("Learn fixes MIDI channel and note or controller only",()=>{
   for(const message of Object.keys(voices)){

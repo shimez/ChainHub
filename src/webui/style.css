@@ -140,6 +140,7 @@ section .add { position:relative }
 .args { display:flex; align-items:center; gap:8px; margin:10px 0; flex-wrap:wrap }
 .args label { flex:1 1 92px }
 .args input,.args select { margin:0 }
+.osc-lines { display:block; width:100%; resize:vertical; padding:8px 10px; font:inherit; font-size:14px; color:var(--text); background:var(--field); border:1px solid var(--line); border-radius:8px }
 .args .number { width:17px }
 .arg-moves { display:flex; margin-left:auto; border-right:1px solid var(--line); padding-right:5px }
 .arg-moves .plain { padding:5px }
@@ -485,6 +486,7 @@ main.wrap{padding-bottom:var(--bar-height,155px)}
 .im-head { position:sticky; top:0; background:var(--field); font-size:13px }
 .im [data-im=rows]:not(:has(>*)) { padding:30px 12px; text-align:center; color:var(--muted) }
 .im-learn { width:min(660px,94%); max-height:94dvh }
+.im-target,.im-events b { overflow-wrap:anywhere; white-space:pre-wrap }
 .im-events { max-height:32vh; margin:10px 0 }
 .im-events:empty { display:none }
 .im [data-im=stats] { color:var(--muted); overflow-wrap:anywhere }

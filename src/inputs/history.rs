@@ -68,6 +68,41 @@ mod tests {
         assert_eq!(get(4).0, 410);
     }
     #[test]
+    fn osc_learn_groups_exact_conditions_and_rejects_incomplete_messages() {
+        let h = pool(Mode::Learn);
+        let send = |data: &[u8]| h.osc(h.arrival().unwrap(), "127.0.0.1:9".parse().unwrap(), data);
+        for data in [
+            b"/a\0\0,T\0\0",
+            b"/a\0\0,F\0\0",
+            b"/a\0\0,T\0\0",
+            b"/a\0\0,\0\0\0",
+        ] {
+            send(data);
+        }
+        for bits in [0.0f32, -0.0, 1.0] {
+            send(&[b"/a\0\0,f\0\0".as_slice(), &bits.to_be_bytes()].concat());
+        }
+        send(b"/a\0\0,i\0\0\0\0\0\x01");
+        send(b"/a\0\0,i\0\0");
+        send(b"/a\0\0,h\0\0");
+        let mut long = b"/a\0\0,s\0\0".to_vec();
+        long.resize(BYTES + 3, b'x');
+        long.push(0);
+        send(&long);
+        let page = h.page(1, 1, 0, false, None).1;
+        assert_eq!(page["excluded"], 3);
+        let rows = page["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[0]["count"], 2);
+        assert_eq!(rows[3]["count"], 2);
+        for row in rows {
+            let (c, _) = h
+                .candidate(1, 1, row["id"].as_u64().unwrap(), Instant::now())
+                .unwrap();
+            assert_eq!(c["arguments"], row["arguments"]);
+        }
+    }
+    #[test]
     fn midi_generation_normalization_and_candidate_cap() {
         let h = pool(Mode::Learn);
         let at = h.arrival().unwrap();
@@ -207,7 +242,7 @@ impl Row {
     }
     fn eligible(&self) -> bool {
         match self.data {
-            Data::Osc { .. } => self.header().is_some(),
+            Data::Osc { len, .. } => len <= BYTES && self.header().is_some(),
             Data::Key(k) => k.eligible,
             Data::Midi(m) => m.voice() < 15,
         }
@@ -217,8 +252,26 @@ impl Row {
             (Data::Key(a), Data::Key(b)) => a == b,
             (Data::Midi(a), Data::Midi(b)) => a.identity() == b.identity(),
             (Data::Osc { .. }, Data::Osc { .. }) => {
-                let norm = |b: &u8| if *b == b'F' { b'T' } else { *b };
-                matches!((self.header(),other.header()),(Some((a,x)),Some((b,y))) if a==b && x.iter().map(norm).eq(y.iter().map(norm)))
+                let a = &self.payload[..self.size()];
+                let b = &other.payload[..other.size()];
+                if a == b {
+                    return true;
+                }
+                // Valid OSC encodings are unique except for equal Float32
+                // values with different zero signs. Compare those as Exact.
+                if !matches!((self.header(),other.header()),(Some((x,t)),Some((y,u))) if x==y && t==u && t.contains(&b'f'))
+                {
+                    return false;
+                }
+                let (Ok(left), Ok(right)) = (chainhub::osc::decode(a), chainhub::osc::decode(b))
+                else {
+                    return false;
+                };
+                chainhub::config::Match::Exact {
+                    address: left.address,
+                    arguments: left.arguments,
+                }
+                .accepts(&right.arguments)
             }
             _ => false,
         }
@@ -336,7 +389,9 @@ impl History {
         };
         let v = row.render(now, None);
         let condition = match row.data {
-            Data::Osc { .. } => json!({"kind":"osc","address":v["address"]}),
+            Data::Osc { .. } => {
+                json!({"kind":"osc","address":v["address"],"arguments":v["arguments"].as_array()?})
+            }
             Data::Key(_) => json!({"kind":"keyboard","key":v["key"],"modifiers":v["modifiers"]}),
             Data::Midi(m) => {
                 return Some((
@@ -404,7 +459,9 @@ impl History {
         let n = bytes.len().min(BYTES);
         row.payload[..n].copy_from_slice(&bytes[..n]);
         if s.mode == Mode::Learn {
-            if !row.eligible() {
+            if !row.eligible()
+                || (matches!(data, Data::Osc { .. }) && chainhub::osc::decode(bytes).is_err())
+            {
                 s.excluded += 1;
                 return;
             }

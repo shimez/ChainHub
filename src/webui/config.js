@@ -122,7 +122,7 @@ function writeMidi(t) {
   return m;
 }
 
-function readValue(v) {
+export function readValue(v) {
   return fixed(types[v.type], v.type === "bool" ? label(String(v.value)) : text(v.value));
 }
 function readSource(v,initial = fixed()) {

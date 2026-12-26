@@ -15,6 +15,7 @@
   "im.left": "残り{seconds}秒",
   "im.start": "監視開始",
   "im.detect": "検出開始",
+  "im.target": "検出対象：{types}{port}",
   "im.end": "終了",
   "im.pause": "休止",
   "im.resume": "再開",

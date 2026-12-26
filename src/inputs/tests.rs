@@ -35,7 +35,10 @@ fn selection_is_bound_to_the_owner_subscription_and_recovery() {
     assert!(c.active());
     let (code, result) = run(&mut c, choose(5, 2, 2, 7));
     assert_eq!(code, 200);
-    assert_eq!(result["condition"], json!({"kind":"osc","address":"/x"}));
+    assert_eq!(
+        result["condition"],
+        json!({"kind":"osc","address":"/x","arguments":[{"type":"int32","value":1}]})
+    );
     assert_eq!(result["inputs"]["osc"], "resync");
     assert!(!c.active() && history.arrival().is_none());
     assert_eq!(run(&mut c, choose(6, 2, 2, 7)).0, 410);
