@@ -1,10 +1,10 @@
-<svg xml:lang="ja" xmlns="http://www.w3.org/2000/svg" width="1080" height="630" viewBox="0 0 1080 630" role="img" aria-labelledby="title desc">
+<svg xml:lang="ja" xmlns="http://www.w3.org/2000/svg" width="1080" height="448" viewBox="0 0 1080 448" role="img" aria-labelledby="title desc">
   <title id="title">ChainHubの入力から操作までの流れ</title>
-  <desc id="desc">OSC、Keyboard、MIDIの入力がTriggerの条件に一致すると、Action Chainが起動します。同じPCへのHTTP Requestを含むアプリや機器の操作と実行の制御を組み合わせられます。下の破線はAction Chainを経由しないMIDI転送です。 入力を監視し、自動検出から編集案を作り、保存・適用する。</desc>
+  <desc id="desc">OSC、Keyboard、MIDIの入力がTriggerの条件に一致すると、Action Chainが起動します。同じPCへのHTTP Requestを含むアプリや機器の操作と実行の制御を組み合わせられます。下の破線はAction Chainを経由しないMIDI転送です。</desc>
   <defs>
     <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path fill="#63ddc7" d="M0 0 10 5 0 10Z"/></marker>
   </defs>
-  <rect width="1080" height="630" rx="20" fill="#121a25"/>
+  <rect width="1080" height="448" rx="20" fill="#121a25"/>
   <g fill="#1b2737" stroke="#476078" stroke-width="1.5">
     <rect x="24" y="60" width="140" height="56" rx="11"/>
     <rect x="24" y="168" width="140" height="56" rx="11"/>
@@ -58,19 +58,5 @@
     </g>
     <text x="514" y="389" font-size="23" fill="#7df2dd">MIDI Pass Through</text>
     <text x="514" y="417" font-size="19">MIDI転送（Full / Filtered）</text>
-  </g>
-  <rect x="24" y="450" width="1032" height="156" rx="16" fill="#1b2737" stroke="#476078"/>
-  <g fill="#eef5ff" font-family="Segoe UI, Meiryo, sans-serif" font-size="21" text-anchor="middle">
-    <text x="194" y="490">OSC · MIDI · Keyboard</text>
-    <text x="516" y="490">Input Monitor</text>
-    <text x="868" y="490">入力を確認（通常実行を継続）</text>
-    <path d="M341 483h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
-    <path d="M637 483h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
-    <text x="194" y="539">入力の自動検出</text>
-    <text x="516" y="539">Triggerの編集案</text>
-    <text x="868" y="539">確認して保存・適用</text>
-    <path d="M341 532h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
-    <path d="M637 532h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
-    <text x="540" y="583" fill="#7df2dd">検出中はTriggerからの新規起動だけを停止。実行中のChainとMIDI転送は継続。</text>
   </g>
 </svg>
