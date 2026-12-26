@@ -1,10 +1,10 @@
 # ChainHub Phase 5 技術設計・調査結果
 
-v0.2.16｜製品1.4.0｜2026年12月27日｜Draft（工程F・最終承認候補）
+v0.2.16｜製品1.4.0｜2026年12月27日｜Approved
 
 1.3.0 Approvedを継承。BのD案、C3R、H04、H05、H05-R01・R02と追加リンク撤去を反映。[工程C](input-monitor-c-acceptance.md)・[工程D](input-monitor-d-acceptance.md)は正式受け入れ済み。[工程Eの正式受け入れと最終要求追跡](input-monitor-e-acceptance.md)に基づき、IM-S01～08・IM-D01～08・IM-V01～08の照合結果と工程Dの個別判定を維持する。残存必須製品修正・追加必須試験は各0件。資源の連続増加は原HOLDを保守へ移管。長期安定性、OSC復帰の初回未応答、Trialの測定時間・実機範囲等は同記録の限定受容・未確認範囲を継承する。
 
-工程Fは文書・版更新、Full／Trial候補の生成・検証・固定まで承認済み。1.3.0を正式採用版として維持し、1.4.0の正式採用と本書のApproved確定は工程Gの人間承認を要する。公開は別途承認。
+[工程F正式受け入れ](input-monitor-f-acceptance.md)と人間のA案承認に基づき、[工程G](input-monitor-g-acceptance.md)で1.4.0 Full／Trialを技術的正式採用し、技術開発を完了した。F-R01はMIDI接続確認後の代表動作成立。受付開始時間は保証しない。F-R02は日英概念図を1.3.0原本に復元。工程Fまでの個別判定・残存制約を維持する。外部公開・配布は別途承認を要する。
 
 ## 1.4.0Input Monitor／Learn Trigger 設計追補
 
