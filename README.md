@@ -38,15 +38,19 @@ Open the editor in a browser on the same PC and choose English or Japanese.
 
 **Action Chains** — Add and reorder actions. Here, Fade waits 250 ms before sending an OSC message.
 
-![Wait and OSC actions in Fade](docs/assets/1.1.0/buttons-en.png)
+![Wait and OSC in Fade](docs/assets/1.4.0/chains-en.png)
 
-**Triggers** — Link an input condition to a chain. Here, Ctrl + Shift + F8 starts Pause.
+**Triggers** — Detect an input or set the conditions manually. Here, an integer value of 1 at `/studio/fade` starts Fade.
 
-![A hotkey and its target chain](docs/assets/1.0.0/Q04-en.png)
+![OSC condition and target](docs/assets/1.4.0/trigger-en.png)
+
+**Input Monitor** — Check incoming events even when no trigger matches. Keyboard events appear only if you opt in.
+
+![Two incoming OSC messages](docs/assets/1.4.0/monitor-en.png)
 
 **Settings** — Configure OSC, MIDI, Keyboard, OBS and HTTP and check their status. This example changes the OSC receive port from the default of 19000 to 9001.
 
-![OSC configured to receive messages from this PC only](docs/assets/1.3.0/settings-osc-en.png)
+![OSC receive settings](docs/assets/1.4.0/settings-osc-en.png)
 
 ## Requirements and ways to get ChainHub
 
@@ -65,7 +69,7 @@ Full has no time limit. After 60 minutes, Trial stops accepting new starts from 
 
 ## Performance
 
-The ChainHub 1.3.0 executable is about 6.3 MiB in both editions (Full: 6,612,992 bytes; Trial: 6,632,448 bytes).
+Executable size varies by edition.
 
 In a Full Edition development build for 1.2.0, private bytes were about 2.43 MiB and the working set was 16.05 MiB at idle. These readings come from the end of a roughly 30-second test on one PC with local OSC, keyboard output on, no triggers, OBS and MIDI off, and the WebUI unopened. They do not predict performance or long-term stability of the distributed build. [Test conditions and historical results](docs/measurements.md)
 

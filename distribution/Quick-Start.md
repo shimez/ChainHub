@@ -25,7 +25,7 @@ If the runtime is missing or outdated, ChainHub may fail to start.
 
 Windows MIDI Services Tools are required only for managing virtual MIDI ports. You do not need them for normal use.
 
-The prebuilt 1.3.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
+The prebuilt 1.4.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
 
 ## 2. Launch ChainHub
 
@@ -65,13 +65,21 @@ You can also combine multiple actions in a single Action Chain.
 
 Configure a keyboard shortcut to start your Action Chain.
 
-1. Open the **Triggers** tab.
-2. Click **Add Trigger**.
-3. Name the trigger `Test`.
-4. Select **Keyboard** as the trigger type.
-5. Set the main key to `F8`, then select `Ctrl` and `Shift`.
-6. Select `Pause` as the target Action Chain.
-7. Check **Enable this Trigger**.
+1. Select the target in **Action Chains**, then open **Triggers → Add Trigger**.
+2. Check **Include keyboard (up to 60 seconds)** and click **Start Detection**. Input to other apps can be observed. Avoid typing sensitive information.
+3. Wait for detection to start, press and release Ctrl + Shift + F8, select the combination and click **Use This Input**.
+4. Once normal input resumes, check the key, modifiers, enabled state and target. To enter the combination yourself, choose **Add Trigger → Manual Setup**, switch the type to Keyboard, select the keys and enable the trigger.
+
+Check that the target is `Pause`.
+
+Detection pauses new starts from all triggers. Running chains and MIDI passthrough continue. OSC messages may be discarded during resynchronization. Check that normal input has resumed before sending again. Adding a trigger alone does not save, apply or run it.
+
+**Using other inputs**
+
+- Select OSC before detection, then send Int32 1 to `/studio/fade` after detection starts. **Use This Input** sets Exact Match with the address and every argument in order, including types and values. Switch to Address Only to ignore arguments.
+- Choose a registered MIDI input before starting detection, then move a fader. Select the Control Change event and check the input, channel and controller number. The variable value is set to Any.
+
+Choose **Input Monitor → Start monitoring** to troubleshoot unmatched inputs or disabled triggers. Normal execution and forwarding continue. Filter by type or MIDI input and click **End** when finished. Keyboard monitoring requires opt-in. Avoid sensitive input. Keyboard history is excluded from copying and cleared on expiry or exit.
 
 In this example, Ctrl + Shift + F8 will start the Action Chain. Other apps still receive the shortcut. Pick a different combination if it conflicts.
 

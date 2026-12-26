@@ -38,15 +38,19 @@ ChainHubはWindowsの通知領域に常駐する軽量なオープンソース�
 
 **Action Chains** — 操作を追加して順番を調整します。例では250 ms待ってからOSCを送ります。
 
-![FadeのWaitとOSC](docs/assets/1.1.0/buttons-ja.png)
+![FadeのWaitとOSC](docs/assets/1.4.0/chains-ja.png)
 
-**Triggers** — 入力条件と実行先を関連付けます。例ではCtrl + Shift + F8でPauseを起動します。
+**Triggers** — 入力を自動検出するか、手動で条件を指定します。例では `/studio/fade` に整数の1が届くとFadeを起動します。
 
-![ホットキーと実行先の設定](docs/assets/1.0.0/Q04-ja.png)
+![OSCの条件と実行先](docs/assets/1.4.0/trigger-ja.png)
+
+**Input Monitor** — Triggerに一致しない入力も確認できます。Keyboardは明示的に選択したときだけ表示します。
+
+![受信した2件のOSC入力](docs/assets/1.4.0/monitor-ja.png)
 
 **Settings** — OSC、MIDI、Keyboard、OBS、HTTPの設定や動作状態を確認します。画面はOSCの受信ポートを初期値の19000から9001に変更した例です。
 
-![このPCだけでOSCを受信する設定例](docs/assets/1.3.0/settings-osc-ja.png)
+![OSC受信設定](docs/assets/1.4.0/settings-osc-ja.png)
 
 ## 動作環境・入手方法
 
@@ -65,7 +69,7 @@ Fullは時間制限なし。Trialは起動から60分後、Triggerによる新�
 
 ## パフォーマンス
 
-ChainHub 1.3.0の実行ファイルは両Editionとも約6.3 MiBです（Full：6,612,992 bytes、Trial：6,632,448 bytes）。
+実行ファイルのサイズはEditionによって異なります。
 
 1.2.0開発時のFull Editionで、待機時のPrivate Bytesは約2.43 MiB、Working Setは約16.05 MiBでした。単一PCで約30秒観測した区間末の値です（WebUI未起動、ローカルOSC、キーボード出力有効、Triggerなし、OBS・MIDI無効）。配布版の性能や長期安定性を保証する値ではありません。[測定条件と過去の記録](docs/measurements.ja.md)
 

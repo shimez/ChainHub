@@ -29,7 +29,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 - Windows 11 (64-bit, x64)
 - Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.3.0 executable is unsigned. Verify where it came from before running it.
+See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.4.0 executable is unsigned. Verify where it came from before running it.
 
 Before launching ChainHub, download and install the required runtime:
 
@@ -83,6 +83,7 @@ Both editions share the same configuration, language and key label preferences f
 |---|---|
 | Action Chains | Define what to execute |
 | Triggers | Define which inputs start the actions |
+| Input Monitor | Inspect incoming events |
 | Settings | Configure destinations, devices, and connection settings |
 
 An Action Chain is a sequence of operations. A trigger defines the condition that starts that sequence. Multiple triggers can start the same Action Chain.
@@ -118,10 +119,24 @@ The system tray menu uses English labels.
 1. Select **Action Chains → Add Action Chain** to create the sequence you want to run.
 2. Click **Add Action** to add the required actions in order.
 3. Select **Triggers → Add Trigger** to configure the input type and conditions.
-4. Select the target Action Chain and enable the trigger.
+4. Check the condition, enabled state and target.
 5. Click **Save and apply** to apply your configuration.
 
 See the [Quick Start](../distribution/Quick-Start.md) for a chain that waits 15 seconds without using external devices and a VRChat jump example.
+
+In **Triggers → Add Trigger**, choose **Manual Setup** or detection. Select the input type and optional MIDI port first. The default covers OSC and MIDI. Click **Start Detection**, perform the action and choose from up to 16 candidates. **Detect Again** clears the candidates and retains the scope. Exit first to change the scope.
+
+![Detection scope and manual setup](assets/1.4.0/add-en.png)
+
+Detection pauses new starts from all triggers. Running chains and MIDI passthrough continue. OSC messages may be discarded during resynchronization. Check that normal input has resumed before sending again. Adding a trigger alone does not save, apply or run it.
+
+Both methods start with a default name, an enabled trigger and the selected chain. Check the condition and target before **Save and apply**.
+
+Choose **Input Monitor → Start monitoring** to troubleshoot unmatched inputs or disabled triggers. Normal execution and forwarding continue. Filter by type or MIDI input and click **End** when finished. Keyboard monitoring requires opt-in. Avoid sensitive input. Keyboard history is excluded from copying and cleared on expiry or exit.
+
+Monitoring lasts up to 10 minutes. Keyboard participation and detection each last up to 60 seconds. History holds up to 100 events, 100 KiB of payload and 60 seconds. Events may be missed or overwritten. Expiry continues while paused. You can resume, clear or copy visible rows.
+
+![Incoming OSC history](assets/1.4.0/monitor-en.png)
 
 ### 2.4 Saving and Applying Changes
 
@@ -263,20 +278,12 @@ If Export or a change to key labels has no effect just after leaving Settings, w
 
 ### 4.1 Registering a Hotkey
 
-1. Select **Triggers → Add Trigger**.
-2. Set the trigger type to **Keyboard**.
-3. Select the main key and any required Ctrl, Alt, or Shift modifiers.
-4. Select the target Action Chain.
-5. Check **Enable this Trigger**.
-6. Save and apply your changes.
+1. Select the target in **Action Chains**, then open **Triggers → Add Trigger**.
+2. Check **Include keyboard (up to 60 seconds)** and click **Start Detection**. Input to other apps can be observed. Avoid typing sensitive information.
+3. Wait for detection to start, press and release Ctrl + Shift + F8, select the combination and click **Use This Input**.
+4. Once normal input resumes, check the key, modifiers, enabled state and target. To enter the combination yourself, choose **Add Trigger → Manual Setup**, switch the type to Keyboard, select the keys and enable the trigger.
 
-Keyboard output permission is separate from hotkeys. New, duplicated or converted Keyboard triggers start disabled. Enable only the triggers you intend to use.
-
-ChainHub monitors keyboard input only while at least one enabled Keyboard trigger is present. Monitoring stops when all Keyboard triggers are disabled.
-
-![Test enabled with Ctrl + Shift + F8 assigned to Pause](assets/1.0.0/Q04-en.png)
-
-*Triggers: hotkey and target settings with sample data*
+Click **Save and apply**. Keyboard output permission is separate. Duplicating a Keyboard trigger or switching to Keyboard disables the new condition. Normal monitoring requires an enabled Keyboard trigger. The capture feature below edits a hotkey in the existing editor separately from Add Trigger detection.
 
 ### 4.2 Capturing a Hotkey
 
@@ -369,6 +376,12 @@ Set the sending device or application's OSC destination to the IP address of the
 
 ### 5.2 OSC Trigger
 
+Select OSC before detection, then send Int32 1 to `/studio/fade` after detection starts. **Use This Input** sets Exact Match with the address and every argument in order, including types and values. Switch to Address Only to ignore arguments.
+
+![Detected OSC candidate](assets/1.4.0/detect-en.png)
+
+![Draft and target](assets/1.4.0/trigger-en.png)
+
 Select **OSC** as the trigger type and specify the OSC address and match mode.
 
 | Match mode | Matching condition |
@@ -447,6 +460,8 @@ For manually connected devices, search for and select the port again after resta
 Follow the same steps if prompted to select a port again on first use. Registrations that are not selected again can be saved in a dormant state. During the initial migration, the original configuration is backed up as `config.pre-4.1.*.bak`.
 
 ### 6.3 MIDI Trigger
+
+Choose a registered MIDI input before starting detection, then move a fader. Select the Control Change event and check the input, channel and controller number. The variable value is set to Any.
 
 Select **MIDI** as the trigger type, then specify the input device and message type. Set the matching condition for each field as follows.
 

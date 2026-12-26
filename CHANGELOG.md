@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 — Unreleased / 公開日未定
+
+- Check incoming OSC, MIDI and optional keyboard events in Input Monitor, even when no trigger matches. / Input Monitorで、Triggerに一致しない入力も含め、OSC・MIDIと任意で有効にしたKeyboardの入力を確認できます。
+- Detect an input to fill in trigger conditions, including OSC argument types and values. / 機器の操作からTrigger条件を自動検出できます。OSCでは引数の型と値も反映します。
+- Choose detection or manual setup in Add Trigger. Review the selected chain before saving. / 「Triggerを追加」から自動検出と手動設定を選べます。選択中のChainが実行先になり、保存前に確認・変更できます。
+
 ## 1.3.0 — Unreleased / 公開日未定
 
 - Send HTTP requests to apps on this PC. Save credentials and allow requests per profile. / HTTP Requestで同じPCのアプリを操作できます。接続先ごとに認証情報と送信許可を設定できます。
