@@ -255,6 +255,10 @@ fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
         )
         .route("/app.js", get(async move || script(app)))
         .route(
+            "/inputs.js",
+            get(async || script(include_str!("webui/inputs.js"))),
+        )
+        .route(
             "/http.js",
             get(async || script(include_str!("webui/http.js"))),
         )

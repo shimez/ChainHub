@@ -150,6 +150,12 @@ impl Api {
     pub(super) fn routes(self) -> Router {
         Router::new()
             .route("/api/status", get(status))
+            .route(
+                "/api/inputs/status",
+                get(async |State(api): State<Api>| {
+                    respond(StatusCode::OK, api.status.inputs.snapshot())
+                }),
+            )
             .route(INPUTS, post(inputs).layer(DefaultBodyLimit::max(4096)))
             .route(
                 HTTP_PROBE,

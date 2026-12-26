@@ -79,12 +79,32 @@ pub enum Request {
         #[serde(default)]
         copy: bool,
     },
+    Choose {
+        token: Uuid,
+        session: u64,
+        number: u64,
+        subscription: u64,
+        generation: u64,
+        id: u64,
+    },
+    Ready {
+        base: u64,
+        generation: u64,
+        midi: Option<InputConnection>,
+    },
     Update {
         action: Action,
         token: Uuid,
         session: u64,
         number: u64,
     },
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InputConnection {
+    port: Uuid,
+    serial: u64,
+    connection: u64,
 }
 const TTL: Duration = Duration::from_secs(6);
 const MINUTE: Duration = Duration::from_secs(60);
@@ -407,6 +427,8 @@ impl Control {
         if !cmd.reply.is_closed() {
             let result = if now >= cmd.until || !p.valid(cmd.boundary) {
                 unavailable()
+            } else if matches!(cmd.request, Request::Choose { .. } | Request::Ready { .. }) {
+                self.selection(status, generation, cmd.request, now)
             } else if matches!(cmd.request, Request::Start { .. })
                 && (status.config_busy()
                     || status.keyboard.registering()
@@ -430,6 +452,84 @@ impl Control {
             }
         }
         true
+    }
+    fn selection(
+        &mut self,
+        status: &crate::core::Status,
+        current: u64,
+        request: Request,
+        now: Instant,
+    ) -> Reply {
+        let p = &status.inputs;
+        self.expire(p, now);
+        let invalid = || (422, json!({"error":"candidate"}));
+        match request {
+            Request::Choose {
+                token,
+                session,
+                number,
+                subscription,
+                generation,
+                id,
+            } => {
+                let Some(l) = &mut self.lease else {
+                    return gone();
+                };
+                if l.mode != Mode::Learn
+                    || l.token != token
+                    || session != p.revision.load(SeqCst)
+                    || number <= l.number
+                {
+                    return gone();
+                }
+                l.number = number;
+                let Some((condition, device)) =
+                    p.admission
+                        .history()
+                        .candidate(session, subscription, id, now)
+                else {
+                    return invalid();
+                };
+                if generation != current
+                    || status.config_busy()
+                    || device.is_some_and(|m| {
+                        !status
+                            .midi
+                            .learned_input_current(current, m.port, m.serial, m.connection)
+                    })
+                {
+                    return invalid();
+                }
+                if Instant::now() >= l.until || !p.valid(l.boundary) {
+                    return gone();
+                }
+                self.close(p);
+                (
+                    200,
+                    json!({"ended":true,"session":session,"number":number,"subscription":subscription,"id":id,"condition":condition,"inputs":p.snapshot()}),
+                )
+            }
+            Request::Ready {
+                base,
+                generation,
+                midi,
+            } => {
+                if self.active()
+                    || base != p.revision.load(SeqCst)
+                    || generation != current
+                    || status.config_busy()
+                    || midi.is_some_and(|m| {
+                        !status
+                            .midi
+                            .learned_input_current(current, m.port, m.serial, m.connection)
+                    })
+                {
+                    return invalid();
+                }
+                (200, p.snapshot())
+            }
+            _ => unreachable!(),
+        }
     }
     #[cfg(test)]
     fn apply(
@@ -456,6 +556,7 @@ impl Control {
             return unavailable();
         }
         match request {
+            Request::Choose { .. } | Request::Ready { .. } => unreachable!(),
             Request::Start {
                 mode,
                 generation,
@@ -508,7 +609,7 @@ impl Control {
                 }
                 (
                     200,
-                    json!({"session":session,"subscription":subscription,"token":token,"heartbeat_ms":2000,"ttl_ms":TTL.as_millis(),"limit_ms":limit.as_millis(),"keys_ms":if keys{60000}else{0}}),
+                    json!({"session":session,"subscription":subscription,"token":token,"heartbeat_ms":2000,"ttl_ms":TTL.as_millis(),"limit_ms":limit.as_millis(),"keys_ms":if keys{60000}else{0},"inputs":p.snapshot()}),
                 )
             }
             Request::Read {

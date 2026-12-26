@@ -265,6 +265,7 @@ impl Row {
             }
         };
         item["seq"] = json!(self.seq);
+        item["payload_bytes"] = json!(self.size());
         item["id"] = json!(self.id);
         item["count"] = json!(self.count);
         item["eligible"] = json!(self.eligible());
@@ -304,6 +305,49 @@ pub struct History {
     store: Mutex<Option<Store>>,
 }
 impl History {
+    // The id denotes an immutable match within one subscription. Repeated
+    // samples replace values and sequence, never the matching condition.
+    pub(super) fn candidate(
+        &self,
+        session: u64,
+        subscription: u64,
+        id: u64,
+        now: Instant,
+    ) -> Option<(Value, Option<Midi>)> {
+        let row = {
+            let guard = self.store.lock().unwrap();
+            let s = guard.as_ref()?;
+            if s.mode != Mode::Learn
+                || s.session != session
+                || s.generation != subscription
+                || self.active.load(SeqCst) != subscription
+                || now >= s.until
+            {
+                return None;
+            }
+            let r = s.rows.iter().find(|r| r.id == id)?;
+            if !r.eligible()
+                || now >= r.arrival.at + MINUTE
+                || (matches!(r.data, Data::Key(_)) && s.keys.is_none_or(|t| now >= t))
+            {
+                return None;
+            }
+            r.clone()
+        };
+        let v = row.render(now, None);
+        let condition = match row.data {
+            Data::Osc { .. } => json!({"kind":"osc","address":v["address"]}),
+            Data::Key(_) => json!({"kind":"keyboard","key":v["key"],"modifiers":v["modifiers"]}),
+            Data::Midi(m) => {
+                return Some((
+                    json!({"kind":"midi","port":m.port,"serial":m.serial,"connection":m.connection,
+                "message":v["message"],"channel":v["channel"],"number":v["number"]}),
+                    Some(m),
+                ));
+            }
+        };
+        Some((condition, None))
+    }
     pub fn arrival(&self) -> Option<Arrival> {
         let generation = self.active.load(SeqCst);
         (generation != 0).then(|| Arrival {

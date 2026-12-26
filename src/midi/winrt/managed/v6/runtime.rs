@@ -174,6 +174,24 @@ impl Midi {
     pub fn step(&self, generation: u64) -> Step {
         self.step_source(generation).0
     }
+    pub fn learned_input_current(
+        &self,
+        generation: u64,
+        port: Uuid,
+        serial: u64,
+        connection: u64,
+    ) -> bool {
+        let s = self.h.state.lock().unwrap();
+        s.config == generation
+            && s.settings.enabled
+            && s.leases.get(&serial).is_some_and(|l| {
+                l.reg.key.direction == Input
+                    && l.reg.id == port
+                    && l.stamp.config == generation
+                    && l.stamp.connection == connection
+                    && s.current(l.stamp)
+            })
+    }
     pub fn input_current(&self, generation: u64, serial: u64) -> bool {
         let s = self.h.state.lock().unwrap();
         s.config == generation

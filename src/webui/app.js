@@ -1,6 +1,7 @@
 import {tr, plural, htmlText, locale, joinNames} from "./i18n.js";
 import {refreshChoices} from "./config.js";
 import {mount} from "./language.js";
+import {inputTools} from "./inputs.js";
 import {knownMidi,midiState,describe,discovery,portLabels} from "./messages.js";
 import {httpApi as api, request, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import * as HTTP from "./http.js";
@@ -27,9 +28,10 @@ let translationRoot;
 const $ = selector => (translationRoot??document).querySelector(selector);
 const main = $("main");
 const dialog = $("dialog");
-const tabs = {chains:"Action Chains",triggers:"Triggers",settings:"Settings"};
+const tabs = {chains:"Action Chains",triggers:"Triggers",monitor:"Input Monitor",settings:"Settings"};
 const aliases = Object.freeze({
   "HTTP Request":"connect",
+  monitor:"diagnostics",
   chains:"chain", triggers:"trigger", "Call Chain":"chain", "Stop All Chains":"stop",
   plus:"add", trash:"delete", right:"choose", down:"expand", up:"collapse",
   moveUp:"move-up", moveDown:"move-down", grip:"drag", check:"success"
@@ -140,6 +142,7 @@ function updateBar(note) {
   $("#save").disabled = $("#discard").disabled || !!unresolved;
   $("#retry").disabled = busy || unsupported || !!unresolved;
   $("#refresh").disabled = $("#status").disabled = $("#about").disabled = busy;
+  if(inputs.active())for(const id of ["refresh","discard","save","retry","inspect"])$("#"+id).disabled=true;
   main.inert = $("nav").inert = busy || unsupported;
 }
 function showDialog(heading, text, confirmLabel, onConfirm) {
@@ -165,7 +168,9 @@ function sidebar() {
         ? htmlText("sidebar.chainSummary",{actions:item.actions.length?plural("actions",item.actions.length):tr("sidebar.noActions"),mode:item.mode})
         : `${item.enabled ? tr("sidebar.enabled") : tr("sidebar.disabled")} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`).join("")}
     ${draft[tab].length ? button("new",chains ? tr("sidebar.addChain") : tr("sidebar.addTrigger"),"plus","add") : `<small>${htmlText("sidebar.empty")}</small>`}
-    ${chains&&draft.chains.length?importButton():""}</aside>`;
+    ${chains&&draft.chains.length?importButton():""}
+    ${!chains?`<div class="input-links">${button("learn",tr("im.learn"),"input",draft[tab].length?"":"primary",!!unresolved)}
+    ${button("monitor","Input Monitor","diagnostics","plain")}</div>`:""}</aside>`;
 }
 const importButton=()=>button("import",tr("file.import"),"import","plain file-import");
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
@@ -955,6 +960,7 @@ function render(note) {
   finishRender(note);
 }
 function editorMarkup(){
+    if(tab==="monitor")return inputs.markup();
     if(tab==="settings")return settingsEditor(draft.settings);
     const item = current();
     const editor = !item ? `<h2>${icon(tab)}${htmlText(tab==="chains"?"chain.empty":"trigger.empty")}</h2><p>${tab==="chains" ? tr("empty.actions") :
@@ -965,6 +971,7 @@ function editorMarkup(){
     return `${sidebar()}<section>${editor}</section>`;
 }
 function finishRender(note){
+  inputs.attach();
   HTTP.attach();
   obsStatus();
   showPair();
@@ -976,6 +983,8 @@ function finishRender(note){
   updateBar(note);
 }
 function navigate(page,id,path = "") {
+  inputs.leave();
+  if(page==="monitor")notice();
   if (page==="settings" && id) category=id;
   tab = page;
   if (id && page!=="settings") selected[tab] = id;
@@ -1074,6 +1083,7 @@ $("nav").onclick = e => {
   }
 };
 main.oninput = e => {
+  if(tab==="monitor")return;
   if(e.target.closest("[data-http-secret]"))return;
   if(e.target.dataset.volume){
     const card=e.target.closest(".card");
@@ -1234,6 +1244,8 @@ main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
   const [action,id,position] = target.dataset.action.split(":");
+  if(action==="monitor")return navigate("monitor");
+  if(action==="learn")return inputs.learn();
   if(action.startsWith("http")){
     const h=draft.settings.http,p=h.profiles[id];
     if(action==="httpSettings")return navigate("settings","HTTP");
@@ -2093,6 +2105,8 @@ function redraw(){
     status.innerHTML=icon("osc")+htmlText(runtime.receiving?"status.receiving":"status.stopped")+` <small>${esc(address)}</small>`+icon("diagnostics")+" "+htmlText("status.details");
   }else $("#status").textContent=tr("status.failed");
   if(!draft){main.textContent=tr("load.retry");updateBar();return;}
+  inputs.localize();
+  if(tab==="monitor"){render();return;}
   const target=document.createElement("main"), original=bindings;
   try{
     translationRoot=target;
@@ -2118,6 +2132,21 @@ function redraw(){
     if(anchor?.isConnected)window.scrollBy(0,anchor.getBoundingClientRect().top-top);
   });
 }
+const inputs=inputTools({
+  icon,updateBar,notice,
+  context:()=>({base,draft,appliedSettings,blocked:busy||unsupported||!!unresolved}),
+  insert(item){
+    draft.triggers.push(item);
+    navigate("triggers",item.id);
+    const similar=draft.triggers.filter(t=>t!==item&&t.kind===item.kind&&(
+      t.kind==="OSC"?t.address===item.address:t.kind==="Keyboard"?Keyboard.combination(t)===Keyboard.combination(item):
+      t.input===item.input&&t.message===item.message&&Object.entries(item.conditions).every(([k,c])=>{
+        const other=t.conditions[k];
+        return c.op==="any"||other.op==="any"||(other.op==="exact"?+other.value===+c.value:+other.min<=+c.value&&+c.value<=+other.max);
+      })));
+    notice(()=>tr("im.draft")+(similar.length?" "+tr("im.overlap",{name:display(similar[0])}):""));
+  }
+});
 const selectLayout=mount(icon,()=>busy||dragging||signInBusy||pairTask||OBS.probing()||Keyboard.capturing(),redraw);
 staticLabels();
 $("#status").textContent=tr("header.loading");

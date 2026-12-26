@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn selection_is_bound_to_the_owner_subscription_and_recovery() {
+    let status = crate::core::Status::new(|| {});
+    let p = &status.inputs;
+    let mut c = Control::default();
+    let token = start(&mut c, p, Instant::now(), Mode::Learn);
+    let history = p.admission.history();
+    let push = || {
+        history.osc(
+            history.arrival().unwrap(),
+            "127.0.0.1:9".parse().unwrap(),
+            b"/x\0\0,i\0\0\0\0\0\x01",
+        )
+    };
+    push();
+    let choose = |number, subscription, id, generation| Request::Choose {
+        token,
+        session: 1,
+        number,
+        subscription,
+        id,
+        generation,
+    };
+    let run = |c: &mut Control, req| c.selection(&status, 7, req, Instant::now());
+    assert_eq!(run(&mut c, choose(1, 1, 1, 6)).0, 422);
+    assert_eq!(run(&mut c, choose(2, 1, 999, 7)).0, 422);
+    history.change(Action::Retry);
+    push();
+    push();
+    assert_eq!(run(&mut c, choose(3, 1, 2, 7)).0, 422);
+    assert_eq!(run(&mut c, choose(4, 2, 1, 7)).0, 422);
+    assert_eq!(run(&mut c, choose(4, 2, 2, 7)).0, 410);
+    assert!(c.active());
+    let (code, result) = run(&mut c, choose(5, 2, 2, 7));
+    assert_eq!(code, 200);
+    assert_eq!(result["condition"], json!({"kind":"osc","address":"/x"}));
+    assert_eq!(result["inputs"]["osc"], "resync");
+    assert!(!c.active() && history.arrival().is_none());
+    assert_eq!(run(&mut c, choose(6, 2, 2, 7)).0, 410);
+    let ready = || Request::Ready {
+        generation: 7,
+        base: 2,
+        midi: None,
+    };
+    c.drain(p, || Err(std::io::ErrorKind::WouldBlock.into()));
+    assert_eq!(run(&mut c, ready()).1["osc"], "ready");
+    p.invalidate();
+    assert_eq!(run(&mut c, ready()).0, 422);
+}
+
+#[test]
 fn invalidate_after_precheck_cannot_adopt_new_boundary() {
     for mode in [Mode::Learn, Mode::Monitor] {
         let p = Port::new(Default::default());

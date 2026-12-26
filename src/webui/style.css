@@ -467,6 +467,37 @@ header .top{gap:8px}
 button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
 .row,.bar,.midi-tools,.midi-head,.midi-group h4{flex-wrap:wrap}
 main.wrap{padding-bottom:var(--bar-height,155px)}
+.input-links { display:grid; gap:8px; margin-top:10px }
+.input-links button { white-space:normal; line-height:1.5 }
+#input-status { padding:10px 6px; border-top:1px solid var(--line); color:#ffcf81 }
+#input-monitor { grid-column:1/-1 }
+.im .row { flex-wrap:wrap }
+.im .row strong,.im [data-im=state],.im [data-im=countdown] { color:var(--accent); font-weight:600 }
+.im .choice { flex-wrap:wrap }
+.im-scope,.im-warning { color:#ffcf81; background:#ffcf810c; border-left:3px solid #ffcf81; padding:10px 14px; margin:14px 0 }
+.im-list,.im-events { overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable }
+.im-list { border:1px solid var(--line); border-radius:9px; max-height:48vh; margin:14px 0 }
+.im-line { display:grid; grid-template-columns:108px 112px minmax(130px,1fr) minmax(160px,2.4fr); gap:10px; padding:10px 14px; border-bottom:1px solid var(--line); align-items:start; font-variant-numeric:tabular-nums }
+.im-line span { min-width:0; overflow-wrap:anywhere; unicode-bidi:plaintext }
+.im-line span:nth-child(2) { display:flex; gap:6px; align-items:center }
+.im-line span:last-child { white-space:pre-wrap }
+.im-line time,.im-head { color:var(--muted) }
+.im-head { position:sticky; top:0; background:var(--field); font-size:13px }
+.im [data-im=rows]:not(:has(>*)) { padding:30px 12px; text-align:center; color:var(--muted) }
+.im-learn { width:min(660px,94%); max-height:94dvh }
+.im-events { max-height:32vh; margin:10px 0 }
+.im-events:empty { display:none }
+.im [data-im=stats] { color:var(--muted); overflow-wrap:anywhere }
+.im [data-im=feedback]:empty { display:none }
+@media(max-width:760px){
+  .im-line { grid-template-columns:auto 1fr; gap:5px 12px }
+  .im-head { display:none }
+  .im-line span:nth-child(n+3) { grid-column:1/-1 }
+  .im-line span:nth-child(3) { font-size:12px; color:var(--muted) }
+  .im-learn { padding:16px }
+  nav.wrap { flex-wrap:wrap; gap:0 12px }
+  .im .row button { white-space:normal }
+}
 #edition{order:1;flex-basis:100%}
 #language{margin-left:0}
 @media(max-width:740px){#language{margin-left:auto}}

@@ -342,7 +342,8 @@ export async function api(path, body, keyboard=false, modern=false) {
     method:body === undefined ? "GET" : "POST",
     headers:{Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`, "Content-Type":"application/json",
       ...(keyboard ? {[capability]:"keyboard_v2",...(modern?{"X-ChainHub-HTTP":"http_v1"}:{})} : {})},
-    body, credentials:"omit", redirect:"error", cache:"no-store",keepalive:path==="keyboard/capture"
+    body, credentials:"omit", redirect:"error", cache:"no-store",keepalive:path==="keyboard/capture"||path==="inputs/session",
+    ...(path.startsWith("inputs/")?{signal:AbortSignal.timeout(2500)}:{})
   });
   if (response.status === 401 || response.status === 403) {
     throw new Error(tr("api.authentication"));
