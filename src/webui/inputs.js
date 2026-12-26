@@ -29,8 +29,13 @@ function message(r,learn){
     return `${tr("midi.field."+k)} ${n}`;
   })].join(" · ");
 }
-export function learned(c){
-  const item={id:crypto.randomUUID(),name:tr("name.trigger"),target:"",enabled:false,kind:names[c.kind]};
+export function newTrigger(chains,target){
+  if(!target||!chains.some(chain=>chain.id===target))return null;
+  return trigger(crypto.randomUUID(),tr("name.trigger"),"/",target);
+}
+export function learned(c,chains,target){
+  const initial=newTrigger(chains,target);
+  if(!initial)throw Error();
   if(c.kind==="osc"&&c.address?.startsWith("/")&&!c.truncated&&Array.isArray(c.arguments)){
     const args=c.arguments.map(a=>{
       const v=a.value;
@@ -40,8 +45,10 @@ export function learned(c){
           a.type==="bool"&&typeof v==="boolean"))throw Error();
       return readValue(a);
     });
-    return {...trigger(item.id,item.name,c.address,"",false),mode:"Exact Match",args};
+    return {...initial,address:c.address,mode:"Exact Match",args};
   }
+  const {id,name,enabled}=initial;
+  const item={id,name,enabled,target,kind:names[c.kind]};
   if(c.kind==="keyboard"){
     const m=mods(c.modifiers);
     if(keys.includes(c.key)&&c.modifiers>=0&&c.modifiers<8&&!reserved(c.key,m))return {...item,key:c.key,modifiers:m};
@@ -156,7 +163,6 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
   function addTrigger(){
     if(owner||dialog.open||!context().draft.chains.length)return;
     dialog.innerHTML=`<div class="row"><h2 id="im-title">${icon("plus")}${tr("sidebar.addTrigger")}</h2><strong class="push" data-im="timer"></strong></div>
-      <h3>${icon("input")}${t("learn")}</h3>
       <p class="im-warning" data-im="warning"></p><div data-im="options">${fields(true)}</div>
       <p class="hint im-target" data-im="target" hidden></p>${scope()}
       <strong data-im="state" role="status"></strong><div class="im-events" data-im="rows"></div>
@@ -411,7 +417,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
         const edited=ctx.draft.settings.midi;
         if(!edited.enabled||!device(edited)||JSON.stringify(device(edited))!==JSON.stringify(device(ctx.appliedSettings.midi)))throw Error();
       }
-      const item=learned(c);
+      const item=learned(c,ctx.draft.chains,ctx.target);
       stop(s);insert(item);
     }catch{if(current(s))stop(s,"stale")}
   }

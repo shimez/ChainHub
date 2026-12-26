@@ -1,6 +1,5 @@
 {
-  "im.learn": "Triggerを操作して設定",
-  "im.draft": "無効なTriggerを追加しました。実行先を選び、条件を確認してください。",
+  "im.draft": "Triggerを追加しました。保存・適用前に実行先と条件を確認してください。",
   "im.overlap": "「{name}」と入力条件が重なる可能性があります。",
   "im.warning": "設定中はTriggerによる新規Chainの起動が一時停止します。MIDIパススルーは継続します。",
   "im.other": "別のタブでInput Monitorを使用中です。",

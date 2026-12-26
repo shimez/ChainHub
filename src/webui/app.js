@@ -1,7 +1,7 @@
 import {tr, plural, htmlText, locale, joinNames} from "./i18n.js";
 import {refreshChoices} from "./config.js";
 import {mount} from "./language.js";
-import {inputTools} from "./inputs.js";
+import {inputTools,newTrigger} from "./inputs.js";
 import {knownMidi,midiState,describe,discovery,portLabels} from "./messages.js";
 import {httpApi as api, request, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import * as HTTP from "./http.js";
@@ -1249,10 +1249,10 @@ function fileAction(importing) {
 }
 
 function addManually() {
-  if (tab === "triggers" && !draft.chains.length) return showDialog(tr("trigger.noTarget"),tr("trigger.prerequisite"));
-  const key = crypto.randomUUID();
-  draft[tab].push(tab === "chains" ? chain(key,tr("name.chain")) : trigger(key,tr("name.trigger"),"/",selected.chains));
-  navigate(tab,key);
+  const item = tab === "chains" ? chain(crypto.randomUUID(),tr("name.chain")) : newTrigger(draft.chains,selected.chains);
+  if (!item) return showDialog(tr("trigger.noTarget"),tr("trigger.prerequisite"));
+  draft[tab].push(item);
+  navigate(tab,item.id);
   const name = $('main input[type=text],main input:not([type])');
   name.focus();
   name.select();
@@ -2140,7 +2140,7 @@ function redraw(){
 }
 const inputs=inputTools({
   icon,updateBar,notice,addManually,
-  context:()=>({base,draft,appliedSettings,blocked:busy||unsupported||!!unresolved}),
+  context:()=>({base,draft,target:selected.chains,appliedSettings,blocked:busy||unsupported||!!unresolved}),
   insert(item){
     draft.triggers.push(item);
     navigate("triggers",item.id);

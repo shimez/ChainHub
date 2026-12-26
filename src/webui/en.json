@@ -1,6 +1,5 @@
 {
-  "im.learn": "Learn Trigger",
-  "im.draft": "Added a disabled trigger. Choose a target and review the conditions.",
+  "im.draft": "Trigger added. Review the target and conditions before saving and applying.",
   "im.overlap": "The input may overlap with “{name}”.",
   "im.warning": "New chain starts from triggers are temporarily paused during setup. MIDI passthrough remains active.",
   "im.other": "Input Monitor is in use in another tab.",
