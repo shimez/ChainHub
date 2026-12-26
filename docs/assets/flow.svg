@@ -63,11 +63,13 @@
     <text x="194" y="490">OSC · MIDI · Keyboard</text>
     <text x="516" y="490">Input Monitor</text>
     <text x="868" y="490">Inspect events while chains run</text>
-    <path d="M341 483h48 M637 483h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
+    <path d="M341 483h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
+    <path d="M637 483h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
     <text x="194" y="539">Detect input</text>
     <text x="516" y="539">Trigger draft</text>
     <text x="868" y="539">Review → Save and apply</text>
-    <path d="M341 532h48 M637 532h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
+    <path d="M341 532h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
+    <path d="M637 532h48" stroke="#63ddc7" stroke-width="3" marker-end="url(#tip)"/>
     <text x="540" y="583" fill="#7df2dd">Detection pauses only new trigger starts. Running chains and MIDI forwarding continue.</text>
   </g>
 </svg>

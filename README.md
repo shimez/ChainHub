@@ -69,7 +69,7 @@ Full has no time limit. After 60 minutes, Trial stops accepting new starts from 
 
 ## Performance
 
-Executable size varies by edition.
+The ChainHub 1.4.0 Windows x64 candidate executables measure 6,893,056 bytes (Full) and 6,896,128 bytes (Trial).
 
 In a Full Edition development build for 1.2.0, private bytes were about 2.43 MiB and the working set was 16.05 MiB at idle. These readings come from the end of a roughly 30-second test on one PC with local OSC, keyboard output on, no triggers, OBS and MIDI off, and the WebUI unopened. They do not predict performance or long-term stability of the distributed build. [Test conditions and historical results](docs/measurements.md)
 

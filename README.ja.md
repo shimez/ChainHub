@@ -69,7 +69,7 @@ Fullは時間制限なし。Trialは起動から60分後、Triggerによる新�
 
 ## パフォーマンス
 
-実行ファイルのサイズはEditionによって異なります。
+ChainHub 1.4.0のWindows x64配布候補で測定した実行ファイルのサイズは、Fullが6,893,056 bytes、Trialが6,896,128 bytesです。
 
 1.2.0開発時のFull Editionで、待機時のPrivate Bytesは約2.43 MiB、Working Setは約16.05 MiBでした。単一PCで約30秒観測した区間末の値です（WebUI未起動、ローカルOSC、キーボード出力有効、Triggerなし、OBS・MIDI無効）。配布版の性能や長期安定性を保証する値ではありません。[測定条件と過去の記録](docs/measurements.ja.md)
 
