@@ -2,7 +2,7 @@
   "im.draft": "Trigger added. Review the target and conditions before saving and applying.",
   "im.overlap": "The input may overlap with “{name}”.",
   "im.warning": "New chain starts from triggers are temporarily paused during setup. MIDI passthrough remains active.",
-  "im.other": "Input Monitor is in use in another tab.",
+  "im.other": "Monitor is in use in another tab.",
   "im.type": "Input type",
   "im.port": "MIDI input",
   "im.all": "All",

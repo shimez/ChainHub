@@ -353,7 +353,8 @@ export async function api(path, body, keyboard=false, modern=false) {
   if (keyboard && response.headers.get(capability)!=="keyboard_v2") {
     throw new Error(tr("api.keyboardSupport"));
   }
-  const result = parseWire(await response.text());
+  // No editable argument indices in Monitor or Learn projections.
+  const result = path==="inputs/session" ? await response.json() : parseWire(await response.text());
   if(keyboard && ((result.saved && !result.config) || [result.config,result.applied].some(c=>c && (typeof c.keyboard?.enabled!=="boolean"||typeof c.keyboard_output?.enabled!=="boolean")))){
     throw new Error(tr("api.keyboardMissing"));
   }

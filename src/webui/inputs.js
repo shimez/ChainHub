@@ -1,6 +1,7 @@
 import {tr,locale,escapeText as esc} from "./i18n.js";
 import {httpApi as api,trigger,midiMatch,voices,readValue} from "./config.js";
 import {keys,modifiers,reserved} from "./keyboard.js";
+import {monitorView} from "./monitor.js";
 
 const t=(key,args)=>tr(`im.${key}`,args);
 const now=()=>performance.now();
@@ -69,6 +70,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
   dialog.setAttribute("aria-labelledby","im-title");
   document.body.append(dialog);
   let owner=null,publicState=null,watchId=0,watchTimer,readyUntil=0;
+  const view=monitorView({icon,time,safe,keyText,start,change,leave,copy});
   const current=s=>owner===s&&!document.hidden;
   const endpoint=()=>api("inputs/status");
   function announce(){
@@ -83,6 +85,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
   function publish(p){
     if(p?.osc==="ready"&&["error","resync"].includes(publicState?.osc))readyUntil=now()+3000;
     publicState=p;
+    view.foreign(!!p?.active&&!owner);
     announce();
   }
   async function watch(){
@@ -96,7 +99,8 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       const s=owner;
       if(s?.phase==="live"&&s.lease.session!==p.base)stop(s,"stale");
     }catch{
-      if(id===watchId&&publicState?.active)banner.textContent=t("failed");
+      if(id===watchId&&owner&&!owner.learn)stop(owner,"failed");
+      else if(id===watchId&&publicState?.active)banner.textContent=t("failed");
     }finally{
       if(id===watchId&&!document.hidden)watchTimer=setTimeout(watch,publicState?.osc==="resync"?300:1800);
     }
@@ -123,42 +127,21 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
     const port=types.includes("MIDI")?(locale==="ja"?`（${name}）`:` (${name})`):"";
     return t("target",{types:types.join(" / "),port});
   }
-  function markup(){
-    return `<section class="im" id="input-monitor"><div class="row"><h2>${icon("diagnostics")}Input Monitor</h2>
-      <strong class="push" role="status" data-im="state"></strong></div>${fields(false)}${scope()}
-      <div class="row">${btn("start","start","input","primary")}${btn("end","end","stop")}${btn("pause","pause","wait")}
-      ${btn("clear","clear","delete")}${btn("copy","copy","duplicate")}<small class="push" data-im="stats"></small></div>
-      <p class="hint" role="status" data-im="feedback"></p>
-      <div class="im-list"><div class="im-line im-head">${["time","input","source","message"].map(k=>`<span>${t(k)}</span>`).join("")}</div>
-      <div data-im="rows"></div></div><p class="hint">${t("limits")}</p></section>`;
-  }
   const el=(root,id)=>root.querySelector(`[data-im="${id}"]`);
   const visible=(r,s)=>(s.type==="all"||r.kind===s.type)&&(r.kind!=="midi"||!s.port||r.port===s.port);
   function options(root){
     const type=el(root,"type"),port=el(root,"port"),key=el(root,"keys");
-    const learn=root===dialog;
     const live=!!owner;
-    type.disabled=learn&&live;
+    type.disabled=live;
     port.disabled=type.disabled||!["all","midi"].includes(type.value)||!ports().length;
-    if(learn){
-      if(type.value!=="all")key.checked=type.value==="keyboard";
-      key.disabled=live||type.value!=="all";
-    }else{
-      key.disabled=live;
-      type.querySelector('[value=keyboard]').disabled=!key.checked;
-      if(!key.checked&&type.value==="keyboard")type.value="all";
-    }
+    if(type.value!=="all")key.checked=type.value==="keyboard";
+    key.disabled=live||type.value!=="all";
     el(root,"scope").hidden=!key.checked;
   }
   function attach(){
     const root=document.querySelector("#input-monitor");
-    if(!root)return;
-    if(owner){
-      owner.root=root;
-      el(root,"type").value=owner.type;el(root,"port").value=owner.port;
-      el(root,"keys").checked=owner.keyEnd>now();
-    }
-    bind(root);paint(root);
+    if(root&&owner&&!owner.learn)owner.root=root;
+    view.attach(root,owner?.learn?null:owner);
   }
   function addTrigger(){
     if(owner||dialog.open||!context().draft.chains.length)return;
@@ -178,10 +161,6 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
     root.onchange=e=>{
       if(root===dialog&&e.target===el(root,"type"))el(root,"keys").checked=false;
       options(root);
-      if(owner&&!owner.learn){
-        owner.type=el(root,"type").value;owner.port=el(root,"port").value;
-        paint(root);
-      }
     };
     root.onclick=e=>{
       const b=e.target.closest("button");
@@ -192,11 +171,9 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
           if(s||document.hidden||!context().draft.chains.length)return;
           leave();
           return addManually();
-        case "detect":case "start":return start(root);
-        case "end":case "cancel":return leave();
-        case "copy":return copy(s);
-        case "clear":case "retry":return change(s,b.dataset.im);
-        case "pause":return change(s,s.paused?"resume":"pause");
+        case "detect":return start(root);
+        case "cancel":return leave();
+        case "retry":return change(s,"retry");
         case "use":return choose(s);
         case "pick":s.selected=Number(b.dataset.id);paint(root);
       }
@@ -205,10 +182,10 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
   function displayRows(s,items){
     const box=el(s.root,"rows");
     if(!items.length){
-      box.textContent=s.learn?t("operate"):t(s.rows.length?"none":"empty");
+      box.textContent=t("operate");
       return;
     }
-    if(s.learn){
+    {
       // Preserve button identity, scroll and focus while samples coalesce.
       if(!box.childElementCount)box.replaceChildren();
       const valid=new Set(items.map(r=>String(r.id)));
@@ -224,12 +201,10 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
         b.querySelector("b").textContent=safe(message(r,true));
         b.querySelector("small").textContent=`${names[r.kind]} · ${safe(source(r))} · ×${r.count}`;
       }
-    }else{
-      box.innerHTML=items.map(r=>`<div class="im-line"><time>${time(r.timestamp_ms)}</time><span>${icon(r.kind)}${names[r.kind]}</span>
-        <span>${esc(safe(source(r)))}</span><span>${esc(safe(message(r,false)))}</span></div>`).join("");
     }
   }
   function paint(root){
+    if(root!==dialog)return view.render(owner);
     const s=owner,learn=root===dialog,live=s?.phase==="live",items=live?s.rows.filter(r=>visible(r,s)):[];
     options(root);
     if(learn){
@@ -243,12 +218,6 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       el(root,"use").hidden=el(root,"retry").hidden=!s;
       el(root,"use").disabled=!live||!items.some(r=>r.id===s.selected);
       el(root,"retry").disabled=!live;
-    }else{
-      el(root,"start").hidden=!!s;el(root,"end").hidden=!s;
-      el(root,"pause").disabled=!live;
-      el(root,"pause").innerHTML=icon(s?.paused?"input":"wait")+t(s?.paused?"resume":"pause");
-      el(root,"clear").disabled=!live||!s.rows.length&&!s.stats?.excluded&&!s.stats?.lost&&!s.stats?.overwritten;
-      el(root,"copy").disabled=!items.some(r=>r.kind!=="keyboard");
     }
     const state=!s?learn?"":"idle":!live?s.phase:learn?items.length?"choose":"wait":s.paused?"paused":s.rows.length?"live":"wait";
     el(root,"state").textContent=state?t(state):"";
@@ -266,35 +235,36 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
     const n=now(),before=s.rows.length;
     const expired=s.keyEnd>0&&s.keyEnd<=n;
     if(expired){
-      s.keyEnd=0;el(s.root,"keys").checked=false;
-      el(s.root,"scope").hidden=true;
-      if(!s.learn&&s.type==="keyboard"){
-        s.type="all";
-        el(s.root,"type").value=s.type;
+      s.keyEnd=0;
+      if(s.learn){
+        el(s.root,"keys").checked=false;
+        options(s.root);
+      }else{
+        s.keysExpired=true;s.copy=null;view.expire();
       }
-      options(s.root);
     }
-    s.rows=s.rows.filter(r=>r.expires>n&&(r.kind!=="keyboard"||s.keyEnd>n));
+    if(expired||s.rows.some(r=>r.expires<=n||r.kind==="keyboard"&&s.keyEnd<=n))
+      s.rows=s.rows.filter(r=>r.expires>n&&(r.kind!=="keyboard"||s.keyEnd>n));
     if(s.learn&&s.selected==null)s.selected=s.rows[0]?.id;
     return expired||before!==s.rows.length;
   }
   function tick(s){
     if(!current(s))return;
-    if(now()>=s.deadline||now()>=s.ttl)return stop(s,"expired");
+    if(now()>=s.deadline||now()>=s.ttl||context().base!==s.base)return stop(s,"expired");
     if(prune(s))paint(s.root);
+    if(!s.learn)return view.tick();
     const seconds=end=>Math.ceil((end-now())/1000);
-    if(s.learn)el(s.root,"timer").textContent=t("left",{seconds:seconds(s.deadline)});
-    el(s.root,"countdown").textContent=s.keyEnd&&!s.learn?t("keysLeft",{seconds:seconds(s.keyEnd)}):"";
+    el(s.root,"timer").textContent=t("left",{seconds:seconds(s.deadline)});
   }
   const command=(s,body)=>send({...s.lease,number:++s.number,...body});
   const update=(s,action)=>command(s,{op:"update",action});
-  async function start(root){
+  async function start(root,options){
     if(owner||document.hidden)return;
-    const learn=root===dialog,keys=el(root,"keys").checked;
+    const learn=root===dialog,keys=learn?el(root,"keys").checked:options.keys;
     if(learn&&(context().blocked||!context().draft.chains.length))return leave();
-    const s=owner={root,learn,phase:"prepare",type:el(root,"type").value,port:el(root,"port").disabled?"":el(root,"port").value,
-      rows:[],number:0,cursor:0,epoch:0,...context()};
-    el(root,"feedback").textContent="";
+    const s=owner={root,learn,phase:"prepare",type:learn?el(root,"type").value:"all",port:learn&&!el(root,"port").disabled?el(root,"port").value:"",
+      rows:[],number:0,cursor:0,epoch:0,gaps:0,direction:options?.direction,...context()};
+    if(learn)el(root,"feedback").textContent="";
     updateBar();paint(root);
     try{
       const state=await endpoint();
@@ -302,14 +272,15 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       if(state.active)return stop(s,"conflict");
       const at=now();
       const x=await send({op:"start",mode:learn?"learn":"monitor",generation:s.base.generation,base:state.base,
-        request_id:crypto.randomUUID(),keys,source:learn?s.type:"all",port:learn&&s.port?s.port:null});
+         request_id:crypto.randomUUID(),keys,direction:s.direction,source:learn?s.type:"all",port:learn&&s.port?s.port:null});
       s.lease={token:x.token,session:x.session};
       if(!current(s))return update(s,"leave").catch(()=>{});
-      if(x.inputs.base!==x.session||x.inputs.starts_paused!==learn||!x.inputs.active)throw Error();
+      if(x.inputs.base!==x.session||x.inputs.starts_paused!==learn||!x.inputs.active||context().base!==s.base||
+         !learn&&(x.contract!=="monitor_v2"||s.direction!==x.direction))throw Error();
       Object.assign(s,{phase:"live",sub:x.subscription,deadline:at+x.limit_ms,ttl:at+x.ttl_ms,keyEnd:keys?at+x.keys_ms:0,beat:at+1600});
       publish(x.inputs);watch();
       s.timer=setInterval(()=>tick(s),80);
-      tick(s);paint(root);poll(s);
+      paint(s.root);tick(s);poll(s);
     }catch(e){if(current(s))stop(s,e.error==="busy"?"conflict":"failed")}
   }
   async function poll(s){
@@ -320,15 +291,41 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       if(now()>=s.beat){
         const at=now(),x=await update(s,"heartbeat");
         if(!current(s)||epoch!==s.epoch)return;
+        if(x.session!==s.lease.session||x.number!==s.number||now()>=s.ttl||now()>=s.deadline)throw Error();
         s.ttl=at+x.ttl_ms;s.beat=at+1600;
         if(s.keyEnd)s.keyEnd=Math.min(s.keyEnd,at+x.keys_ms);
       }
-      if(s.paused)return;
-      const at=now(),p=await command(s,{op:"read",subscription:s.sub,cursor:s.cursor});
+      const copy=s.copy;
+      if(s.paused&&!copy)return;
+      const at=now(),p=await command(s,{op:"read",subscription:s.sub,cursor:copy?0:s.cursor,copy:!!copy});
       if(!current(s)||s.epoch!==epoch)return;
-      if(p.session!==s.lease.session||p.subscription!==s.sub||p.cursor<s.cursor||now()>=s.ttl||now()>=s.deadline)throw Error();
-      if(!p.rows.length&&s.stats&&Object.keys(s.stats).every(k=>p[k]===s.stats[k]))return;
+      if(p.session!==s.lease.session||p.subscription!==s.sub||p.paused!==!!s.paused||p.cursor<s.cursor||now()>=s.ttl||now()>=s.deadline||
+         context().base!==s.base||!s.learn&&(p.direction!==s.direction||p.contract!=="monitor_v2"))throw Error();
+      if(s.keyEnd)s.keyEnd=Math.min(s.keyEnd,at+p.keys_ms);
+      if(copy){
+        if(prune(s))paint(s.root);
+        if(s.copy!==copy)return;
+        s.copy=null;
+        const ids=new Set(s.rows.map(r=>r.seq));
+        view.copyText(JSON.parse(p.text).filter(r=>copy.has(r.seq)&&ids.has(r.seq)&&r.kind!=="keyboard"&&at+r.remaining_ms>now()));
+        paint(s.root);return;
+      }
+      if(!p.rows.length&&s.stats&&p.cursor===s.cursor&&p.oldest===s.oldest&&Object.keys(s.stats).every(k=>p[k]===s.stats[k])){
+        s.idle=true;return;
+      }
+      s.idle=false;
       s.stats={lost:p.lost,overwritten:p.overwritten,excluded:p.excluded,overflow:p.overflow};
+      s.oldest=p.oldest;
+      if(!s.learn){
+        // A zero cursor can also follow an empty page or Clear. Only the
+        // first snapshot is exempt from read gaps, even if its cursor is 0.
+        if(s.readOnce)s.gaps+=s.cursor?p.unavailable:p.cursor-p.rows.length;
+        s.readOnce=true;
+        for(const row of p.rows)row.expires=at+Math.min(row.remaining_ms,60000);
+        s.rows=p.rows.concat(p.oldest==null||p.rows.length===100?[]:s.rows.filter(r=>r.seq>=p.oldest)).slice(0,100);
+        s.cursor=p.cursor;
+        prune(s);paint(s.root);return;
+      }
       s.cursor=p.cursor;
       s.rows=s.rows.filter(r=>p.oldest!==null&&r.seq>=p.oldest);
       for(const row of p.rows){
@@ -336,36 +333,34 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
         const i=s.rows.findIndex(x=>x.id===r.id);
         if(i<0)s.rows.push(r);else s.rows[i]=r;
       }
-      if(!s.learn)s.rows.sort((a,b)=>b.seq-a.seq);
       let bytes=0;
       s.rows=s.rows.filter((r,i)=>i<(s.learn?16:100)&&(bytes+=r.payload_bytes)<=102400);
       prune(s);paint(s.root);
     }catch(e){
       if(current(s)&&epoch===s.epoch&&e.error!=="rate")stop(s,"failed");
     }finally{
-      if(current(s)&&s.phase!=="closing")s.poll=setTimeout(()=>poll(s),105);
+      if(current(s)&&s.phase!=="closing")s.poll=setTimeout(()=>poll(s),s.learn?105:s.paused||s.idle?200:150);
     }
   }
   async function change(s,action){
     if(!current(s)||s.phase!=="live")return;
-    s.epoch++;s.phase="prepare";
+    const epoch=++s.epoch;
+    s.phase="prepare";s.copy=null;
+    if(action==="clear"){view.clear();s.gaps=0;s.stats=null;s.readOnce=true}
     if(action==="retry"||action==="clear"){s.rows=[];s.selected=null}
     paint(s.root);
     try{
       const p=await update(s,action);
-      if(!current(s))return;
+      if(!current(s)||epoch!==s.epoch)return;
+      if(context().base!==s.base||now()>=s.deadline||now()>=s.ttl||
+         !(p.subscription>s.sub)||!(p.cursor>=s.cursor))throw Error();
       s.sub=p.subscription;s.paused=p.paused;s.phase="live";
       if(action==="clear"||action==="retry"){s.cursor=p.cursor;s.stats=null}
       paint(s.root);
     }catch{if(current(s))stop(s,"failed")}
   }
-  async function copy(s){
-    prune(s);
-    const data=s.rows.filter(r=>r.kind!=="keyboard"&&visible(r,s)).map(r=>[time(r.timestamp_ms),names[r.kind],safe(source(r)),safe(message(r,false))]);
-    if(!data.length)return;
-    let result="copied";
-    try{await navigator.clipboard.writeText(JSON.stringify(data))}catch{result="copyFailed"}
-    if(current(s))el(s.root,"feedback").textContent=t(result);
+  function copy(s,items){
+    if(current(s)&&s.phase==="live")s.copy=new Set(items.filter(r=>r.kind!=="keyboard").map(r=>r.seq));
   }
   function stop(s,reason){
     if(s!==owner)return;
@@ -376,9 +371,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
     }
     if(dialog.open){dialog.close();dialog.replaceChildren()}
     if(s&&!s.learn){
-      el(s.root,"keys").checked=false;
-      paint(s.root);
-      el(s.root,"feedback").textContent=reason?t(reason):"";
+      s.copy=null;view.reset(reason);
     }else if(reason)notice(()=>t(reason));
     updateBar();watch();
   }
@@ -425,5 +418,5 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
   window.addEventListener("pagehide",()=>{leave();clearTimeout(watchTimer);watchId++});
   window.addEventListener("pageshow",watch);
   watch();
-  return {active:()=>!!owner,addTrigger,markup,attach,leave,localize:announce};
+  return {active:()=>!!owner,addTrigger,markup:view.markup,attach,leave,localize:announce};
 }

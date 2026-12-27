@@ -28,7 +28,7 @@ let translationRoot;
 const $ = selector => (translationRoot??document).querySelector(selector);
 const main = $("main");
 const dialog = $("dialog");
-const tabs = {chains:"Action Chains",triggers:"Triggers",monitor:"Input Monitor",settings:"Settings"};
+const tabs = {chains:"Action Chains",triggers:"Triggers",monitor:"Monitor",settings:"Settings"};
 const aliases = Object.freeze({
   "HTTP Request":"connect",
   monitor:"diagnostics",
@@ -612,7 +612,7 @@ function pickerAction(select) {
     tr("midi.help.changePort");
 }
 
-let appliedTriggers=[];
+let appliedTriggers=[],appliedChains=[];
 function midiStatus() {
   if (!$("#midi-panel")) return;
   const m = draft.settings.midi;
@@ -1728,6 +1728,7 @@ async function load() {
     pairView=null;pairNote="";
     appliedSettings = applied?.settings;
     appliedTriggers = applied?.triggers ?? [];
+    appliedChains = applied?.chains ?? [];
     credential = view.credential;
     activeCredential = view.applied_credential;
     await status();
@@ -1959,6 +1960,7 @@ async function submit(retry,confirmed) {
       base.generation = result.applied_generation;
       appliedSettings = saved.settings;
       appliedTriggers = saved.triggers;
+      appliedChains = saved.chains;
       activeCredential = credential;
       notice();
       selections.clear();
@@ -2140,7 +2142,7 @@ function redraw(){
 }
 const inputs=inputTools({
   icon,updateBar,notice,addManually,
-  context:()=>({base,draft,target:selected.chains,appliedSettings,blocked:busy||unsupported||!!unresolved}),
+  context:()=>({base,draft,target:selected.chains,appliedSettings,appliedChains,blocked:busy||unsupported||!!unresolved}),
   insert(item){
     draft.triggers.push(item);
     navigate("triggers",item.id);

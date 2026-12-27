@@ -259,6 +259,10 @@ fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
             get(async || script(include_str!("webui/inputs.js"))),
         )
         .route(
+            "/monitor.js",
+            get(async || script(include_str!("webui/monitor.js"))),
+        )
+        .route(
             "/http.js",
             get(async || script(include_str!("webui/http.js"))),
         )
@@ -312,7 +316,11 @@ fn editor(session: Arc<Session>, routes: Router, app: &'static str) -> Router {
             get(async || {
                 (
                     [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("webui/style.css"),
+                    concat!(
+                        include_str!("webui/style.css"),
+                        "\n",
+                        include_str!("webui/monitor.css")
+                    ),
                 )
             }),
         );

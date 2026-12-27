@@ -44,6 +44,33 @@ impl History {
 mod tests {
     use super::*;
     #[test]
+    fn late_counters_cannot_cross_clear_or_session() {
+        for close in [false, true] {
+            let h = pool(Mode::Monitor);
+            let old = h.arrival().unwrap();
+            if close {
+                h.clear();
+                h.monitor_for_test(Direction::Both, false);
+            } else {
+                h.change(Action::Clear);
+            }
+            for counter in [&h.lost, &h.outside] {
+                h.count(old.generation, counter);
+            }
+            let page = h.page(1, 2, 0, false, None).1;
+            assert_eq!(page["lost"], 0);
+            assert_eq!(page["excluded"], 0);
+            let current = h.arrival().unwrap();
+            h.count(current.generation, &h.lost);
+            h.count(current.generation, &h.outside);
+            h.change(Action::Pause);
+            h.count(current.generation, &h.lost);
+            let page = h.page(1, 3, 0, false, None).1;
+            assert_eq!(page["lost"], 1);
+            assert_eq!(page["excluded"], 1);
+        }
+    }
+    #[test]
     fn monitor_out_only_keeps_ids_after_input_eviction_and_expiry() {
         for direction in [Direction::Out, Direction::Both] {
             let h = History::default();
@@ -507,6 +534,7 @@ struct Store {
 }
 #[derive(Default)]
 pub struct History {
+    counter_boundary: std::sync::RwLock<()>,
     capture: AtomicU8,
     outside: AtomicU64,
     ids: AtomicU64,
@@ -516,6 +544,15 @@ pub struct History {
     store: Mutex<Option<Store>>,
 }
 impl History {
+    // Fence the generation check and increment together. A reader of the
+    // history never holds this lock, and producers never wait for a reset.
+    fn count(&self, generation: u64, counter: &AtomicU64) {
+        if let Ok(_guard) = self.counter_boundary.try_read()
+            && self.active.load(SeqCst) == generation
+        {
+            counter.fetch_add(1, SeqCst);
+        }
+    }
     // The id denotes an immutable match within one subscription. Repeated
     // samples replace values and sequence, never the matching condition.
     pub(super) fn candidate(
@@ -581,7 +618,7 @@ impl History {
             return None;
         }
         if mask & 2 == 0 {
-            self.outside.fetch_add(1, SeqCst);
+            self.count(generation, &self.outside);
             return None;
         }
         self.arrival().filter(|a| a.generation == generation)
@@ -604,9 +641,7 @@ impl History {
     }
     fn push(&self, arrival: Arrival, data: Data, bytes: &[u8]) {
         if self.capture.load(SeqCst) & 3 == 2 {
-            if self.active.load(SeqCst) == arrival.generation {
-                self.outside.fetch_add(1, SeqCst);
-            }
+            self.count(arrival.generation, &self.outside);
             return;
         }
         self.insert(arrival, data, bytes, None)
@@ -616,7 +651,7 @@ impl History {
             return;
         }
         let Ok(mut guard) = self.store.try_lock() else {
-            self.lost.fetch_add(1, SeqCst);
+            self.count(arrival.generation, &self.lost);
             return;
         };
         let Some(s) = guard.as_mut() else { return };
@@ -693,7 +728,9 @@ impl History {
         direction: Direction,
     ) -> u64 {
         let generation = self.counter.fetch_add(1, SeqCst) + 1;
-        *self.store.lock().unwrap() = Some(Store {
+        let mut guard = self.store.lock().unwrap();
+        let boundary = self.counter_boundary.write().unwrap();
+        *guard = Some(Store {
             direction,
             rows: VecDeque::with_capacity(if l.mode == Mode::Learn {
                 CANDIDATES
@@ -727,6 +764,8 @@ impl History {
             },
             SeqCst,
         );
+        drop(guard);
+        drop(boundary);
         self.active.store(generation, SeqCst);
         generation
     }
@@ -752,6 +791,7 @@ impl History {
             return gone();
         };
         self.disable();
+        let boundary = self.counter_boundary.write().unwrap();
         s.generation = self.counter.fetch_add(1, SeqCst) + 1;
         match action {
             Action::Pause => s.paused = true,
@@ -766,6 +806,7 @@ impl History {
             }
             _ => unreachable!(),
         }
+        drop(boundary);
         if !s.paused {
             self.active.store(s.generation, SeqCst)
         }
@@ -795,18 +836,17 @@ impl History {
             now < r.arrival.at + MINUTE
                 && (!r.data.private() || (!copy && s.keys.is_some_and(|t| now < t)))
         };
-        if cursor < s.cursor {
-            rows.reserve(s.rows.len());
-            rows.extend(
-                s.rows
-                    .iter()
-                    .filter(valid)
-                    .filter(|r| r.seq > cursor)
-                    .cloned(),
-            );
+        let mut oldest = None;
+        let mut bytes = 0;
+        let delta = s.cursor.saturating_sub(cursor);
+        rows.reserve(delta.min(s.rows.len() as u64) as usize);
+        for row in s.rows.iter().filter(valid) {
+            oldest = Some(oldest.map_or(row.seq, |n: u64| n.min(row.seq)));
+            bytes += row.size();
+            if row.seq > cursor {
+                rows.push(row.clone());
+            }
         }
-        let oldest = s.rows.iter().filter(valid).map(|r| r.seq).min();
-        let bytes = s.rows.iter().filter(valid).map(Row::size).sum::<usize>();
         let (direction, paused, last, lost, overwritten, excluded, overflow) = (
             s.direction,
             s.paused,
