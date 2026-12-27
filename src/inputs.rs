@@ -11,6 +11,7 @@ use std::{
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use uuid::Uuid;
 pub mod history;
+use history::Direction;
 use history::Source;
 
 #[cfg(test)]
@@ -59,6 +60,7 @@ pub enum Action {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Start {
+        direction: Option<Direction>,
         mode: Mode,
         generation: u64,
         base: u64,
@@ -558,6 +560,7 @@ impl Control {
         match request {
             Request::Choose { .. } | Request::Ready { .. } => unreachable!(),
             Request::Start {
+                direction,
                 mode,
                 generation,
                 base,
@@ -566,6 +569,10 @@ impl Control {
                 source,
                 port,
             } => {
+                if mode == Mode::Learn && direction.is_some() {
+                    return (400, json!({"error":"direction"}));
+                }
+                let direction = direction.unwrap_or_default();
                 // The base is single-use even after a lost start ACK and expiry.
                 if self.lease.is_some()
                     || generation != config
@@ -599,17 +606,20 @@ impl Control {
                     p.admission.advance()
                 }
                 let session = p.revision.fetch_add(1, SeqCst) + 1;
-                let subscription =
-                    p.admission
-                        .1
-                        .open(self.lease.as_ref().unwrap(), session, source, port);
+                let subscription = p.admission.1.open(
+                    self.lease.as_ref().unwrap(),
+                    session,
+                    source,
+                    port,
+                    direction,
+                );
                 if !p.valid(boundary) {
                     self.close(p);
                     return unavailable();
                 }
                 (
                     200,
-                    json!({"session":session,"subscription":subscription,"token":token,"heartbeat_ms":2000,"ttl_ms":TTL.as_millis(),"limit_ms":limit.as_millis(),"keys_ms":if keys{60000}else{0},"inputs":p.snapshot()}),
+                    json!({"contract":"monitor_v2","direction":direction,"session":session,"subscription":subscription,"token":token,"heartbeat_ms":2000,"ttl_ms":TTL.as_millis(),"limit_ms":limit.as_millis(),"keys_ms":if keys{60000}else{0},"inputs":p.snapshot()}),
                 )
             }
             Request::Read {

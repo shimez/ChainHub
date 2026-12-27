@@ -884,6 +884,7 @@ impl Lifecycle {
 }
 
 struct Dispatch<'a> {
+    observed: Option<crate::inputs::history::Arrival>,
     stamp: u64,
     indices: std::slice::Iter<'a, usize>,
     input: Rc<[Value]>,
@@ -905,6 +906,7 @@ impl<'a> Dispatch<'a> {
     fn new(config: &'a ValidatedConfig, message: osc::Message) -> Self {
         Self {
             stamp: 0,
+            observed: None,
             indices: config.candidate_indices(&message.address).iter(),
             input: message.arguments.into(),
             seen: HashSet::new(),
@@ -941,7 +943,7 @@ impl<'a> Dispatch<'a> {
             return self.targets.is_empty();
         }
         if let Some(id) = self.targets.pop() {
-            engine.request(id, self.input.clone(), log)
+            engine.request_from(id, self.input.clone(), log, None, self.observed)
         }
         self.targets.is_empty()
     }
@@ -1122,6 +1124,7 @@ async fn listen(
                                     )
                                 }
                                 let mut cursor = Dispatch::new(config, message);
+                                cursor.observed = arrival;
                                 cursor.stamp = engine.admission.stamp();
                                 dispatch = Some(cursor);
                             }
@@ -1147,7 +1150,7 @@ async fn listen(
             }
             if midi_pending {
                 use crate::midi::Step;
-                let (step, source) = status.midi.step_source(lifecycle.generation);
+                let (step, source, observed) = status.midi.step_observed(lifecycle.generation);
                 match step {
                     Step::Idle => midi_pending = false,
                     Step::Continue => progress = true,
@@ -1158,6 +1161,7 @@ async fn listen(
                                 Rc::from(&args.map(Value::Int32)[..len]),
                                 log,
                                 Some(serial),
+                                observed,
                             );
                         }
                         progress = true;

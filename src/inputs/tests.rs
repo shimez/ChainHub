@@ -61,6 +61,7 @@ fn invalidate_after_precheck_cannot_adopt_new_boundary() {
         let old = p.boundary.load(SeqCst);
         assert!(p.valid(old));
         let req = Request::Start {
+            direction: None,
             mode,
             generation: 7,
             base: 0,
@@ -118,6 +119,7 @@ async fn cancelled_commands_and_busy_operations_cannot_take_ownership() {
     let mut c = Control::default();
     let start = || {
         p.submit(Request::Start {
+            direction: None,
             mode: Mode::Learn,
             generation: 0,
             base: 0,
@@ -149,6 +151,7 @@ async fn cancelled_commands_and_busy_operations_cannot_take_ownership() {
 fn start(c: &mut Control, p: &Port, now: Instant, mode: Mode) -> Uuid {
     let permit = p.exclusive.clone().try_acquire_owned().unwrap();
     let request = Request::Start {
+        direction: None,
         mode,
         generation: 7,
         base: 0,
@@ -247,6 +250,7 @@ fn stale_heartbeat_never_renews_and_lost_ack_cannot_reopen() {
     assert!(!c.active());
     for base in [0, 2] {
         let request = Request::Start {
+            direction: None,
             mode: Mode::Learn,
             generation: 7,
             base,

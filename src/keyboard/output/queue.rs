@@ -10,12 +10,14 @@ use std::{
 type Reply = SyncSender<Result<Outcome>>;
 pub(crate) type Receipt = Receiver<Result<Outcome>>;
 struct Job {
+    picked: Option<Arc<std::sync::atomic::AtomicBool>>,
     id: Stamp,
     op: KeyAction,
     previous: Option<u64>,
     reply: Reply,
 }
 struct Finish {
+    observed: Option<crate::inputs::history::Arrival>,
     owner: Owner,
     success: bool,
     reply: Reply,
@@ -28,7 +30,7 @@ struct Queue {
     last_request: Option<(u64, u64)>,
     jobs: VecDeque<Job>,
     finishing: VecDeque<Finish>,
-    clear: Vec<Reply>,
+    clear: Vec<(Reply, Option<crate::inputs::history::Arrival>)>,
     epoch: u64,
     next: u64,
     next_hold: u64,
@@ -42,12 +44,38 @@ struct Queue {
     owners: Vec<Owner>,
 }
 struct Inner {
+    admission: crate::inputs::Admission,
     generation: u64,
     q: Mutex<Queue>,
     changed: Condvar,
     wake: Arc<tokio::sync::Notify>,
 }
 impl Inner {
+    fn release_result(
+        &self,
+        start: Option<crate::inputs::history::Arrival>,
+        operation: &'static str,
+        run: Option<u64>,
+        success: bool,
+    ) {
+        if let Some(start) = start {
+            use crate::inputs::history::{Detail, Output};
+            self.admission.history().finish(
+                Output {
+                    detail: Detail::Keyboard(operation),
+                    result: if success { "released" } else { "unknown" },
+                    stage: if success { "api_returned" } else { "unknown" },
+                    value: None,
+                    run,
+                    generation: self.generation,
+                    input: None,
+                    start,
+                },
+                &[],
+                None,
+            )
+        }
+    }
     fn begin(&self, q: &mut Queue) {
         q.busy = Some(Instant::now() + Duration::from_millis(500));
         self.wake.notify_one();
@@ -70,18 +98,21 @@ pub(crate) struct Output {
 }
 impl Output {
     pub fn start(
+        admission: crate::inputs::Admission,
         generation: u64,
         wake: Arc<tokio::sync::Notify>,
         watch: Arc<Watch>,
     ) -> std::io::Result<Self> {
-        Self::spawn(generation, wake, Driver::new(Windows, watch))
+        Self::spawn(admission, generation, wake, Driver::new(Windows, watch))
     }
     pub(super) fn spawn<D: Device>(
+        admission: crate::inputs::Admission,
         generation: u64,
         wake: Arc<tokio::sync::Notify>,
         driver: Driver<D>,
     ) -> std::io::Result<Self> {
         let inner = Arc::new(Inner {
+            admission,
             generation,
             q: Mutex::default(),
             changed: Condvar::new(),
@@ -138,11 +169,21 @@ impl Output {
             handle: Some(handle),
         })
     }
+    #[cfg(test)]
     pub fn submit(
         &self,
         root: Owner,
         op: KeyAction,
         previous: Option<u64>,
+    ) -> Result<(u64, Receipt)> {
+        self.submit_observed(root, op, previous, None)
+    }
+    pub fn submit_observed(
+        &self,
+        root: Owner,
+        op: KeyAction,
+        previous: Option<u64>,
+        picked: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> Result<(u64, Receipt)> {
         if root.generation != self.inner.generation {
             return Err(Error::Stale);
@@ -175,6 +216,7 @@ impl Output {
         };
         let (reply, rx) = mpsc::sync_channel(1);
         q.jobs.push_back(Job {
+            picked,
             id,
             op,
             previous,
@@ -196,6 +238,7 @@ impl Output {
         }
         let (reply, rx) = mpsc::sync_channel(1);
         q.finishing.push_back(Finish {
+            observed: self.inner.admission.history().operation(true),
             owner,
             success,
             reply,
@@ -222,7 +265,12 @@ impl Output {
         }
         q.epoch = q.epoch.checked_add(1).ok_or(Error::Closed)?;
         let (reply, rx) = mpsc::sync_channel(1);
-        q.clear.push(reply);
+        let observed = if pause || emergency {
+            self.inner.admission.history().operation(true)
+        } else {
+            None
+        };
+        q.clear.push((reply, observed));
         self.inner.changed.notify_one();
         Ok(rx)
     }
@@ -368,9 +416,11 @@ impl<D: Device> Pump<D> {
     }
     fn job(&mut self, s: &Inner, j: Job) {
         if self.driver.focus_changed() {
+            let start = s.admission.history().operation(true);
             s.q.lock().unwrap().last_error = Some("foreground_changed");
             self.ledger.0.clear();
             let result = self.driver.trim(&[]);
+            s.release_result(start, "focus_release", None, result.is_ok());
             if result.is_err() {
                 self.fail(s)
             }
@@ -381,6 +431,7 @@ impl<D: Device> Pump<D> {
             s.post(j.reply, result.and(Err(Error::Conflict)));
             return;
         }
+        let held = self.driver.remaining();
         let mut next = self.ledger.clone();
         let result = next
             .plan(j.id, j.op, j.previous, Instant::now())
@@ -431,16 +482,28 @@ impl<D: Device> Pump<D> {
                     .keys()
                     .iter()
                     .any(|&code| !self.driver.owns(code));
+                let recovery = if lost || self.driver.remaining() > held {
+                    s.admission.history().operation(true)
+                } else {
+                    None
+                };
                 if lost && e != Error::Unconfirmed {
                     let _ = self.driver.trim(&[]);
                 }
                 if e == Error::Unconfirmed || lost || self.driver.trim(&self.ledger.keys()).is_err()
                 {
                     self.fail(s);
+                    s.release_result(
+                        recovery,
+                        "recovery",
+                        Some(j.id.root.serial),
+                        self.driver.remaining() == 0,
+                    );
                     self.commit(s);
                     s.post(j.reply, Err(Error::Unconfirmed));
                     return;
                 }
+                s.release_result(recovery, "recovery", Some(j.id.root.serial), true);
                 let mut q = s.q.lock().unwrap();
                 if j.id.epoch != q.epoch && !q.exit {
                     q.jobs.push_front(j);
@@ -486,7 +549,8 @@ impl<D: Device> Pump<D> {
                 {
                     s.post(r, res.map(|_| Outcome::Released))
                 }
-                for reply in replies {
+                for (reply, start) in replies {
+                    s.release_result(start, "emergency_release", None, res.is_ok());
                     s.post(reply, res)
                 }
                 continue;
@@ -499,8 +563,17 @@ impl<D: Device> Pump<D> {
                 }
                 s.begin(&mut q);
                 drop(q);
+                let before = self.ledger.0.len();
                 self.ledger.finish(f.owner, f.success, self.expired);
                 let result = self.recover(s);
+                if self.ledger.0.len() < before {
+                    s.release_result(
+                        f.observed,
+                        "hold_release",
+                        Some(f.owner.serial),
+                        result.is_ok(),
+                    )
+                }
                 s.post(f.reply, result);
                 continue;
             }
@@ -509,8 +582,13 @@ impl<D: Device> Pump<D> {
                     self.expired = true;
                     s.begin(&mut q);
                     drop(q);
+                    let start = s.admission.history().operation(true);
+                    let before = self.ledger.0.len();
                     self.ledger.0.retain(|_, h| !h.completed);
-                    let _ = self.recover(s);
+                    let result = self.recover(s);
+                    if self.ledger.0.len() < before {
+                        s.release_result(start, "trial_release", None, result.is_ok())
+                    }
                     continue;
                 }
                 let deadline = self
@@ -531,6 +609,9 @@ impl<D: Device> Pump<D> {
                 if !q.paused
                     && let Some(j) = q.jobs.pop_front()
                 {
+                    if let Some(flag) = &j.picked {
+                        flag.store(true, std::sync::atomic::Ordering::Release)
+                    }
                     s.begin(&mut q);
                     q.active = Some(j.id.root);
                     q.last_request = Some((j.id.request, j.id.root.serial));

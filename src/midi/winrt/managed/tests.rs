@@ -673,6 +673,47 @@ fn api_stall_is_per_output_even_after_action_deadline() {
 }
 
 #[test]
+fn monitor_forward_terminal_on_return_invalidation_and_late_api() {
+    use crate::inputs::{Admission, history::Direction as Capture};
+    for mode in 0..4 {
+        let a = Admission::default();
+        let h = a.history();
+        h.monitor_for_test(Capture::Both, false);
+        let mut st = fixture(vec![usb(1, Input), usb(2, Output)]);
+        let input = open(&mut st, 1);
+        let out = open(&mut st, 2);
+        let source = h.arrival().unwrap();
+        let trace = queue::ForwardTrace::new(&a, source, input.config, id(1), id(2), msg(5));
+        st.route_traced(input, msg(5), vec![], Some(out), trace);
+        if mode == 0 {
+            st.invalidate(1)
+        } else {
+            assert!(st.begin(out, msg(5), ZERO));
+            if mode == 1 {
+                st.invalidate(2)
+            }
+            st.returned(
+                out,
+                if mode == 2 {
+                    Err(Stage::Send.fault(Reason::Other))
+                } else {
+                    Ok(())
+                },
+                MS,
+            );
+            st.returned(out, Ok(()), MS * 2);
+        }
+        let p = h.read_test(false);
+        let rows = p["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["input"], source.id);
+        assert_eq!(
+            rows[0]["result"],
+            ["cancel_unsent", "unknown", "transport", "api_ok"][mode]
+        )
+    }
+}
+#[test]
 fn retained_connection_rejects_old_settings_input_forward_and_result() {
     let regs = vec![usb(1, Input), usb(2, Output)];
     let mut st = fixture(regs.clone());

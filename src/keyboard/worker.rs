@@ -287,6 +287,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 && epoch & 1 != 0
             {
                 local.gate.submit(Ticket {
+                    observed: arrival,
                     stamp,
                     generation: table.generation,
                     epoch,

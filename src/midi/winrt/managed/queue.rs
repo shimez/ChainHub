@@ -1,5 +1,65 @@
 use super::*;
+use crate::inputs::history::{Arrival, Detail, Output as Observation};
 use std::sync::OnceLock;
+
+pub(super) struct ForwardTrace {
+    admission: crate::inputs::Admission,
+    terminal: std::cell::Cell<Option<Observation>>,
+}
+impl ForwardTrace {
+    pub fn new(
+        admission: &crate::inputs::Admission,
+        input: Arrival,
+        generation: u64,
+        source: Uuid,
+        port: Uuid,
+        msg: Short,
+    ) -> Option<Self> {
+        let start = admission.history().operation(false)?;
+        let input = start.link(Some(input))?;
+        Some(Self {
+            admission: admission.clone(),
+            terminal: std::cell::Cell::new(Some(Observation {
+                start,
+                generation,
+                run: None,
+                input: Some(input),
+                detail: Detail::Midi {
+                    port: Some(port),
+                    source: Some(source),
+                    connection: None,
+                    word: Some(msg.packed()),
+                },
+                result: "busy",
+                stage: "unsent",
+                value: None,
+            })),
+        })
+    }
+    pub fn reject(&self, reason: &'static str) {
+        self.finish(reason, "unsent")
+    }
+    fn finish(&self, result: &'static str, stage: &'static str) {
+        if let Some(out) = self.terminal.take() {
+            self.admission.history().finish(
+                Observation {
+                    result,
+                    stage,
+                    ..out
+                },
+                &[],
+                None,
+            )
+        }
+    }
+}
+impl Drop for ForwardTrace {
+    fn drop(&mut self) {
+        if let Some(out) = self.terminal.take() {
+            self.admission.history().finish(out, &[], None)
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Outcome {
@@ -9,10 +69,15 @@ pub(super) enum Outcome {
     Unknown,
     Stopped,
 }
+#[derive(Default)]
+pub(super) struct Progress {
+    pub started: OnceLock<()>,
+    // Set before completion: None inside the cell means expired before send.
+    pub detail: OnceLock<Option<u32>>,
+}
 #[derive(Clone)]
 pub(super) struct Ticket {
-    // Set before completion: None inside the cell means expired before send.
-    pub detail: Arc<OnceLock<Option<u32>>>,
+    pub progress: Arc<Progress>,
     wake: Arc<tokio::sync::Notify>,
     pub origin: u64,
     pub output: Stamp,
@@ -38,6 +103,7 @@ pub(super) enum Cause {
     Forward(Stamp, Uuid),
 }
 pub(super) struct Job {
+    trace: Option<ForwardTrace>,
     request: u64,
     pub msg: Short,
     cause: Cause,
@@ -59,6 +125,14 @@ impl Job {
     fn settle(&self, out: Outcome) {
         if let Cause::Action(t) = &self.cause {
             t.settle(out)
+        }
+        if let Some(trace) = &self.trace {
+            match out {
+                Outcome::Sent => trace.finish("api_ok", "api_returned"),
+                Outcome::Failed => trace.finish("transport", "api_returned"),
+                Outcome::Unknown => trace.finish("unknown", "started"),
+                _ => trace.reject("cancel_unsent"),
+            }
         }
     }
     fn stopped(&self, origin: Option<u64>) -> bool {
@@ -107,7 +181,7 @@ impl Lease {
             if let Cause::Action(t) = &j.cause
                 && now >= t.deadline
             {
-                let _ = t.detail.set(None);
+                let _ = t.progress.detail.set(None);
                 j.settle(Outcome::Unsent);
                 false
             } else {
@@ -152,7 +226,7 @@ impl State {
     pub fn action(&mut self, out: Stamp, origin: u64, msg: Short, now: Duration) -> Option<Ticket> {
         self.tick(now);
         let t = Ticket {
-            detail: Arc::default(),
+            progress: Arc::default(),
             wake: self.completed.clone(),
             origin,
             output: out,
@@ -162,6 +236,7 @@ impl State {
         if self.enqueue(
             out,
             Job {
+                trace: None,
                 request: 0,
                 msg,
                 cause: Cause::Action(t.clone()),
@@ -183,6 +258,15 @@ impl State {
         }
         l.sequence += 1;
         j.request = l.sequence;
+        if let Some(trace) = &j.trace
+            && let Some(mut obs) = trace.terminal.get()
+        {
+            obs.result = "cancel_unsent";
+            if let Detail::Midi { connection, .. } = &mut obs.detail {
+                *connection = Some(out.connection)
+            }
+            trace.terminal.set(Some(obs))
+        }
         l.fifo.push_back(j);
         let stat = self.stats.entry(l.reg.id).or_default();
         stat.peak = stat.peak.max(l.fifo.len());
@@ -191,6 +275,16 @@ impl State {
     // The caller supplies the complete deduplicated Trigger match set and
     // optional preselected Full/Filtered destination. Admission is per event.
     pub fn route(&mut self, input: Stamp, msg: Short, matches: Vec<Uuid>, forward: Option<Stamp>) {
+        self.route_traced(input, msg, matches, forward, None)
+    }
+    pub fn route_traced(
+        &mut self,
+        input: Stamp,
+        msg: Short,
+        matches: Vec<Uuid>,
+        forward: Option<Stamp>,
+        trace: Option<ForwardTrace>,
+    ) {
         if !self.current(input) || self.leases[&input.serial].reg.key.direction != Input {
             return;
         }
@@ -201,6 +295,7 @@ impl State {
                     request: 0,
                     msg,
                     cause: Cause::Forward(input, self.leases[&input.serial].reg.id),
+                    trace,
                 },
             )
         {
@@ -293,6 +388,9 @@ impl State {
             return false;
         }
         let l = self.leases.get_mut(&out.serial).unwrap();
+        if let Cause::Action(t) = &l.fifo.front().unwrap().cause {
+            let _ = t.progress.started.set(());
+        }
         l.running = Some(Running {
             job: l.fifo.pop_front().unwrap(),
             output: out,
@@ -335,7 +433,7 @@ impl State {
             if let Cause::Action(t) = &r.job.cause
                 && let Err(f) = result
             {
-                let _ = t.detail.set(Some(f.code.unwrap_or_default()));
+                let _ = t.progress.detail.set(Some(f.code.unwrap_or_default()));
             }
             r.job.settle(if result.is_ok() {
                 Outcome::Sent

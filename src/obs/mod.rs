@@ -272,6 +272,7 @@ pub struct Completion {
 }
 
 struct Progress {
+    terminal: Option<Outcome>,
     unmatched: bool,
     key: Key,
     generation: u64,
@@ -299,6 +300,7 @@ impl Progress {
 
     fn finish(&mut self, outcome: Outcome, candidates: Option<CandidateBatch>) {
         if let Some(sender) = self.reply.take() {
+            self.terminal = Some(outcome);
             let _ = sender.send(Completion {
                 key: self.key,
                 generation: self.generation,
@@ -322,6 +324,9 @@ type Register = Arc<Mutex<Progress>>;
 pub struct Cancellation(Register);
 
 impl Cancellation {
+    pub fn terminal(&self) -> Option<Outcome> {
+        self.0.lock().unwrap().terminal
+    }
     pub fn stop(&self) -> Option<Outcome> {
         let mut p = self.0.lock().unwrap();
         p.reply.as_ref()?;
@@ -567,6 +572,7 @@ impl Owner {
         check(&mut s)?;
         let (reply, receiver) = oneshot::channel();
         let register = Arc::new(Mutex::new(Progress {
+            terminal: None,
             unmatched: false,
             key,
             generation,

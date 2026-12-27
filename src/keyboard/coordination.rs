@@ -38,11 +38,21 @@ impl Gate {
     }
 }
 impl Keyboard {
+    #[cfg(test)]
     pub(crate) fn send_key(
         &self,
         root: Owner,
         op: KeyAction,
         previous: Option<u64>,
+    ) -> Result<(u64, Receipt), Error> {
+        self.send_observed(root, op, previous, None)
+    }
+    pub(crate) fn send_observed(
+        &self,
+        root: Owner,
+        op: KeyAction,
+        previous: Option<u64>,
+        picked: Option<Arc<AtomicBool>>,
     ) -> Result<(u64, Receipt), Error> {
         let slot = self.gate.output.lock().unwrap();
         if op == KeyAction::ReleaseAll && slot.is_none() {
@@ -55,7 +65,7 @@ impl Keyboard {
         }
         slot.as_ref()
             .ok_or(Error::Closed)?
-            .submit(root, op, previous)
+            .submit_observed(root, op, previous, picked)
     }
     pub(crate) fn finish_keys(&self, owner: Owner, success: bool) -> Option<Receipt> {
         let slot = self.gate.output.lock().unwrap();

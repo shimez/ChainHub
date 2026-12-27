@@ -121,6 +121,7 @@ impl Keyboard {
             && epoch & 1 != 0
         {
             self.gate.submit(Ticket {
+                observed: None,
                 stamp: self.gate.inputs.admission.stamp(),
                 generation: table.generation,
                 epoch,
@@ -407,6 +408,7 @@ async fn queue_epoch_capture_and_engine_boundary() {
     keyboard.publish(1);
     let submit = || {
         keyboard.gate.submit(Ticket {
+            observed: None,
             stamp: keyboard.gate.inputs.admission.stamp(),
             generation: 1,
             epoch: keyboard.gate.epoch.load(SeqCst),

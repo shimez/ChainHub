@@ -10,9 +10,134 @@ use std::{
 const BYTES: usize = 1024;
 const ROWS: usize = 100;
 const CANDIDATES: usize = 16;
+mod output;
+pub use output::*;
+#[cfg(test)]
+impl History {
+    pub(crate) fn monitor_for_test(&self, direction: Direction, keys: bool) {
+        let now = Instant::now();
+        self.open(
+            &Lease {
+                monitor: None,
+                _permit: Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap(),
+                mode: Mode::Monitor,
+                token: Uuid::new_v4(),
+                number: 0,
+                hard: now + MINUTE,
+                until: now + TTL,
+                keys: keys.then_some(now + MINUTE),
+                boundary: 0,
+                next_read: now,
+                prune: None,
+            },
+            1,
+            Source::All,
+            None,
+            direction,
+        );
+    }
+    pub(crate) fn read_test(&self, copy: bool) -> Value {
+        self.page(1, 1, 0, copy, None).1
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn monitor_out_only_keeps_ids_after_input_eviction_and_expiry() {
+        for direction in [Direction::Out, Direction::Both] {
+            let h = History::default();
+            h.monitor_for_test(direction, false);
+            let source = h.arrival().unwrap();
+            let peer = "127.0.0.1:2".parse().unwrap();
+            h.osc(source, peer, b"/x\0\0,\0\0\0");
+            for _ in 0..101 {
+                h.osc(h.arrival().unwrap(), peer, b"/x\0\0,\0\0\0")
+            }
+            let start = h.operation(false).unwrap();
+            h.finish(
+                Output {
+                    start,
+                    run: Some(1),
+                    generation: 5,
+                    input: start.link(Some(source)),
+                    detail: Detail::Obs("GetVersion"),
+                    result: "response_ok",
+                    stage: "responded",
+                    value: None,
+                },
+                &[],
+                None,
+            );
+            let p = h.read_test(false);
+            assert_eq!(p["rows"][0]["input"], source.id);
+            assert_eq!(
+                p["rows"].as_array().unwrap().len(),
+                if direction == Direction::Out { 1 } else { 100 }
+            );
+            h.maintain(Instant::now() + MINUTE, false);
+            assert!(h.store.lock().unwrap().as_ref().unwrap().rows.is_empty())
+        }
+    }
+    #[test]
+    fn integrated_budget_consent_and_late_completions() {
+        let h = pool(Mode::Monitor);
+        let peer = "127.0.0.1:1".parse().unwrap();
+        let mut packet = b"/x\0\0,is\0\0\0\0\x01".to_vec();
+        packet.extend("値".repeat(600).as_bytes());
+        packet.resize((packet.len() + 1).next_multiple_of(4), 0);
+        let origin = h.arrival().unwrap();
+        let make = |start: Arrival, detail| Output {
+            start,
+            detail,
+            input: start.link(Some(origin)),
+            run: Some(7),
+            generation: 1,
+            result: "api_ok",
+            stage: "api_returned",
+            value: None,
+        };
+        for _ in 0..52 {
+            h.osc(h.arrival().unwrap(), peer, &packet);
+            h.finish(
+                make(
+                    h.operation(false).unwrap(),
+                    Detail::Osc(Some(peer), packet.len()),
+                ),
+                &packet,
+                None,
+            )
+        }
+        let p = h.page(1, 1, 1, false, None).1;
+        assert_eq!(p["bytes"], 102400);
+        assert_eq!(p["overwritten"], 4);
+        assert_eq!(p["unavailable"], 3);
+        for row in p["rows"].as_array().unwrap() {
+            assert_eq!(row["original_bytes"], packet.len());
+            assert_eq!(row["truncated"], true);
+            assert_eq!(row["arguments"][0]["value"], 1);
+            assert_eq!(row["arguments"][1]["value"], "値".repeat((1024 - 12) / 3));
+        }
+        let key = make(h.operation(true).unwrap(), Detail::Keyboard("down"));
+        h.finish(key, &[], None);
+        assert_eq!(h.read_test(false)["rows"][0]["kind"], "keyboard");
+        assert!(
+            !h.read_test(true)["text"]
+                .as_str()
+                .unwrap()
+                .contains("keyboard")
+        );
+        h.maintain(Instant::now(), false);
+        assert!(h.operation(true).is_none());
+        h.finish(key, &[], None);
+        assert_eq!(h.read_test(false)["rows"].as_array().unwrap().len(), 99);
+        let old = make(h.operation(false).unwrap(), Detail::Obs("GetVersion"));
+        h.change(Action::Clear);
+        h.finish(old, &[], None);
+        assert_eq!(h.page(1, 2, 0, false, None).1["rows"], json!([]));
+        assert_eq!(h.operation(false).unwrap().link(Some(origin)), None);
+        assert!(pool(Mode::Learn).operation(false).is_none());
+    }
     fn pool(mode: Mode) -> History {
         let h = History::default();
         let now = Instant::now();
@@ -30,7 +155,17 @@ mod tests {
             prune: None,
         };
         assert!(h.arrival().is_none());
-        h.open(&lease, 1, Source::All, None);
+        h.open(
+            &lease,
+            1,
+            Source::All,
+            None,
+            if mode == Mode::Learn {
+                Direction::In
+            } else {
+                Direction::Both
+            },
+        );
         h
     }
     #[test]
@@ -165,6 +300,7 @@ pub enum Source {
 
 #[derive(Clone, Copy)]
 pub struct Arrival {
+    pub id: u64,
     generation: u64,
     at: Instant,
     wall: SystemTime,
@@ -203,13 +339,25 @@ impl Midi {
 }
 #[derive(Clone, Copy)]
 enum Data {
+    Out(Output),
     Osc { peer: SocketAddr, len: usize },
     Midi(Midi),
     Key(Key),
 }
 impl Data {
+    fn private(self) -> bool {
+        matches!(
+            self,
+            Self::Key(_)
+                | Self::Out(Output {
+                    detail: Detail::Keyboard(_),
+                    ..
+                })
+        )
+    }
     fn source(self) -> Source {
         match self {
+            Self::Out(_) => Source::All,
             Self::Osc { .. } => Source::Osc,
             Self::Midi(_) => Source::Midi,
             Self::Key(_) => Source::Keyboard,
@@ -218,16 +366,25 @@ impl Data {
 }
 #[derive(Clone)]
 struct Row {
+    path: Option<Arc<[Location]>>,
     arrival: Arrival,
     seq: u64,
     id: u64,
     count: u64,
     data: Data,
-    payload: [u8; BYTES],
+    payload: Arc<[u8]>,
 }
 impl Row {
     fn size(&self) -> usize {
         match self.data {
+            Data::Out(o) => match o.detail {
+                Detail::Osc(..) => self.payload.len(),
+                Detail::Midi { word: Some(w), .. } => output::short_size(w),
+                Detail::Midi { word: None, .. } => 0,
+                Detail::Keyboard(_) => 1,
+                Detail::Obs(label) => label.len(),
+                Detail::Http(..) => 17,
+            },
             Data::Osc { len, .. } => len.min(BYTES),
             Data::Key(_) => 4,
             Data::Midi(m) => m.len as usize,
@@ -242,6 +399,7 @@ impl Row {
     }
     fn eligible(&self) -> bool {
         match self.data {
+            Data::Out(_) => false,
             Data::Osc { len, .. } => len <= BYTES && self.header().is_some(),
             Data::Key(k) => k.eligible,
             Data::Midi(m) => m.voice() < 15,
@@ -278,17 +436,8 @@ impl Row {
     }
     fn render(&self, now: Instant, config: Option<&chainhub::config::ValidatedConfig>) -> Value {
         let mut item = match self.data {
-            Data::Osc { peer, len } => {
-                let decoded = (len <= BYTES)
-                    .then(|| chainhub::osc::decode(&self.payload[..len]).ok())
-                    .flatten();
-                let prefix = self.payload.split(|&v| v == 0).next().unwrap();
-                let address = std::str::from_utf8(prefix)
-                    .unwrap_or_else(|e| std::str::from_utf8(&prefix[..e.valid_up_to()]).unwrap());
-                let tags = self.header().map(|(_, t)| String::from_utf8_lossy(t));
-                json!({"kind":"osc","peer":peer,"address":address,"address_complete":prefix.len()<BYTES,"types":tags,
-                    "arguments":decoded.map(|m|m.arguments),"truncated":len>BYTES})
-            }
+            Data::Out(out) => out.render(self, config),
+            Data::Osc { peer, len } => self.osc(peer, len),
             Data::Midi(m) => {
                 let [status, a, b] = m.bytes;
                 let name = config
@@ -317,6 +466,11 @@ impl Row {
                 json!({"kind":"keyboard","key":crate::keyboard::observed_name(k.vk),"down":k.down,"modifiers":k.modifiers})
             }
         };
+        if !matches!(self.data, Data::Out(_)) {
+            item["dir"] = json!("IN");
+            item["input"] = json!(self.arrival.id);
+            item["result"] = json!("received");
+        }
         item["seq"] = json!(self.seq);
         item["payload_bytes"] = json!(self.size());
         item["id"] = json!(self.id);
@@ -335,6 +489,7 @@ fn wall(t: SystemTime) -> u128 {
     t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()
 }
 struct Store {
+    direction: Direction,
     rows: VecDeque<Row>,
     mode: Mode,
     source: Source,
@@ -352,6 +507,9 @@ struct Store {
 }
 #[derive(Default)]
 pub struct History {
+    capture: AtomicU8,
+    outside: AtomicU64,
+    ids: AtomicU64,
     active: AtomicU64,
     counter: AtomicU64,
     lost: AtomicU64,
@@ -389,6 +547,7 @@ impl History {
         };
         let v = row.render(now, None);
         let condition = match row.data {
+            Data::Out(_) => return None,
             Data::Osc { .. } => {
                 json!({"kind":"osc","address":v["address"],"arguments":v["arguments"].as_array()?})
             }
@@ -406,10 +565,26 @@ impl History {
     pub fn arrival(&self) -> Option<Arrival> {
         let generation = self.active.load(SeqCst);
         (generation != 0).then(|| Arrival {
+            id: self.ids.fetch_add(1, SeqCst) + 1,
             generation,
             at: Instant::now(),
             wall: SystemTime::now(),
         })
+    }
+    pub fn operation(&self, keyboard: bool) -> Option<Arrival> {
+        let generation = self.active.load(SeqCst);
+        if generation == 0 {
+            return None;
+        }
+        let mask = self.capture.load(SeqCst);
+        if mask == 0 || keyboard && mask & 4 == 0 {
+            return None;
+        }
+        if mask & 2 == 0 {
+            self.outside.fetch_add(1, SeqCst);
+            return None;
+        }
+        self.arrival().filter(|a| a.generation == generation)
     }
     pub fn osc(&self, arrival: Arrival, peer: SocketAddr, packet: &[u8]) {
         self.push(
@@ -428,6 +603,18 @@ impl History {
         self.push(arrival, Data::Key(k), &[])
     }
     fn push(&self, arrival: Arrival, data: Data, bytes: &[u8]) {
+        if self.capture.load(SeqCst) & 3 == 2 {
+            if self.active.load(SeqCst) == arrival.generation {
+                self.outside.fetch_add(1, SeqCst);
+            }
+            return;
+        }
+        self.insert(arrival, data, bytes, None)
+    }
+    fn insert(&self, arrival: Arrival, data: Data, bytes: &[u8], path: Option<Arc<[Location]>>) {
+        if self.active.load(SeqCst) != arrival.generation {
+            return;
+        }
         let Ok(mut guard) = self.store.try_lock() else {
             self.lost.fetch_add(1, SeqCst);
             return;
@@ -441,9 +628,13 @@ impl History {
         {
             return;
         }
-        if (s.source != Source::All && s.source != data.source())
+        if (if matches!(data, Data::Out(_)) {
+            s.direction == Direction::In
+        } else {
+            s.direction == Direction::Out
+        }) || (s.source != Source::All && s.source != data.source())
             || matches!(data,Data::Midi(m) if s.port.is_some_and(|id|id!=m.port))
-            || (matches!(data, Data::Key(_)) && s.keys.is_none_or(|t| now >= t))
+            || (data.private() && s.keys.is_none_or(|t| now >= t))
         {
             s.excluded += 1;
             return;
@@ -454,10 +645,13 @@ impl History {
             id: s.cursor + 1,
             count: 1,
             data,
-            payload: [0; BYTES],
+            payload: if bytes.is_empty() {
+                Arc::default()
+            } else {
+                Arc::from(&bytes[..bytes.len().min(BYTES)])
+            },
+            path,
         };
-        let n = bytes.len().min(BYTES);
-        row.payload[..n].copy_from_slice(&bytes[..n]);
         if s.mode == Mode::Learn {
             if !row.eligible()
                 || (matches!(data, Data::Osc { .. }) && chainhub::osc::decode(bytes).is_err())
@@ -490,9 +684,17 @@ impl History {
         self.disable();
         *self.store.lock().unwrap() = None
     }
-    pub(super) fn open(&self, l: &Lease, session: u64, source: Source, port: Option<Uuid>) -> u64 {
+    pub(super) fn open(
+        &self,
+        l: &Lease,
+        session: u64,
+        source: Source,
+        port: Option<Uuid>,
+        direction: Direction,
+    ) -> u64 {
         let generation = self.counter.fetch_add(1, SeqCst) + 1;
         *self.store.lock().unwrap() = Some(Store {
+            direction,
             rows: VecDeque::with_capacity(if l.mode == Mode::Learn {
                 CANDIDATES
             } else {
@@ -512,17 +714,30 @@ impl History {
             excluded: 0,
             lost_base: self.lost.load(SeqCst),
         });
+        self.outside.store(0, SeqCst);
+        self.capture.store(
+            if l.mode == Mode::Learn {
+                0
+            } else {
+                (match direction {
+                    Direction::In => 1,
+                    Direction::Out => 2,
+                    Direction::Both => 3,
+                }) | if l.keys.is_some() { 4 } else { 0 }
+            },
+            SeqCst,
+        );
         self.active.store(generation, SeqCst);
         generation
     }
     pub(super) fn maintain(&self, now: Instant, keys: bool) {
         if let Some(s) = self.store.lock().unwrap().as_mut() {
             if !keys {
+                self.capture.fetch_and(!4, SeqCst);
                 s.keys = None
             }
-            s.rows.retain(|v| {
-                now < v.arrival.at + MINUTE && (keys || !matches!(v.data, Data::Key(_)))
-            });
+            s.rows
+                .retain(|v| now < v.arrival.at + MINUTE && (keys || !v.data.private()));
         }
     }
     pub(super) fn renew(&self, until: Instant) -> Option<Instant> {
@@ -546,6 +761,7 @@ impl History {
                 s.overwritten = 0;
                 s.overflow = 0;
                 s.excluded = 0;
+                self.outside.store(0, SeqCst);
                 s.lost_base = self.lost.load(SeqCst);
             }
             _ => unreachable!(),
@@ -567,7 +783,7 @@ impl History {
         config: Option<&chainhub::config::ValidatedConfig>,
     ) -> Reply {
         let now = Instant::now();
-        let mut rows = Vec::with_capacity(ROWS);
+        let mut rows = Vec::new();
         let guard = self.store.lock().unwrap();
         let Some(s) = guard.as_ref() else {
             return gone();
@@ -577,24 +793,41 @@ impl History {
         }
         let valid = |r: &&Row| {
             now < r.arrival.at + MINUTE
-                && (!matches!(r.data, Data::Key(_)) || (!copy && s.keys.is_some_and(|t| now < t)))
+                && (!r.data.private() || (!copy && s.keys.is_some_and(|t| now < t)))
         };
-        rows.extend(
-            s.rows
-                .iter()
-                .filter(valid)
-                .filter(|r| r.seq > cursor)
-                .cloned(),
+        if cursor < s.cursor {
+            rows.reserve(s.rows.len());
+            rows.extend(
+                s.rows
+                    .iter()
+                    .filter(valid)
+                    .filter(|r| r.seq > cursor)
+                    .cloned(),
+            );
+        }
+        let oldest = s.rows.iter().filter(valid).map(|r| r.seq).min();
+        let bytes = s.rows.iter().filter(valid).map(Row::size).sum::<usize>();
+        let (direction, paused, last, lost, overwritten, excluded, overflow) = (
+            s.direction,
+            s.paused,
+            s.cursor,
+            self.lost.load(SeqCst) - s.lost_base,
+            s.overwritten,
+            s.excluded,
+            s.overflow,
         );
-        let mut page = json!({"session":session,"subscription":s.generation,"paused":s.paused,"cursor":s.cursor,
-            "oldest":s.rows.iter().filter(valid).map(|r|r.seq).min(),"lost":self.lost.load(SeqCst)-s.lost_base,
-            "overwritten":s.overwritten,"excluded":s.excluded,"overflow":s.overflow,
-            "bytes":s.rows.iter().filter(valid).map(Row::size).sum::<usize>(),"server_ms":wall(SystemTime::now()),
-            "ttl_ms":s.until.saturating_duration_since(now).as_millis(),"keys_ms":s.keys.map_or(0,|t|t.saturating_duration_since(now).as_millis())});
+        let excluded = excluded + self.outside.load(SeqCst);
         let keys = s.keys;
         let until = s.until;
         let learn = s.mode == Mode::Learn;
         drop(guard);
+        let unavailable = if learn || copy || cursor == 0 {
+            0
+        } else {
+            last.saturating_sub(cursor)
+                .saturating_sub(rows.len() as u64)
+        };
+        let mut page = json!({"session":session,"subscription":subscription,"contract":"monitor_v2","direction":direction,"paused":paused,"cursor":last,"oldest":oldest,"lost":lost,"overwritten":overwritten,"excluded":excluded,"overflow":overflow,"unavailable":unavailable,"bytes":bytes,"server_ms":wall(SystemTime::now()),"ttl_ms":until.saturating_duration_since(now).as_millis(),"keys_ms":keys.map_or(0,|t|t.saturating_duration_since(now).as_millis())});
         if !learn {
             rows.reverse()
         }

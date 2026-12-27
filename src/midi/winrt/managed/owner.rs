@@ -188,7 +188,13 @@ pub(super) fn input(h: &Shared, s: Serial, rx: Receiver<Slot>, route: Route) -> 
                                     },
                                 );
                             }
-                            st.receive_at(stamp, id, msg, slot.2)
+                            st.receive_observed(
+                                stamp,
+                                id,
+                                msg,
+                                slot.2,
+                                slot.3.map(|at| (&h.admission, at)),
+                            )
                         } else {
                             let (matches, forward) = route(id, msg);
                             st.route(stamp, msg, matches, forward);

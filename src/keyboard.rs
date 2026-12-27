@@ -28,6 +28,7 @@ const CAPACITY: usize = 32;
 const LEASE: Duration = Duration::from_secs(30);
 
 pub struct Ticket {
+    observed: Option<crate::inputs::history::Arrival>,
     stamp: u64,
     generation: u64,
     epoch: u64,
@@ -166,7 +167,7 @@ impl Keyboard {
             // Serialize the last check with the acknowledgement of a capture lease.
             let _control = self.control.lock().unwrap();
             if self.gate.epoch.load(SeqCst) == t.epoch {
-                engine.request(row.chain_id, Rc::from([]), log);
+                engine.request_from(row.chain_id, Rc::from([]), log, None, t.observed);
             }
         }
     }
@@ -278,6 +279,7 @@ impl Keyboard {
             let mut slot = self.gate.output.lock().unwrap();
             if slot.is_none() {
                 match output::Output::start(
+                    self.gate.inputs.admission.clone(),
                     generation,
                     self.gate.wake.clone(),
                     self.gate.watch.clone(),

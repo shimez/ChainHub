@@ -78,7 +78,13 @@ pub(crate) fn fake(
 ) -> (Output, Arc<Mutex<Model>>) {
     let m = Arc::new(Mutex::new(Model::default()));
     (
-        Output::spawn(g, wake, Driver::new(Fake(m.clone()), watch)).unwrap(),
+        Output::spawn(
+            Default::default(),
+            g,
+            wake,
+            Driver::new(Fake(m.clone()), watch),
+        )
+        .unwrap(),
         m,
     )
 }
@@ -172,6 +178,27 @@ fn unconfirmed_retry_and_no_blind_up() {
         o.resume();
         assert_eq!(m.lock().unwrap().events.len(), [4, 2, 1][mode]);
     }
+}
+#[test]
+fn monitor_emergency_release_is_private_and_terminal() {
+    let admission = crate::inputs::Admission::default();
+    let h = admission.history();
+    h.monitor_for_test(crate::inputs::history::Direction::Both, true);
+    let m = Arc::new(Mutex::new(Model::default()));
+    let o = Output::spawn(
+        admission.clone(),
+        1,
+        Arc::default(),
+        Driver::new(Fake(m.clone()), Arc::default()),
+    )
+    .unwrap();
+    run(&o, 1, Down(4, 0)).unwrap();
+    wait(o.emergency().unwrap()).unwrap();
+    assert!(m.lock().unwrap().held.is_empty());
+    let p = h.read_test(false);
+    assert_eq!(p["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(p["rows"][0]["operation"], "emergency_release");
+    assert_eq!(h.read_test(true)["text"], "[]");
 }
 #[test]
 fn stalled_queue_cut_and_late_down() {

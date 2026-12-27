@@ -12,6 +12,7 @@ impl<'a> Engine<'a> {
     }
     pub(super) fn start_http(&mut self, mut run: Run<'a>, request: &http::Request, log: &mut Log) {
         let Some(wait) = self.wait_id.checked_add(1) else {
+            self.observe(&run, ("protected", "unsent", None), &[]);
             return self.event(
                 log,
                 "ERROR",
@@ -66,6 +67,7 @@ impl<'a> Engine<'a> {
             return self.event(log, "ERROR", &run, "HTTP invalid position decision=stopped");
         };
         let elapsed = done.elapsed.as_millis();
+        self.observe(&run, monitor::http_status(done), &[]);
         if let Some(pool) = &self.http {
             pool.record(done);
         }
@@ -135,6 +137,7 @@ impl<'a> Engine<'a> {
             || self.exiting
             || !matches!(run.current.actions.get(run.current.pc),Some(Action::HttpRequest(r)) if ticket.matches_request(self.config,r))
         {
+            self.observe(&run, ("unknown", "unknown", None), &[]);
             self.event(log, "ERROR", &run, "HTTP correlation decision=stopped");
         } else {
             self.http_result(run, log, wait, done)
@@ -142,11 +145,9 @@ impl<'a> Engine<'a> {
         true
     }
     fn cancelled(&self, t: &http::Ticket, run: &Run<'_>, log: &mut Log) {
-        let stage = if t.cancel().started {
-            "unknown"
-        } else {
-            "unsent"
-        };
+        let done = t.cancel();
+        self.observe(run, monitor::http_status(done), &[]);
+        let stage = if done.started { "unknown" } else { "unsent" };
         self.event(
             log,
             "INFO",

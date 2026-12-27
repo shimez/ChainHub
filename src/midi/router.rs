@@ -9,6 +9,7 @@ use std::io;
 
 #[derive(Default)]
 struct Event {
+    observed: Option<crate::inputs::history::Arrival>,
     epoch: u64,
     serial: usize,
     args: [i32; 3],
@@ -121,6 +122,7 @@ impl Router {
         self.begin_at(id, serial, msg, 0)
     }
     pub(super) fn begin_at(&mut self, id: Uuid, serial: usize, msg: Short, epoch: u64) {
+        self.scratch.observed = None;
         let [a, b] = msg.data.map(i32::from);
         let voice = match msg.status >> 4 {
             8 => Voice::NoteOff,
@@ -205,6 +207,12 @@ impl Router {
             self.peak = self.peak.max(self.waiting);
             wake.notify_one();
         }
+    }
+    pub(super) fn observe(&mut self, at: Option<crate::inputs::history::Arrival>) {
+        self.scratch.observed = at;
+    }
+    pub(super) fn current_input(&self) -> Option<crate::inputs::history::Arrival> {
+        self.current.observed
     }
     pub(super) fn step(&mut self, live: impl FnOnce(usize) -> bool) -> Step {
         let e = &mut self.current;

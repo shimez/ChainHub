@@ -700,6 +700,7 @@ async fn cancellation_on_both_sides_of_start_send_before_flush() {
     for cancel_first in [true, false] {
         let (tx, rx) = oneshot::channel();
         let cancel = Cancellation(Arc::new(Mutex::new(Progress {
+            terminal: None,
             unmatched: false,
             key: key(1),
             generation: 1,
@@ -722,6 +723,8 @@ async fn cancellation_on_both_sides_of_start_send_before_flush() {
             assert_eq!(cancel.cancel(), Stage::Started);
         }
         let outcome = rx.await.unwrap().outcome;
+        assert_eq!(cancel.terminal(), Some(outcome));
+        assert_eq!(cancel.stop(), None);
         assert_eq!(
             outcome,
             if cancel_first {

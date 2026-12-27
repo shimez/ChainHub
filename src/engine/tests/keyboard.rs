@@ -2,6 +2,48 @@ use super::{calls::*, *};
 use crate::keyboard::Keyboard;
 use Action::Keyboard as K;
 use KeyAction::*;
+#[test]
+fn monitor_fake_keys_and_consent() {
+    use crate::inputs::history::Direction;
+    let c = chain(vec![
+        K(Down(4, 0)),
+        K(Up(4)),
+        K(Tap(5, 0, 10)),
+        K(ReleaseAll),
+    ]);
+    let root = c.id();
+    let cfg = validated(vec![c]);
+    for consent in [false, true] {
+        with_log(|log| {
+            let k = Keyboard::new();
+            let device = k.fake_output(0);
+            let mut e = Engine::new(&cfg);
+            e.keyboard = Some(k);
+            let admission = e.admission.clone();
+            let h = admission.history();
+            h.monitor_for_test(Direction::Both, consent);
+            e.request_from(root, input(1), log, None, h.arrival());
+            settle(&mut e, log);
+            let p = h.read_test(false);
+            let rows = p["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), if consent { 4 } else { 0 });
+            if consent {
+                assert_eq!(
+                    rows.iter()
+                        .map(|r| r["operation"].as_str().unwrap())
+                        .collect::<Vec<_>>(),
+                    ["release_all", "tap", "up", "down"]
+                );
+                assert!(
+                    rows.iter()
+                        .all(|r| r["result"] == "api_ok" && r.get("key").is_none())
+                );
+            }
+            assert_eq!(h.read_test(true)["text"], "[]");
+            assert!(device.lock().unwrap().held.is_empty());
+        });
+    }
+}
 
 fn settle(e: &mut Engine<'_>, log: &mut Log) -> Vec<String> {
     let end = Instant::now() + Duration::from_secs(3);

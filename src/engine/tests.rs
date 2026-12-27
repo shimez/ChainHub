@@ -5,6 +5,57 @@ use std::{fs, num::NonZeroUsize};
 mod calls;
 mod keyboard;
 mod loops;
+#[test]
+fn monitor_exact_origin_restart_ignore_and_one_terminal() {
+    use crate::inputs::history::Direction;
+    let cfg = config(vec![
+        (Retrigger::Ignore, vec![output()]),
+        (Retrigger::Restart, vec![output()]),
+    ]);
+    with_log(|log| {
+        let mut e = Engine::new(&cfg);
+        let adm = e.admission.clone();
+        let h = adm.history();
+        h.monitor_for_test(Direction::Out, false);
+        let a = h.arrival().unwrap();
+        let b = h.arrival().unwrap();
+        let roots = &cfg.config().chains;
+        for c in roots {
+            e.request_from(c.id(), input(3), log, None, Some(a))
+        }
+        for _ in 0..2 {
+            e.step(Instant::now(), || false, blocked, log)
+        }
+        for c in roots {
+            e.request_from(c.id(), input(3), log, None, Some(b))
+        }
+        calls::drain(&mut e, log);
+        e.stop("test", || false, log);
+        let p = h.read_test(false);
+        let rows = p["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.iter().filter(|r| r["input"] == a.id).count(), 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r["input"] == b.id && r["result"] == "api_ok")
+                .count(),
+            1
+        );
+        assert_eq!(
+            rows.iter()
+                .filter(|r| r["result"] == "cancel_unsent")
+                .count(),
+            2
+        );
+        assert_eq!(
+            rows.iter()
+                .map(|r| r["op"].as_u64().unwrap())
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            3
+        );
+    });
+}
 
 fn arg(n: usize) -> ValueSource {
     ValueSource::InputArgument {

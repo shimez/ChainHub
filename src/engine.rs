@@ -19,7 +19,9 @@ use std::{
 };
 use uuid::Uuid;
 
+mod monitor;
 mod request;
+use crate::inputs::history::Arrival;
 #[cfg(test)]
 mod tests;
 
@@ -85,6 +87,10 @@ impl<'a> Frame<'a> {
     }
 }
 struct Run<'a> {
+    key_picked: Option<Arc<std::sync::atomic::AtomicBool>>,
+    source: Option<Arrival>,
+    observation: std::cell::Cell<Option<Arrival>>,
+    word: Option<u32>,
     midi_source: Option<u64>,
     keys: Option<KeyGuard>,
     current: Frame<'a>,
@@ -315,6 +321,15 @@ impl<'a> Engine<'a> {
             obs::Outcome::Success => write && done.stage == obs::Stage::Awaiting,
         };
         // The ticket is one-shot. A mismatched terminal on this exact ticket
+        self.observe(
+            &run,
+            if matches && consistent {
+                monitor::obs_status(done.outcome)
+            } else {
+                ("unknown", "unknown", None)
+            },
+            &[],
+        );
         // cannot be retried; fail closed rather than leaving a stranded run.
         if !matches || !consistent {
             self.obs_error(
@@ -350,9 +365,17 @@ impl<'a> Engine<'a> {
         }
     }
     fn cancel_obs(&self, run: &Run<'_>, log: &mut Log) -> Option<(String, obs::Outcome)> {
-        if let Phase::Obs(_, key, generation, cancel) = &run.phase
-            && let Some(result) = cancel.stop()
-        {
+        if let Phase::Obs(_, key, generation, cancel) = &run.phase {
+            let stopped = cancel.stop();
+            self.observe(
+                run,
+                stopped
+                    .or_else(|| cancel.terminal())
+                    .map(monitor::obs_status)
+                    .unwrap_or(("unknown", "unknown", None)),
+                &[],
+            );
+            let result = stopped?;
             let Action::Obs { action, .. } = &run.current.actions[run.current.pc] else {
                 unreachable!()
             };
@@ -423,6 +446,7 @@ impl<'a> Engine<'a> {
     fn cancel_midi(&self, run: &Run<'_>, log: &mut Log) {
         if let Phase::Midi(r) = &run.phase {
             let result = r.cancel();
+            self.observe_midi(run, result);
             if !matches!(result, Outcome::Success | Outcome::Cancelled) {
                 self.midi_error(run, log, result.diagnostic(), result);
             }
@@ -445,6 +469,7 @@ impl<'a> Engine<'a> {
         };
         self.pending_midi.remove(&(r.deadline(), key.serial));
         let req = r.key();
+        self.observe_midi(&run, result);
         let m = self.midi.as_ref().unwrap();
         if result == Outcome::Success
             && run.key == key
@@ -475,8 +500,9 @@ impl<'a> Engine<'a> {
         }
         true
     }
+    #[cfg(test)]
     pub fn request(&mut self, id: ChainId, input: Rc<[Value]>, log: &mut Log) {
-        self.request_from(id, input, log, None)
+        self.request_from(id, input, log, None, None)
     }
     pub fn request_from(
         &mut self,
@@ -484,6 +510,7 @@ impl<'a> Engine<'a> {
         input: Rc<[Value]>,
         log: &mut Log,
         midi_source: Option<u64>,
+        source: Option<Arrival>,
     ) {
         if self.exiting {
             return;
@@ -507,6 +534,7 @@ impl<'a> Engine<'a> {
             }
             let mut old = self.runs.remove(&id).unwrap();
             restarting = old.keys.as_mut().and_then(|k| k.finish(false));
+            self.abandoned(&old);
             match old.phase {
                 Phase::Http(id, _) => self.cancel_http(id, &old, log),
                 Phase::Keyboard(_, waiting) => {
@@ -546,6 +574,10 @@ impl<'a> Engine<'a> {
             serial: self.next,
         };
         let run = Run {
+            key_picked: None,
+            source,
+            observation: Default::default(),
+            word: None,
             midi_source,
             keys: None,
             current: Frame::start(chain),
@@ -610,6 +642,9 @@ impl<'a> Engine<'a> {
         };
         let ticket = self.key_wait.swap_remove(i);
         let run = self.runs.remove(&ticket.chain).unwrap();
+        if !restart {
+            self.observe_key(&run, result)
+        }
         match result {
             Ok(_) if restart => {
                 self.event(log, "INFO", &run, "started");
@@ -628,6 +663,7 @@ impl<'a> Engine<'a> {
     pub fn cancel_key_waits(&mut self, log: &mut Log) {
         for key in std::mem::take(&mut self.key_wait) {
             if let Some(run) = self.runs.remove(&key.chain) {
+                self.abandoned(&run);
                 self.event(log, "ERROR", &run, "keyboard request invalidated");
             }
         }
@@ -660,6 +696,7 @@ impl<'a> Engine<'a> {
         self.writes.clear();
         self.deadlines.clear();
         for (_, run) in std::mem::take(&mut self.runs) {
+            self.abandoned(&run);
             self.exiting |= exiting();
             self.event(log, "INFO", &run, format_args!("stopped: {reason}"))
         }
@@ -712,6 +749,13 @@ impl<'a> Engine<'a> {
         log: &mut Log,
     ) {
         let result = send(&bytes, &target);
+        match &result {
+            Ok(()) => self.observe(&run, ("api_ok", "api_returned", None), &bytes),
+            Err(e) if e.kind() != io::ErrorKind::WouldBlock => {
+                self.observe(&run, ("transport", "api_returned", None), &bytes)
+            }
+            _ => {}
+        }
         match result {
             Ok(()) => self.advance(run, log),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -793,7 +837,10 @@ impl<'a> Engine<'a> {
         }
         match action {
             Action::Keyboard(op) => {
+                run.observation
+                    .set(self.admission.history().operation(true));
                 let Some(k) = &self.keyboard else {
+                    self.observe(&run, ("denied", "unsent", None), &[]);
                     return self.event(log, "ERROR", &run, "keyboard disabled");
                 };
                 let guard = run.keys.get_or_insert_with(|| KeyGuard {
@@ -810,22 +857,38 @@ impl<'a> Engine<'a> {
                 } else {
                     None
                 };
-                match k.send_key(guard.owner, *op, previous) {
+                run.key_picked = run
+                    .observation
+                    .get()
+                    .filter(|_| *op != KeyAction::ReleaseAll)
+                    .map(|_| Arc::default());
+                match k.send_observed(guard.owner, *op, previous, run.key_picked.clone()) {
                     Ok((id, r)) => {
                         if let KeyAction::Down(u, _) = op {
                             guard.previous.insert(*u, id);
                         }
                         self.wait_keys(run, r, false)
                     }
-                    Err(e) => self.event(log, "ERROR", &run, format_args!("keyboard {e:?}")),
+                    Err(e) => {
+                        self.observe_key(&run, Err(e));
+                        self.event(log, "ERROR", &run, format_args!("keyboard {e:?}"))
+                    }
                 }
             }
             Action::Midi(action) => {
+                run.observation
+                    .set(self.admission.history().operation(false));
+                run.word = None;
                 let word = match action.resolve(&run.input, run.current.index()) {
                     Ok(w) => w,
-                    Err(e) => return self.midi_error(&run, log,serde_json::json!({"code":"dispatch.unsent","args":{"reason":e.to_string()}}), format_args!("未送信: {e}")),
+                    Err(e) => {
+                        self.observe(&run, ("protected", "unsent", None), &[]);
+                        return self.midi_error(&run, log,serde_json::json!({"code":"dispatch.unsent","args":{"reason":e.to_string()}}), format_args!("未送信: {e}"));
+                    }
                 };
+                run.word = Some(word);
                 let Some(m) = &self.midi else {
+                    self.observe(&run, ("denied", "unsent", None), &[]);
                     return self.midi_error(
                         &run,
                         log,
@@ -853,20 +916,41 @@ impl<'a> Engine<'a> {
                         run.phase = Phase::Midi(r);
                         self.runs.insert(key.chain, run);
                     }
-                    Err(e) => self.midi_error(&run, log,serde_json::json!({"code":"dispatch.output_unsent","args":{"reason":e,"output":output.to_string()}}), format_args!("未送信: {e} ({output})")),
+                    Err(e) => {
+                        self.observe(
+                            &run,
+                            (
+                                if e == Midi::QUEUE_FULL {
+                                    "busy"
+                                } else {
+                                    "transport"
+                                },
+                                "unsent",
+                                None,
+                            ),
+                            &[],
+                        );
+                        self.midi_error(&run, log,serde_json::json!({"code":"dispatch.output_unsent","args":{"reason":e,"output":output.to_string()}}), format_args!("未送信: {e} ({output})"))
+                    }
                 }
             }
             Action::HttpRequest(request) => {
+                run.observation
+                    .set(self.admission.history().operation(false));
                 self.start_http(run, request, log);
             }
             Action::Obs { action, .. } => {
+                run.observation
+                    .set(self.admission.history().operation(false));
                 let op = match action.resolve(&run.input) {
                     Ok(op) => op,
                     Err(e) => {
+                        self.observe(&run, ("protected", "unsent", None), &[]);
                         return self.obs_error(&run, log, None, format_args!("Unsent: {e}"));
                     }
                 };
                 let Some(client) = &self.obs else {
+                    self.observe(&run, ("denied", "unsent", None), &[]);
                     return self.obs_error(
                         &run,
                         log,
@@ -896,12 +980,15 @@ impl<'a> Engine<'a> {
                         });
                         self.runs.insert(key.chain, run);
                     }
-                    Err(e) => self.failed_obs(
-                        run,
-                        log,
-                        obs::Outcome::Unsent(e),
-                        format_args!("Unsent: {e:?} {} {:?}", e.description(), snap.state),
-                    ),
+                    Err(e) => {
+                        self.observe(&run, monitor::obs_status(obs::Outcome::Unsent(e)), &[]);
+                        self.failed_obs(
+                            run,
+                            log,
+                            obs::Outcome::Unsent(e),
+                            format_args!("Unsent: {e:?} {} {:?}", e.description(), snap.state),
+                        )
+                    }
                 }
             }
             Action::Loop { count, actions } => {
@@ -982,7 +1069,10 @@ impl<'a> Engine<'a> {
                 arguments,
                 destination_override,
             } => {
+                run.observation
+                    .set(self.admission.history().operation(false));
                 if arguments.len() > osc::MAX_DATAGRAM {
+                    self.observe(&run, ("protected", "unsent", None), &[]);
                     self.event(log, "ERROR", &run, "message too large");
                     return;
                 }
@@ -991,6 +1081,7 @@ impl<'a> Engine<'a> {
                     match source.resolve_in(&run.input, run.current.index()) {
                         Ok(v) => values.push(v),
                         Err(e) => {
+                            self.observe(&run, ("protected", "unsent", None), &[]);
                             self.event(log, "ERROR", &run, e);
                             return;
                         }
@@ -1012,7 +1103,10 @@ impl<'a> Engine<'a> {
                 }
                 match osc::encode_values(address, values.iter().map(|v| v.as_ref())) {
                     Ok(bytes) => self.send(run, send, bytes, target.clone(), None, log),
-                    Err(e) => self.event(log, "ERROR", &run, e),
+                    Err(e) => {
+                        self.observe(&run, ("protected", "unsent", None), &[]);
+                        self.event(log, "ERROR", &run, e)
+                    }
                 }
             }
         }

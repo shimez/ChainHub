@@ -43,6 +43,9 @@ pub(crate) struct Receipt {
     h: Arc<Shared>,
 }
 impl Receipt {
+    pub fn started(&self) -> bool {
+        self.ticket.progress.started.get().is_some()
+    }
     pub fn deadline(&self) -> Instant {
         self.h.start + self.ticket.deadline
     }
@@ -61,6 +64,7 @@ impl Receipt {
             ResultCode::Stopped => Outcome::Cancelled,
             ResultCode::Failed => Outcome::Failed(
                 self.ticket
+                    .progress
                     .detail
                     .get()
                     .copied()
@@ -68,7 +72,9 @@ impl Receipt {
                     .unwrap_or_default(),
             ),
             ResultCode::Unknown => Outcome::Unknown,
-            ResultCode::Unsent if self.ticket.detail.get() == Some(&None) => Outcome::Expired,
+            ResultCode::Unsent if self.ticket.progress.detail.get() == Some(&None) => {
+                Outcome::Expired
+            }
             ResultCode::Unsent => Outcome::Disconnected,
         })
     }
@@ -142,6 +148,7 @@ impl Midi {
             s.last_detail = Some(detail)
         })
     }
+    pub const QUEUE_FULL: &'static str = "送信キュー満杯";
     pub fn submit(&self, request: Request, word: u32) -> Result<Receipt, &'static str> {
         let bytes = word.to_le_bytes();
         let len = short_len(bytes[0]).ok_or("不正なMIDIメッセージ")?;
@@ -157,7 +164,7 @@ impl Midi {
             };
             let ticket = s
                 .action(stamp, request.execution, msg, t)
-                .ok_or("送信キュー満杯")?;
+                .ok_or(Self::QUEUE_FULL)?;
             Ok(Receipt {
                 ticket,
                 request,
@@ -200,10 +207,18 @@ impl Midi {
                 l.reg.key.direction == Input && l.stamp.config == generation && s.current(l.stamp)
             })
     }
+    #[cfg(test)]
     pub fn step_source(&self, generation: u64) -> (Step, Option<u64>) {
+        let (step, source, _) = self.step_observed(generation);
+        (step, source)
+    }
+    pub fn step_observed(
+        &self,
+        generation: u64,
+    ) -> (Step, Option<u64>, Option<crate::inputs::history::Arrival>) {
         let mut s = self.h.state.lock().unwrap();
         if s.config != generation {
-            return (Step::Idle, None);
+            return (Step::Idle, None, None);
         }
         let State {
             router,
@@ -224,7 +239,11 @@ impl Midi {
                 })
             })
         });
-        (step, source)
+        (
+            step,
+            source,
+            router.as_ref().and_then(Router::current_input),
+        )
     }
     pub fn pause(&self) {
         self.h.edit(|s, _| {
@@ -611,12 +630,23 @@ impl State {
     pub(in crate::midi::winrt::managed) fn receive(&mut self, stamp: Stamp, id: Uuid, msg: Short) {
         self.receive_at(stamp, id, msg, 0)
     }
+    #[cfg(test)]
     pub(in crate::midi::winrt::managed) fn receive_at(
         &mut self,
         stamp: Stamp,
         id: Uuid,
         msg: Short,
         epoch: u64,
+    ) {
+        self.receive_observed(stamp, id, msg, epoch, None)
+    }
+    pub(in crate::midi::winrt::managed) fn receive_observed(
+        &mut self,
+        stamp: Stamp,
+        id: Uuid,
+        msg: Short,
+        epoch: u64,
+        observed: Option<(&crate::inputs::Admission, crate::inputs::history::Arrival)>,
     ) {
         if !self.current(stamp)
             || !self.settings.enabled
@@ -632,6 +662,7 @@ impl State {
         let mut matched = false;
         if let Some(router) = &mut self.router {
             router.begin_at(id, stamp.serial as usize, msg, epoch);
+            router.observe(observed.map(|(_, at)| at));
             while router.busy() {
                 if let Some((_, _, _, hit)) = router.advance() {
                     matched = hit;
@@ -646,18 +677,29 @@ impl State {
         {
             if matched && matches!(d.route, Some(Route::Filtered { .. })) {
                 flow.suppressed += 1
-            } else if self.cycles.contains_key(&id) {
-                flow.cycle += 1;
-                self.drops.forward += 1
-            } else if let Some(out) = self.output(dest) {
-                let before = self.drops.forward;
-                self.route(stamp, msg, vec![], Some(out));
-                if self.drops.forward != before {
-                    self.stats.entry(id).or_default().full += 1
-                }
             } else {
-                self.stats.entry(id).or_default().offline += 1;
-                self.drops.forward += 1
+                let trace = observed.and_then(|(a, input)| {
+                    super::super::queue::ForwardTrace::new(a, input, stamp.config, id, dest, msg)
+                });
+                if self.cycles.contains_key(&id) {
+                    if let Some(t) = trace {
+                        t.reject("protected")
+                    }
+                    flow.cycle += 1;
+                    self.drops.forward += 1
+                } else if let Some(out) = self.output(dest) {
+                    let before = self.drops.forward;
+                    self.route_traced(stamp, msg, vec![], Some(out), trace);
+                    if self.drops.forward != before {
+                        self.stats.entry(id).or_default().full += 1
+                    }
+                } else {
+                    self.stats.entry(id).or_default().offline += 1;
+                    if let Some(t) = trace {
+                        t.reject("transport")
+                    }
+                    self.drops.forward += 1
+                }
             }
         }
         if let Some(r) = &mut self.router {
