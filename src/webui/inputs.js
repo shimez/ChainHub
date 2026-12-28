@@ -233,18 +233,15 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
   }
   function prune(s){
     const n=now(),before=s.rows.length;
-    const expired=s.keyEnd>0&&s.keyEnd<=n;
+    const expired=s.learn&&s.keyEnd>0&&s.keyEnd<=n;
     if(expired){
       s.keyEnd=0;
-      if(s.learn){
-        el(s.root,"keys").checked=false;
-        options(s.root);
-      }else{
-        s.keysExpired=true;s.copy=null;view.expire();
-      }
+      el(s.root,"keys").checked=false;
+      options(s.root);
     }
-    if(expired||s.rows.some(r=>r.expires<=n||r.kind==="keyboard"&&s.keyEnd<=n))
-      s.rows=s.rows.filter(r=>r.expires>n&&(r.kind!=="keyboard"||s.keyEnd>n));
+    const allowKeys=s.learn?s.keyEnd>n:s.keys;
+    if(expired||s.rows.some(r=>r.expires<=n||r.kind==="keyboard"&&!allowKeys))
+      s.rows=s.rows.filter(r=>r.expires>n&&(r.kind!=="keyboard"||allowKeys));
     if(s.learn&&s.selected==null)s.selected=s.rows[0]?.id;
     return expired||before!==s.rows.length;
   }
@@ -277,7 +274,8 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       if(!current(s))return update(s,"leave").catch(()=>{});
       if(x.inputs.base!==x.session||x.inputs.starts_paused!==learn||!x.inputs.active||context().base!==s.base||
          !learn&&(x.contract!=="monitor_v2"||s.direction!==x.direction))throw Error();
-      Object.assign(s,{phase:"live",sub:x.subscription,deadline:at+x.limit_ms,ttl:at+x.ttl_ms,keyEnd:keys?at+x.keys_ms:0,beat:at+1600});
+      if(x.keys_ms!==(keys?x.limit_ms:0))throw Error();
+      Object.assign(s,{phase:"live",sub:x.subscription,deadline:at+x.limit_ms,ttl:at+x.ttl_ms,keys,keyEnd:learn&&keys?at+x.keys_ms:0,beat:at+1600});
       publish(x.inputs);watch();
       s.timer=setInterval(()=>tick(s),80);
       paint(s.root);tick(s);poll(s);
@@ -293,6 +291,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
         if(!current(s)||epoch!==s.epoch)return;
         if(x.session!==s.lease.session||x.number!==s.number||now()>=s.ttl||now()>=s.deadline)throw Error();
         s.ttl=at+x.ttl_ms;s.beat=at+1600;
+        if(!s.learn&&s.keys!==(x.keys_ms>0))throw Error();
         if(s.keyEnd)s.keyEnd=Math.min(s.keyEnd,at+x.keys_ms);
       }
       const copy=s.copy;
@@ -301,13 +300,20 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       if(!current(s)||s.epoch!==epoch)return;
       if(p.session!==s.lease.session||p.subscription!==s.sub||p.paused!==!!s.paused||p.cursor<s.cursor||now()>=s.ttl||now()>=s.deadline||
          context().base!==s.base||!s.learn&&(p.direction!==s.direction||p.contract!=="monitor_v2"))throw Error();
+      if(!s.learn&&s.keys!==(p.keys_ms>0))throw Error();
       if(s.keyEnd)s.keyEnd=Math.min(s.keyEnd,at+p.keys_ms);
       if(copy){
         if(prune(s))paint(s.root);
         if(s.copy!==copy)return;
         s.copy=null;
-        const ids=new Set(s.rows.map(r=>r.seq));
-        view.copyText(JSON.parse(p.text).filter(r=>copy.has(r.seq)&&ids.has(r.seq)&&r.kind!=="keyboard"&&at+r.remaining_ms>now()));
+        const expiry=new Map(s.rows.map(r=>[r.seq,r.expires]));
+        const rows=JSON.parse(p.text).filter(r=>copy.has(r.seq)&&expiry.has(r.seq)&&
+          (r.kind!=="keyboard"||s.keys)&&at+r.remaining_ms>now());
+        // Ctrl+C may precede the next expiry tick after the page has stalled.
+        const until=Math.min(...rows.map(r=>Math.min(expiry.get(r.seq),at+r.remaining_ms)));
+        const valid=()=>current(s)&&s.epoch===epoch&&context().base===s.base&&
+          now()<Math.min(s.deadline,s.ttl,until);
+        if(valid())view.copyText(rows,valid);
         paint(s.root);return;
       }
       if(!p.rows.length&&s.stats&&p.cursor===s.cursor&&p.oldest===s.oldest&&Object.keys(s.stats).every(k=>p[k]===s.stats[k])){
@@ -360,7 +366,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
     }catch{if(current(s))stop(s,"failed")}
   }
   function copy(s,items){
-    if(current(s)&&s.phase==="live")s.copy=new Set(items.filter(r=>r.kind!=="keyboard").map(r=>r.seq));
+    if(current(s)&&!s.learn&&s.phase==="live")s.copy=new Set(items.map(r=>r.seq));
   }
   function stop(s,reason){
     if(s!==owner)return;

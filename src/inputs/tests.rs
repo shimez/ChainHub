@@ -162,6 +162,7 @@ fn start(c: &mut Control, p: &Port, now: Instant, mode: Mode) -> Uuid {
     };
     let (code, v) = c.apply(p, 7, request, Some(permit), now);
     assert_eq!(code, 200);
+    assert_eq!(v["keys_ms"], v["limit_ms"]);
     serde_json::from_value(v["token"].clone()).unwrap()
 }
 #[test]
@@ -180,7 +181,7 @@ fn hard_deadlines_and_keyboard_consent_do_not_slide() {
         for s in (2..seconds).step_by(2) {
             let (code, v) = c.apply(&p, 7, heartbeat(s), None, t + Duration::from_secs(s));
             assert_eq!(code, 200);
-            assert_eq!(v["keys_ms"], 60_000u64.saturating_sub(1000 * s));
+            assert_eq!(v["keys_ms"], 1000 * (seconds - s));
             assert_eq!(p.admission.accepts(0), mode == Mode::Monitor);
             assert!(p.exclusive.try_acquire().is_err());
         }
@@ -210,11 +211,51 @@ fn hard_deadlines_and_keyboard_consent_do_not_slide() {
             );
         }
         assert!(p.exclusive.try_acquire().is_ok());
+        assert!(p.admission.history().arrival().is_none());
+        assert!(c.deadline().is_none());
         assert_eq!(
             p.admission.stamp(),
             if mode == Mode::Monitor { 0 } else { 2 }
         );
     }
+}
+#[test]
+fn monitor_updates_and_copy_do_not_move_the_absolute_deadline() {
+    let p = Port::new(Default::default());
+    let mut c = Control::default();
+    let t = Instant::now();
+    let token = start(&mut c, &p, t, Mode::Monitor);
+    let hard = t + MINUTE * 10;
+    let mut number = 0;
+    for s in (1..600).step_by(3) {
+        for action in [
+            Action::Heartbeat,
+            Action::Pause,
+            Action::Clear,
+            Action::Resume,
+        ] {
+            number += 1;
+            let update = Request::Update {
+                token,
+                session: 1,
+                number,
+                action,
+            };
+            let (code, v) = c.apply(&p, 7, update, None, t + Duration::from_secs(s));
+            assert_eq!(code, 200);
+            let lease = c.lease.as_ref().unwrap();
+            assert_eq!(lease.hard, hard);
+            assert!(lease.until <= hard);
+            if let Some(sub) = v["subscription"].as_u64() {
+                let (_, page) = p.admission.history().page(1, sub, 0, true, None);
+                assert_eq!(page["text"], "[]");
+            }
+        }
+    }
+    c.expire(&p, hard);
+    assert!(!c.active());
+    assert!(p.exclusive.try_acquire().is_ok());
+    assert!(p.admission.history().arrival().is_none());
 }
 #[test]
 fn stale_heartbeat_never_renews_and_lost_ack_cannot_reopen() {

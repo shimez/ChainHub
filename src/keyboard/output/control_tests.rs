@@ -198,7 +198,10 @@ fn monitor_emergency_release_is_private_and_terminal() {
     let p = h.read_test(false);
     assert_eq!(p["rows"].as_array().unwrap().len(), 1);
     assert_eq!(p["rows"][0]["operation"], "emergency_release");
-    assert_eq!(h.read_test(true)["text"], "[]");
+    let copied: serde_json::Value =
+        serde_json::from_str(h.read_test(true)["text"].as_str().unwrap()).unwrap();
+    assert_eq!(copied[0]["operation"], "emergency_release");
+    assert!(copied[0].get("key").is_none());
 }
 #[test]
 fn stalled_queue_cut_and_late_down() {

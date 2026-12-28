@@ -39,7 +39,14 @@ fn monitor_fake_keys_and_consent() {
                         .all(|r| r["result"] == "api_ok" && r.get("key").is_none())
                 );
             }
-            assert_eq!(h.read_test(true)["text"], "[]");
+            let copied: serde_json::Value =
+                serde_json::from_str(h.read_test(true)["text"].as_str().unwrap()).unwrap();
+            let copied = copied.as_array().unwrap();
+            assert_eq!(copied.len(), rows.len());
+            for (item, row) in copied.iter().zip(rows) {
+                assert_eq!(item["operation"], row["operation"]);
+                assert!(item.get("key").is_none());
+            }
             assert!(device.lock().unwrap().held.is_empty());
         });
     }

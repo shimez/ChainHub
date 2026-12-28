@@ -114,12 +114,14 @@ export function monitorView({icon,time,safe,keyText,start,change,leave,copy}){
       [l("収集方向の対象外","Outside capture scope"),s.excluded??0]],
       l("上書きと取得不能は重なる場合があります。履歴の欠落は通信の欠落を意味しません。対象外の通信は後から表示できません。","Overwritten and unavailable events may overlap. Missing history does not imply lost traffic. Events outside capture scope cannot be recovered."));
   }
-  function copyText(rows){
-    const data=rows.filter(r=>r.kind!=="keyboard");
+  function copyText(data,valid){
     if(!data.length)return;
-    const bottom=show(l("コピー用テキスト","Copy text"),[],l("Keyboardを除外。Ctrl+Cでコピーします。","Keyboard excluded. Press Ctrl+C to copy."));
+    const bottom=show(l("コピー用テキスト","Copy text"),[],l("Ctrl+Cでコピーします。","Press Ctrl+C to copy."));
     copyIds=new Set(data.map(r=>r.seq));
     const area=document.createElement("textarea");area.readOnly=true;bottom.before(area);
+    area.oncopy=e=>{
+      if(!valid()){e.preventDefault();close()}
+    };
     area.value=data.map(r=>JSON.stringify(cells(r))).join("\n");area.select();
   }
   // Clone only static markup. No user data or listeners in the templates.
@@ -167,7 +169,7 @@ export function monitorView({icon,time,safe,keyText,start,change,leave,copy}){
     }
     const count=`${l("表示","Shown")} ${shown.length} / ${s.rows.length}`;
     if(counts.firstChild.textContent!==count)counts.firstChild.textContent=count;
-    get("copy").disabled=s.phase!=="live"||!!s.copy||!shown.some(r=>r.kind!=="keyboard");
+    get("copy").disabled=s.phase!=="live"||!!s.copy||!shown.length;
   }
   function fit(){
     const box=root?.isConnected&&get("timeline");
@@ -176,8 +178,9 @@ export function monitorView({icon,time,safe,keyText,start,change,leave,copy}){
   const observer=new ResizeObserver(fit);
   function filters(){
     const f=get("filters"),s=session;
+    if(copyIds)close();
     s.copy=null;
-    const choices=select("kind",l("種別","Type"),Object.entries(kinds).filter(([k])=>k!=="keyboard"||s.keyEnd))+
+    const choices=select("kind",l("種別","Type"),Object.entries(kinds).filter(([k])=>k!=="keyboard"||s.keys))+
       select("chain","Chain",s.appliedChains.map(c=>[c.id,c.name]))+
       select("port",l("MIDI入力","MIDI in"),(s.appliedSettings?.midi.inputs??[]).map(p=>[p.id,p.name]));
     const n=["kind","chain","port"].filter(k=>filter[k]).length;
@@ -208,13 +211,11 @@ export function monitorView({icon,time,safe,keyText,start,change,leave,copy}){
     const s=session;
     if(!s?.lease)return;
     const state=(s.paused?l("休止中","Paused"):l("● 監視中","● Live"))+" · "+tm(s.deadline);
-    const keys=s.keyEnd?tm(s.keyEnd):s.keysExpired?l("期限切れ","Expired"):"OFF";
     if(get("state").textContent!==state)get("state").textContent=state;
-    if(get("keytime").textContent!==keys)get("keytime").textContent=keys;
   }
   function render(s,force=false){
     session=s;
-    const key=[locale,s?.phase,s?.paused,foreign&&!s,notice,scope,s?.keysExpired].join("/");
+    const key=[locale,s?.phase,s?.paused,foreign&&!s,notice,scope,s?.keys].join("/");
     if(!force&&layout===key){if(s?.lease)list();return}
     layout=key;close();buttons.clear();warning="";shown=[];
     const active=!!s?.lease,capture=l("収集","Capture");
@@ -226,19 +227,23 @@ export function monitorView({icon,time,safe,keyText,start,change,leave,copy}){
       get("copy").onclick=null;
       get("state").textContent=s?tr("im.prepare"):foreign?l("他タブが使用中","In use elsewhere"):notice?tr("im."+notice):tr("im.idle");
       if(s||foreign)return;
-      get("controls").innerHTML=`<div class="strip"><b>${capture}</b>${segments("capture",scope)}<label class="choice"><input id="key" type="checkbox" ${consent?"checked":""}>${l("Keyboardも収集","Include Keyboard")}</label>${btn("start",l("監視開始","Start"),"input","primary push")}</div>
-        <p>${l("OSCの文字列は原文で表示します。Keyboardは60秒間のみ、コピー対象外です。","OSC strings appear as sent. Keyboard expires after 60 s and is excluded from copies.")}</p>
-        <p>${l("合計100件・100 KiB・60秒まで。終了・離脱で消去します。","Up to 100 events · 100 KiB · 60 s total. Cleared on end or exit.")}</p><p class="im-scope" ${consent?"":"hidden"}>${tr("im.scope")}</p>`;
+      get("controls").innerHTML=`<div class="strip"><b>${capture}</b>${segments("capture",scope)}<label class="choice"><input id="key" type="checkbox" ${consent?"checked":""}>${l("Keyboardも収集","Include Keyboard")}</label>
+        <div class="launch">${btn("start",l("監視開始","Start"),"input","primary")}<p id="cpu-note">${l("監視中はCPU負荷が増加します。","Monitoring increases CPU usage.")}</p></div></div>
+        <p>${l("OSCの文字列は原文で表示します。","OSC strings are displayed as received.")}</p>
+        <p>${tr("im.limits")}</p><p class="im-scope" ${consent?"":"hidden"}>${tr("im.scope")}</p>`;
       for(let i=0;i<3;i++)get("capture"+i).onclick=()=>{scope=i;render(null);get("capture"+i).focus()};
       get("key").onchange=e=>{consent=e.target.checked;root.querySelector(".im-scope").hidden=!consent};
+      get("start").setAttribute("aria-describedby","cpu-note");
       get("start").onclick=()=>start(root,{keys:consent,direction:directions[scope]});
       return;
     }
-    get("session").insertAdjacentHTML("beforeend",`<div class="strip" id="scope"><span>${capture} <b>${labels[scope]}</b></span><span>Keyboard <b id="keytime"></b></span></div><div class="strip" id="ops">${btn("pause",s.paused?l("再開","Resume"):l("休止","Pause"),"wait")}${btn("clear",l("クリア","Clear"),"delete")}${btn("end",l("終了","End"),"stop","danger")}</div>`);
+    get("session").insertAdjacentHTML("beforeend",`<div class="strip" id="scope"><span>${capture} <b>${labels[scope]}</b></span><span>Keyboard <b>${s.keys?"ON":"OFF"}</b></span></div><div class="strip" id="ops">${btn("pause",s.paused?l("再開","Resume"):l("休止","Pause"),"wait")}${btn("clear",l("クリア","Clear"),"delete")}${btn("end",l("終了","End"),"stop","danger")}</div>`);
     get("pause").disabled=get("clear").disabled=s.phase!=="live";
     get("pause").onclick=()=>change(s,s.paused?"resume":"pause");
     get("clear").onclick=()=>change(s,"clear");get("end").onclick=leave;
-    get("copy").innerHTML=icon("duplicate")+l("表示行をコピー","Copy visible");
+    get("copy").innerHTML=icon("duplicate")+tr("im.copy");
+    get("copy").title=tr("im.copy");
+    get("copy").setAttribute("aria-label",tr("im.copy"));
     get("copy").onclick=()=>{copy(s,shown);get("copy").disabled=true};
     get("columns").innerHTML=[l("時刻","Time"),l("方向","Dir."),l("種別","Type"),l("内容","Content"),l("入出力先","Endpoint"),"Chain",l("結果","Result")].map(x=>`<span>${x}</span>`).join("");
     tick();filters();fit();
@@ -257,7 +262,6 @@ export function monitorView({icon,time,safe,keyText,start,change,leave,copy}){
     foreign(value){foreign=value;if(!session&&root?.isConnected)render(null)},
     reset(reason){scope=0;consent=false;filter={};notice=reason??"";foreign=false;session=null;close();shown=[];buttons.clear();layout="";if(root?.isConnected)render(null)},
     clear(){delete filter.related;close()},
-    expire(){delete filter.related;if(filter.kind==="keyboard")delete filter.kind;close()},
     render,tick,copyText
   };
 }

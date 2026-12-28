@@ -271,7 +271,7 @@ footer { position:fixed; bottom:0; width:100%; border-top:1px solid var(--line);
 #message.error { color:#ffaaa7 }
 #message.success { color:var(--accent) }
 footer { max-height:45dvh; overflow:auto }
-html { scroll-padding-bottom:var(--bar-height,120px) }
+html { scrollbar-gutter:stable; scroll-padding-bottom:var(--bar-height,120px) }
 body main.wrap { padding-bottom:var(--bar-height,140px) }
 .bar button { max-width:100%; overflow-wrap:anywhere }
 #runtime-detail { white-space:pre-line }

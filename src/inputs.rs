@@ -331,7 +331,7 @@ struct Lease {
     number: u64,
     hard: Instant,
     until: Instant,
-    keys: Option<Instant>,
+    keys: bool,
     boundary: u64,
     next_read: Instant,
     prune: Option<Instant>,
@@ -347,12 +347,7 @@ impl Control {
     pub fn deadline(&self) -> Option<Instant> {
         self.lease
             .as_ref()
-            .map(|l| {
-                l.keys
-                    .unwrap_or(l.until)
-                    .min(l.until)
-                    .min(l.prune.unwrap_or(l.until))
-            })
+            .map(|l| l.until.min(l.prune.unwrap_or(l.until)))
             .into_iter()
             .chain(self.retry)
             .min()
@@ -404,12 +399,8 @@ impl Control {
         if let Some(l) = &mut self.lease {
             if now >= l.until || l.boundary != p.boundary.load(SeqCst) {
                 self.close(p)
-            } else if l.keys.is_some_and(|t| now >= t) || l.prune.is_some_and(|t| now >= t) {
-                if l.keys.is_some_and(|t| now >= t) {
-                    l.keys = None;
-                    l.monitor = None
-                }
-                p.admission.1.maintain(now, l.keys.is_some());
+            } else if l.prune.is_some_and(|t| now >= t) {
+                p.admission.1.maintain(now, l.keys);
                 l.prune = p.admission.1.renew(l.until);
             }
         }
@@ -596,7 +587,7 @@ impl Control {
                     number: 0,
                     hard: now + limit,
                     until: now + TTL,
-                    keys: keys.then_some(now + MINUTE),
+                    keys,
                     boundary,
                     next_read: now,
                     prune: None,
@@ -619,7 +610,7 @@ impl Control {
                 }
                 (
                     200,
-                    json!({"contract":"monitor_v2","direction":direction,"session":session,"subscription":subscription,"token":token,"heartbeat_ms":2000,"ttl_ms":TTL.as_millis(),"limit_ms":limit.as_millis(),"keys_ms":if keys{60000}else{0},"inputs":p.snapshot()}),
+                    json!({"contract":"monitor_v2","direction":direction,"session":session,"subscription":subscription,"token":token,"heartbeat_ms":2000,"ttl_ms":TTL.as_millis(),"limit_ms":limit.as_millis(),"keys_ms":if keys{limit.as_millis()}else{0},"inputs":p.snapshot()}),
                 )
             }
             Request::Read {
@@ -659,7 +650,7 @@ impl Control {
                     l.prune = p.admission.1.renew(l.until);
                     (
                         200,
-                        json!({"session":session,"number":number,"ttl_ms":(l.until-now).as_millis(),"keys_ms":l.keys.map_or(0,|t|(t-now).as_millis())}),
+                        json!({"session":session,"number":number,"ttl_ms":(l.until-now).as_millis(),"keys_ms":if l.keys{(l.hard-now).as_millis()}else{0}}),
                     )
                 } else if matches!(
                     action,

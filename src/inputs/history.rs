@@ -23,9 +23,9 @@ impl History {
                 mode: Mode::Monitor,
                 token: Uuid::new_v4(),
                 number: 0,
-                hard: now + MINUTE,
+                hard: now + MINUTE * 10,
                 until: now + TTL,
-                keys: keys.then_some(now + MINUTE),
+                keys,
                 boundary: 0,
                 next_read: now,
                 prune: None,
@@ -148,12 +148,10 @@ mod tests {
         let key = make(h.operation(true).unwrap(), Detail::Keyboard("down"));
         h.finish(key, &[], None);
         assert_eq!(h.read_test(false)["rows"][0]["kind"], "keyboard");
-        assert!(
-            !h.read_test(true)["text"]
-                .as_str()
-                .unwrap()
-                .contains("keyboard")
-        );
+        let copy: Value =
+            serde_json::from_str(h.read_test(true)["text"].as_str().unwrap()).unwrap();
+        assert_eq!(copy[0]["kind"], "keyboard");
+        assert!(copy[0].get("key").is_none());
         h.maintain(Instant::now(), false);
         assert!(h.operation(true).is_none());
         h.finish(key, &[], None);
@@ -174,9 +172,14 @@ mod tests {
             mode,
             token: Uuid::new_v4(),
             number: 0,
-            hard: now + MINUTE,
+            hard: now
+                + if mode == Mode::Learn {
+                    MINUTE
+                } else {
+                    MINUTE * 10
+                },
             until: now + TTL,
-            keys: Some(now + MINUTE),
+            keys: true,
             boundary: 0,
             next_read: now,
             prune: None,
@@ -298,7 +301,7 @@ mod tests {
         assert_eq!(h.page(1, 2, 0, false, None).1["rows"], json!([]));
     }
     #[test]
-    fn keyboard_never_copied() {
+    fn keyboard_copy_requires_current_monitor_subscription_and_consent() {
         let h = pool(Mode::Monitor);
         h.key(
             h.arrival().unwrap(),
@@ -310,9 +313,30 @@ mod tests {
             },
         );
         assert_eq!(h.page(1, 1, 0, false, None).1["rows"][0]["key"], "F6");
-        assert_eq!(h.page(1, 1, 0, true, None).1["text"], "[]");
+        let copy: Value =
+            serde_json::from_str(h.read_test(true)["text"].as_str().unwrap()).unwrap();
+        assert_eq!(copy[0]["key"], "F6");
+        h.change(Action::Pause);
+        assert_eq!(h.page(1, 1, 0, true, None).0, 410);
+        assert_ne!(h.page(1, 2, 0, true, None).1["text"], "[]");
         h.maintain(Instant::now(), false);
-        assert_eq!(h.page(1, 1, 0, false, None).1["rows"], json!([]));
+        assert_eq!(h.page(1, 2, 0, false, None).1["rows"], json!([]));
+        assert_eq!(h.page(1, 2, 0, true, None).1["text"], "[]");
+    }
+    #[test]
+    fn learn_never_copies_keyboard_candidates() {
+        let h = pool(Mode::Learn);
+        h.key(
+            h.arrival().unwrap(),
+            Key {
+                vk: 117,
+                modifiers: 1,
+                down: true,
+                eligible: true,
+            },
+        );
+        assert_eq!(h.read_test(false)["rows"][0]["key"], "F6");
+        assert_eq!(h.read_test(true)["text"], "[]");
     }
 }
 #[derive(Clone, Copy, Default, Deserialize, PartialEq)]
@@ -743,7 +767,7 @@ impl History {
             session,
             generation,
             until: l.until,
-            keys: l.keys,
+            keys: l.keys.then_some(l.hard),
             paused: false,
             cursor: 0,
             overwritten: 0,
@@ -760,7 +784,7 @@ impl History {
                     Direction::In => 1,
                     Direction::Out => 2,
                     Direction::Both => 3,
-                }) | if l.keys.is_some() { 4 } else { 0 }
+                }) | if l.keys { 4 } else { 0 }
             },
             SeqCst,
         );
@@ -832,9 +856,10 @@ impl History {
         if session != s.session || subscription != s.generation || now >= s.until {
             return gone();
         }
+        let learn = s.mode == Mode::Learn;
         let valid = |r: &&Row| {
             now < r.arrival.at + MINUTE
-                && (!r.data.private() || (!copy && s.keys.is_some_and(|t| now < t)))
+                && (!r.data.private() || ((!copy || !learn) && s.keys.is_some_and(|t| now < t)))
         };
         let mut oldest = None;
         let mut bytes = 0;
@@ -859,7 +884,6 @@ impl History {
         let excluded = excluded + self.outside.load(SeqCst);
         let keys = s.keys;
         let until = s.until;
-        let learn = s.mode == Mode::Learn;
         drop(guard);
         let unavailable = if learn || copy || cursor == 0 {
             0
