@@ -570,13 +570,25 @@ If Windows is still restoring devices, only one endpoint is found, or the curren
 
 ### 7.5 Deleting Ports or Removing Management
 
-Before deleting ports, follow these steps.
+Follow these steps to delete the `ChainHubInternal` and `ChainHubExternal` pair created by ChainHub. Removing the device registrations in ChainHub leaves the virtual ports in Windows until step 4.
 
-1. Stop any external application using the ports, or disconnect it from them.
-2. Remove references to the ports from triggers, actions, Pass Through, and the default output, then remove the relevant registrations.
-3. Save and apply your changes, and confirm that the ports have been released.
-4. Close other configuration screens.
-5. Select **Delete virtual ports…** and follow the confirmation instructions.
+1. **Update actions and triggers that use either port**
+   - In **Action Chains**, delete each action that specifies either port under **MIDI output**, or select a different output device.
+   - In **Triggers**, delete each trigger that specifies either port under **MIDI input device**, or select a different input device.
+   - In **Settings → MIDI**, if **Default MIDI output** points to either port, select another output. If no actions use the default output, you can select **Not configured**. If **Forward to** in Pass Through points to either port, change the destination or set Pass Through to **Off**.
+   - Click **Save and apply** after making changes.
+
+2. **Remove the MIDI input and output registrations**
+
+   In **Settings → MIDI**, check both **Input** and **Output**. For each entry that uses either port, open **Edit registration** and click **Remove registration**. Once you have removed all registrations for the pair, click **Save and apply** again.
+
+3. **Close other apps using the ports**
+
+   Close any apps using either port, such as VRChat, or disconnect them from the ports. Confirm that the ports have been released and close any other ChainHub configuration screens.
+
+4. **Delete the virtual ports**
+
+   Near the bottom of **Settings → MIDI**, click **Delete virtual ports…** under **Virtual MIDI ports (Loopback)**. If the button is missing, click **Check again** on the right of that section and wait for the status to update. Once the button appears, click it. In the confirmation dialog, check the port pair and the impact on other apps and users, then confirm deletion.
 
 If the ports are already missing and ChainHub retains only their management information, select **Remove management record** once the required safety checks are satisfied. This operation does not delete any Windows ports.
 
