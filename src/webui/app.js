@@ -352,7 +352,8 @@ function chainEditor(c) {
     ${callers.length ? `<div class="pills callers"><span class="hint">${htmlText("chain.callers",{count:callers.length})}</span>
       ${callers.map(site => button(`caller:${site.caller.id}:${site.path}`,esc(callSite(site)),"Call Chain")).join("")}</div>` : ""}
     <div class="pills"><span class="hint">${htmlText("chain.triggers",{count:references.length})}</span>
-    ${references.map(t => button(`ref:${t.id}`,t.enabled?esc(title(t,draft.triggers)):htmlText("chain.disabled",{name:title(t,draft.triggers)}),"triggers")).join("")}</div>`;
+      ${button("addTrigger",tr("sidebar.addTrigger"),"plus","mini")}</div>
+    ${references.length ? `<div class="pills refs">${references.map(t => button(`ref:${t.id}`,t.enabled?esc(title(t,draft.triggers)):htmlText("chain.disabled",{name:title(t,draft.triggers)}),"triggers")).join("")}</div>` : ""}`;
 }
 const fieldTitle = key=>tr(`midi.field.${key}`);
 const argumentHint = msg=>midiFields(msg).map((k,i)=>`${i+1}: ${fieldTitle(k)}`).join(" · ");
@@ -1248,11 +1249,11 @@ function fileAction(importing) {
   picker.click();
 }
 
-function addManually() {
-  const item = tab === "chains" ? chain(crypto.randomUUID(),tr("name.chain")) : newTrigger(draft.chains,selected.chains);
+function addManually(collection, target) {
+  const item = collection === "chains" ? chain(crypto.randomUUID(),tr("name.chain")) : newTrigger(draft.chains,target);
   if (!item) return showDialog(tr("trigger.noTarget"),tr("trigger.prerequisite"));
-  draft[tab].push(item);
-  navigate(tab,item.id);
+  draft[collection].push(item);
+  navigate(collection,item.id);
   const name = $('main input[type=text],main input:not([type])');
   name.focus();
   name.select();
@@ -1330,7 +1331,8 @@ main.onclick = e => {
     case "ref": return navigate("triggers",id);
     case "target": return navigate("chains",id);
     case "caller": return navigate("chains",id,position);
-    case "new": return tab==="triggers" ? inputs.addTrigger() : addManually();
+    case "addTrigger": return inputs.addTrigger(item.id);
+    case "new": return tab==="triggers" ? inputs.addTrigger() : addManually("chains");
     case "delete":
       if (tab === "chains") {
         const sources = [
@@ -2141,7 +2143,7 @@ function redraw(){
   });
 }
 const inputs=inputTools({
-  icon,updateBar,notice,addManually,
+  icon,updateBar,notice,addManually:target=>addManually("triggers",target),
   context:()=>({base,draft,target:selected.chains,appliedSettings,appliedChains,blocked:busy||unsupported||!!unresolved}),
   insert(item){
     draft.triggers.push(item);

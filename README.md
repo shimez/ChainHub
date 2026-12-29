@@ -36,9 +36,9 @@ Available actions depend on your apps and devices. [Keyboard output](docs/user-g
 
 Open the editor in a browser on the same PC and choose English or Japanese.
 
-**Action Chains** — Add and reorder actions. Here, Fade waits 250 ms before sending an OSC message.
+**Action Chains** — Add and reorder actions. Here, Fade waits 250 ms before sending an OSC message. Click **Add Trigger** at the bottom of the editor to create a trigger that runs this chain.
 
-![Wait and OSC in Fade](docs/assets/1.5.0/chains-en.png)
+![Wait, OSC and the Add Trigger button in Fade](docs/assets/1.5.1/chains-en.png)
 
 **Triggers** — Detect an input or set the conditions manually. Here, an integer value of 1 at `/studio/fade` starts Fade.
 
@@ -59,7 +59,7 @@ You need Windows 11 (x64) and a compatible [Microsoft Visual C++ Redistributable
 - **Build it yourself** — This GitHub repository hosts the source code, user guides and technical documentation. Follow the [build instructions](#building-from-source) to build both editions for free.
 - **Get a prebuilt copy** — On [BOOTH](https://shimez.booth.pm/items/9451683), you can buy Full Edition or download Trial Edition for free.
 
-Either way, run `chainhub.exe`, right-click the Ch icon in the system tray and select **Open WebUI**. Try the 15-second wait in the [Quick Start](distribution/Quick-Start.md) without external devices.
+Either way, run `chainhub.exe` and double-click the Ch icon in the system tray. You can also right-click it and select **Open WebUI**. Try the 15-second wait in the [Quick Start](distribution/Quick-Start.md) without external devices.
 
 ## Full Edition and Trial Edition
 

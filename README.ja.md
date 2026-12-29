@@ -36,9 +36,9 @@ ChainHubはWindowsの通知領域に常駐する軽量なオープンソース�
 
 同じPCのブラウザーで、日本語または英語を選んで設定できます。
 
-**Action Chains** — 操作を追加して順番を調整します。例では250 ms待ってからOSCを送ります。
+**Action Chains** — 操作を追加して順番を調整します。例では250 ms待ってからOSCを送ります。画面下部の **Triggerを追加** で、このChainを実行するTriggerを作成できます。
 
-![FadeのWaitとOSC](docs/assets/1.5.0/chains-ja.png)
+![FadeのWaitとOSC、Triggerを追加](docs/assets/1.5.1/chains-ja.png)
 
 **Triggers** — 入力を自動検出するか、手動で条件を指定します。例では `/studio/fade` に整数の1が届くとFadeを起動します。
 
@@ -59,7 +59,7 @@ Windows 11（x64）と対応する[Microsoft Visual C++ 再頒布可能パッケ
 - **自分でビルドする** — このGitHubリポジトリではソースコード、利用ガイド、技術資料を公開しています。[ビルド手順](#ソースコードからのビルド)に従って無償で両Editionを作成できます。
 - **ビルド済みの製品を使う** — [BOOTH](https://shimez.booth.pm/items/9451683)でFull Editionを購入するか、Trial Editionを無料でダウンロードできます。
 
-どちらの方法でも、`chainhub.exe` を起動し、通知領域のChアイコンを右クリックして **Open WebUI** を選びます。[はじめに](distribution/Quick-Start.ja.md)では外部機器を使わずに15秒の待機を試せます。
+どちらの方法でも、`chainhub.exe` を起動し、通知領域のChアイコンをダブルクリックします。右クリックして **Open WebUI** を選んでも開けます。[はじめに](distribution/Quick-Start.ja.md)では外部機器を使わずに15秒の待機を試せます。
 
 ## Full EditionとTrial Edition
 

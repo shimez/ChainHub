@@ -1,10 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {learned as fromInput,newTrigger} from "../src/webui/inputs.js";
+import {learned as fromInput,newTrigger,validTriggerSource} from "../src/webui/inputs.js";
 import {voices} from "../src/webui/config.js";
 
 const chains=[{id:"first"},{id:"draft"}];
 const learned=c=>fromInput(c,chains,"draft");
+test("Chain shortcut pins the draft, base and target ID across detection",()=>{
+  const draft={chains:chains.map(c=>({...c,name:"Same"}))};
+  const source={draft,base:{generation:1},target:"draft"};
+  draft.chains.reverse();
+  assert.ok(validTriggerSource(source,{...source}));
+  for(const change of [{target:"first"},{base:{...source.base}},{draft:structuredClone(draft)}]){
+    assert.ok(!validTriggerSource(source,{...source,...change}));
+  }
+  draft.chains.shift();
+  assert.ok(!validTriggerSource(source,{...source}));
+});
 test("Manual and learned triggers share a current target and enabled defaults",()=>{
   const samples=[{kind:"osc",address:"/x",arguments:[]},{kind:"keyboard",key:"F6",modifiers:1},{kind:"midi",message:"note_on",port:"input",channel:2,number:7}];
   for(const list of [chains.slice(0,1),chains]){

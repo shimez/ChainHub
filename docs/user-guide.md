@@ -29,7 +29,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 - Windows 11 (64-bit, x64)
 - Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.5.0 executable is unsigned. Verify where it came from before running it.
+See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.5.1 executable is unsigned. Verify where it came from before running it.
 
 Before launching ChainHub, download and install the required runtime:
 
@@ -51,7 +51,7 @@ Virtual port management requires compatible Windows MIDI Services and tools to b
 
 1. Locate `chainhub.exe` in the build output for your edition or extract the entire prebuilt ZIP. If you plan to start ChainHub at sign-in, choose a folder you intend to keep using.
 2. Run `chainhub.exe`.
-3. Right-click the Ch icon in the Windows system tray and select **Open WebUI**.
+3. Double-click the Ch icon in the Windows system tray, or right-click it and select **Open WebUI**.
 
 The configuration interface opens in a browser on the same PC. If you cannot find the icon, check the hidden icons in the system tray.
 
@@ -118,7 +118,7 @@ The system tray menu uses English labels.
 
 1. Select **Action Chains → Add Action Chain** to create the sequence you want to run.
 2. Click **Add Action** to add the required actions in order.
-3. Select **Triggers → Add Trigger** to configure the input type and conditions.
+3. Click **Add Trigger** next to **Linked Triggers** at the bottom of the editor to configure the input type and conditions.
 4. Check the condition, enabled state and target.
 5. Click **Save and apply** to apply your configuration.
 ![Add Action](assets/1.5.0/action-en.png)
@@ -131,7 +131,9 @@ In **Triggers → Add Trigger**, choose **Manual Setup** or detection. Select th
 
 Detection pauses new starts from all triggers. Running chains and MIDI passthrough continue. OSC messages may be discarded during resynchronization. Check that normal input has resumed before sending again. Adding a trigger alone does not save, apply or run it.
 
-Both methods start with a default name, an enabled trigger and the selected chain. Check the condition and target before **Save and apply**.
+The chain editor opens the same dialog. You can target a chain you haven't saved yet. Cancel before adding the trigger to return to the editor with your changes intact.
+
+Both methods create an enabled trigger named **New Trigger** targeting the selected chain. Check the condition and target before **Save and apply**.
 
 #### Follow an input to its outputs in Monitor
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1 — Unreleased / 公開日未定
+
+- Added the ability to open the WebUI by double-clicking the system tray icon. / タスクトレイアイコンのダブルクリックでWebUIを開けるようにしました。
+- Added the ability to create a Trigger targeting an Action Chain directly from its editor. / Action Chain編集画面から、そのAction Chainを実行するTriggerを追加できるようにしました。
+
 ## 1.5.0 — 2026-12-29
 
 - Follow an input through its Action Chain outputs and MIDI Pass Through in Monitor. / Monitorで、入力からAction Chainの出力やMIDI Pass Throughまでを時系列でたどれます。

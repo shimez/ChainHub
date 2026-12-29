@@ -181,6 +181,8 @@ section .add { position:relative }
 }
 .add { width:100%; background:transparent; color:var(--accent); border:1px dashed #47706f; padding:11px }
 .pills { flex-wrap:wrap; margin-top:18px }
+.pills.refs { margin-top:10px }
+.refs button { max-width:100%; overflow-wrap:anywhere; text-align:left }
 .pills button,.mini { font-size:13px; padding:5px 10px }
 :where(.pills) button:not(.primary) { color:#bdd4ef }
 .empty { text-align:center; color:var(--muted); padding:24px 8px }

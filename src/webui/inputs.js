@@ -30,6 +30,10 @@ function message(r,learn){
     return `${tr("midi.field."+k)} ${n}`;
   })].join(" · ");
 }
+export function validTriggerSource(source,ctx){
+  return source.draft===ctx.draft && source.base===ctx.base && source.target===ctx.target &&
+    ctx.draft.chains.some(c=>c.id===source.target);
+}
 export function newTrigger(chains,target){
   if(!target||!chains.some(chain=>chain.id===target))return null;
   return trigger(crypto.randomUUID(),tr("name.trigger"),"/",target);
@@ -143,8 +147,12 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
     if(root&&owner&&!owner.learn)owner.root=root;
     view.attach(root,owner?.learn?null:owner);
   }
-  function addTrigger(){
-    if(owner||dialog.open||!context().draft.chains.length)return;
+  // A Chain shortcut stays on the original editor until insertion succeeds.
+  let sourceChain=null;
+  function addTrigger(chainId){
+    const ctx=context();
+    if(owner||dialog.open||!ctx.draft.chains.length)return;
+    sourceChain=chainId ? {target:chainId,draft:ctx.draft,base:ctx.base} : null;
     dialog.innerHTML=`<div class="row"><h2 id="im-title">${icon("plus")}${tr("sidebar.addTrigger")}</h2><strong class="push" data-im="timer"></strong></div>
       <p class="im-warning" data-im="warning"></p><div data-im="options">${fields(true)}</div>
       <p class="hint im-target" data-im="target" hidden></p>${scope()}
@@ -167,11 +175,17 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       if(!b||b.disabled||b.hidden||root===dialog&&!dialog.open)return;
       const s=owner;
       switch(b.dataset.im){
-        case "manual":
-          if(s||document.hidden||!context().draft.chains.length)return;
+        case "manual":{
+          if(s||document.hidden)return;
+          const ctx=context();
+          if(sourceChain&&!validTriggerSource(sourceChain,ctx))return stop(null,"stale");
+          if(!ctx.draft.chains.length)return;
           leave();
-          return addManually();
-        case "detect":return start(root);
+          return addManually(ctx.target);
+        }
+        case "detect":
+          if(sourceChain&&!validTriggerSource(sourceChain,context()))return stop(s,"stale");
+          return start(root);
         case "cancel":return leave();
         case "retry":return change(s,"retry");
         case "use":return choose(s);
@@ -375,7 +389,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       clearInterval(s.timer);clearTimeout(s.poll);s.rows=[];s.epoch++;
       if(s.lease&&!s.ended)update(s,"leave").catch(()=>{});
     }
-    if(dialog.open){dialog.close();dialog.replaceChildren()}
+    if(dialog.open){sourceChain=null;dialog.close();dialog.replaceChildren()}
     if(s&&!s.learn){
       s.copy=null;view.reset(reason);
     }else if(reason)notice(()=>t(reason));
@@ -411,6 +425,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
       if(latest.base!==x.inputs.base||latest.active||latest.starts_paused||latest.osc!=="ready")throw Error();
       const ctx=context();
       if(ctx.blocked||!ctx.draft.chains.length||ctx.base!==s.base||ctx.draft!==s.draft||now()>=s.deadline||now()>=s.ttl)throw Error();
+      if(sourceChain&&!validTriggerSource(sourceChain,ctx))throw Error();
       if(midi){
         const device=m=>m.inputs.find(i=>i.id===midi.port);
         const edited=ctx.draft.settings.midi;

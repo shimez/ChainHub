@@ -25,14 +25,14 @@ If the runtime is missing or outdated, ChainHub may fail to start.
 
 Windows MIDI Services Tools are required only for managing virtual MIDI ports. You do not need them for normal use.
 
-The prebuilt 1.5.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
+The prebuilt 1.5.1 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
 
 ## 2. Launch ChainHub
 
 1. If you built ChainHub yourself, open the output folder for your edition. If you have a prebuilt ZIP, extract the entire archive and open the resulting folder.
 2. Double-click `chainhub.exe`.
 3. The ChainHub icon will appear in the Windows system tray.
-4. Right-click the ChainHub icon and select **Open WebUI**.
+4. Double-click the ChainHub icon, or right-click it and select **Open WebUI**.
 
 The ChainHub configuration interface will open in your browser.
 
@@ -65,7 +65,7 @@ You can also combine multiple actions in a single Action Chain.
 
 Configure a keyboard shortcut to start your Action Chain.
 
-1. Select the target in **Action Chains**, then open **Triggers → Add Trigger**.
+1. Select the target in **Action Chains** and click **Add Trigger** at the bottom of the editor. You can also use **Triggers → Add Trigger**.
 2. Check **Include keyboard (up to 60 seconds)** and click **Start Detection**. Input to other apps can be observed. Avoid typing sensitive information.
 3. Wait for detection to start, press and release Ctrl + Shift + F8, select the combination and click **Use This Input**.
 4. Once normal input resumes, check the key, modifiers, enabled state and target. To enter the combination yourself, choose **Add Trigger → Manual Setup**, switch the type to Keyboard, select the keys and enable the trigger.

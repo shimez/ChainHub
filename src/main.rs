@@ -236,6 +236,26 @@ fn notify_balloon(mut data: NOTIFYICONDATAW, fallback: u32) {
     unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) };
 }
 
+unsafe fn open_webui(hwnd: HWND) {
+    APP.with_borrow_mut(|app| {
+        if let Some(app) = app
+            && !*app.exit.borrow()
+        {
+            app.web_error = None;
+            if webui::Server::open(
+                &mut app.web,
+                app.notifications.clone(),
+                app.status.clone(),
+                app.reload.clone(),
+            )
+            .is_err()
+            {
+                unsafe { PostMessageW(hwnd, WEB_ERROR, 0, 0) };
+            }
+        }
+    });
+}
+
 unsafe fn show_menu(hwnd: HWND) {
     unsafe {
         let Some(status) = APP.with_borrow(|a| {
@@ -259,23 +279,7 @@ unsafe fn show_menu(hwnd: HWND) {
         if command == EXIT as i32 {
             SendMessageW(hwnd, WM_CLOSE, 0, 0);
         } else if command == OPEN_WEB as i32 {
-            APP.with_borrow_mut(|app| {
-                if let Some(app) = app
-                    && !*app.exit.borrow()
-                {
-                    app.web_error = None;
-                    if webui::Server::open(
-                        &mut app.web,
-                        app.notifications.clone(),
-                        app.status.clone(),
-                        app.reload.clone(),
-                    )
-                    .is_err()
-                    {
-                        PostMessageW(hwnd, WEB_ERROR, 0, 0);
-                    }
-                }
-            });
+            open_webui(hwnd);
         } else if command == RELEASE_KEYS as i32 {
             APP.with_borrow(|app| {
                 if let Some(a) = app {
@@ -300,6 +304,16 @@ unsafe fn show_menu(hwnd: HWND) {
             open_folder(command == LOG_FOLDER as i32);
         }
     }
+}
+
+// The Shell reports the double click separately from both button releases.
+fn tray_event(event: u32, open: impl FnOnce(), menu: impl FnOnce()) -> bool {
+    match event {
+        WM_LBUTTONDBLCLK => open(),
+        WM_RBUTTONUP => menu(),
+        _ => return false,
+    }
+    true
 }
 
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -389,12 +403,19 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
                 Shell_NotifyIconW(NIM_MODIFY, &data);
                 0
             }
-            TRAY_EVENT if lp as u32 == WM_RBUTTONUP => {
-                let closing = APP.with_borrow(|app| app.as_ref().is_none_or(|a| *a.exit.borrow()));
-                if !closing {
-                    show_menu(hwnd);
+            TRAY_EVENT => {
+                let menu = || {
+                    let closing =
+                        APP.with_borrow(|app| app.as_ref().is_none_or(|a| *a.exit.borrow()));
+                    if !closing {
+                        show_menu(hwnd);
+                    }
+                };
+                if tray_event(lp as u32, || open_webui(hwnd), menu) {
+                    0
+                } else {
+                    DefWindowProcW(hwnd, msg, wp, lp)
                 }
-                0
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 let dpi = if msg == WM_DPICHANGED {
@@ -604,6 +625,18 @@ mod tests {
             assert_eq!(read, bytes);
             Some((bitmap.bmWidth, bitmap.bmHeight))
         }
+    }
+
+    #[test]
+    fn tray_clicks_only_open_on_double_click() {
+        let (mut opens, mut menus) = (0, 0);
+        for event in [WM_LBUTTONDOWN, WM_LBUTTONUP, WM_LBUTTONDBLCLK, WM_LBUTTONUP] {
+            tray_event(event, || opens += 1, || menus += 1);
+        }
+        assert_eq!((opens, menus), (1, 0));
+        assert!(tray_event(WM_RBUTTONUP, || panic!(), || menus += 1));
+        assert_eq!(menus, 1);
+        assert!(!tray_event(WM_LBUTTONUP, || panic!(), || panic!()));
     }
 
     #[test]
