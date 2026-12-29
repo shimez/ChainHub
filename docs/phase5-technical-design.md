@@ -1,5 +1,97 @@
 # ChainHub Phase 5 技術設計・調査結果
 
+v0.2.20｜製品1.5.0｜2026年12月29日｜Approved
+
+DR1 Draftを基にDR2～Eの確定事項を反映。対象は入出力統合Monitorと関連改善。Action Chainテスト実行は延期（B2・C3対象外）。1.5.0本文を優先し、末尾の過去記録は各承認時の範囲に限定する。
+
+## 1.5.0 Monitor 技術設計
+
+1.4.0のIM-D01～08を土台とする。C1・C2の統合状態を対象にする。検証用環境変数、試験用UI起動、暫定の内部型を製品の契約にしない。
+
+### MN-D01 構成と制御の分離（MN-S01）
+
+```text
+Windows tray / WebUI → local_only → authenticate → inputs::Port → Core Control
+                                    Start/Update/Read │ 所有・期限・設定世代
+                                                     ▼
+                                            History::open/change/clear
+ OSC recv → decode ────────── IN ──────────┐          │
+ MIDI callback → slot → 所有確認 ─ IN ─────┼→ try_push → 単一Store → page → 差分 → DOM
+ Key hook → 自製除外・参加確認 ─── IN ────┤                       └→ copy投影
+                                         │
+ OSC Dispatch / MIDI Router / Key Ticket │
+    ↓ 既存の受付・世代・Trial判定          │
+ Engine Run → Frame → Wait/Loop/Call     │
+    ├ OSC send/retry ─────────── OUT ─────┤
+    ├ MIDI Action ─────┐                  │
+ MIDI照合→転送判定 ───→ 共有FIFO→SendBuffer ── OUT（Causeごとに1件）
+    ├ Key Owner→Worker→Receipt/解除 ─ OUT ┤
+    ├ OBS submit→応答照合/取消 ─── OUT ───┤
+    └ HTTP Pool→完了/取消 ──────── OUT ───┘
+```
+
+矢印はデータの流れ。三入力の通常経路は観測の成否を待たない。Controlの外部起動epochはLearnだけが変更。Monitorは購読世代だけを操作。新スレッド・配信サーバー・実行指示・記録再生を追加しない。
+
+### MN-D02 API境界（MN-S02）
+
+既存 `POST /api/inputs/session` を拡張。loopback・Host・Origin・Bearer・no-store・要求サイズ・同時読取上限を継承。Startはmode、generation、base、request_id、keysとMonitorのみ `direction: in|out|both`。旧要求の省略は安全側のin。Learnの出力指定は400。使用中/基準競合409、期限・所有・購読不一致410、頻度超過429。認証不正401/403。成功時だけ所有token、session、subscription、limit_ms、ttl_ms、keys_ms、確定収集方向を返す。scope確定前の収集なし。表示フィルターはブラウザー内。契約識別は `monitor_v2`。コピーはサーバーが所有・期限・Keyboard明示参加（該当行）を再照合した結果と画面の期限内表示seqの積集合に限る。
+
+### MN-D03 イベント表現と順序（MN-S03）
+
+`Row`＝受付seq、単調記録時刻、表示用壁時計、残り時間、方向、種別、型付き安全要約、任意の相関情報。INは既存入口時刻、OUTは結果確定時刻を表示。詳細では操作受付・実送信開始・確定を区別し、取れない時刻は空欄。単調seq降順を正とし時計補正で並べ替えない。非同期は終端1行とし、待機中行を増やさない。開始だけで終端未確定の操作は履歴に現れない制約を示す。開始＋終端2行案は履歴消費、更新方式は差分契約が複雑になる。
+
+### MN-D04 収集点（MN-S04）
+
+|経路|取得と照合|要約|
+|---|---|---|
+|OSC|core.rs listenで受信直後刻印、decode後に確定。engine.rs sendはWouldBlockを持越し最後だけ記録|受信peer、解決済み宛先、Address・引数の制限付きコピー|
+|MIDI|winrt.rs callback→managed/owner.rs所有確認後。router.rs Eventとqueue.rs Jobに観測票を渡し、Cause::ActionとForwardを区別。prepare破棄・送信返却・失効時の確定箇所を一つに限定|登録ID、接続世代、短文、入出力別名。送信後の継続不可はAPI失敗と区別|
+|Keyboard|keyboard/worker.rs観測とoutput/driver.rs・Receipt。Ownerのgeneration/serial、保持stampを照合し解除契機を明示|入力は既存許可キー、出力はTap/Down/Up/保持解除/緊急解除等の定型値のみ。アプリ制御の解除はsystem由来|
+|OBS|engine.rs submit/finish_obs/cancel_obsでregistration・接続世代・キー・要求段階を照合|読取失敗をSet成功にしない。操作ラベル、応答コードのみ|
+|HTTP|engine/request.rsでPool受付前の拒否、poll_http/cancel_httpの一回限りの終端。waitと許可世代を照合|method定数、内部Profile番号、status、経過、開始済み区分のみ|
+
+### MN-D05 結果判定（MN-S05）
+
+結果コードと送信段階 `unsent / started / api_returned / responded / unknown` を直交させる。Busy、Permission、保護拒否、送信前取消ならunsent。応答後の取消で確定結果を上書きしない。部分キー送信の回復は別結果。OBSのRejected、ReadFailed、Unknown、UnsentとHTTPのFailureを数値・定型列挙値だけへ写す。エラー時のChain継続判断は既存処理に委ねる。相関が壊れた応答は当該操作の成功行に使わない。結果の二重挿入を防ぐため各操作の終端を所有する既存チケットを利用。
+
+### MN-D06 相関（MN-S06）
+
+購読内で入力番号を入口採番し、Dispatch、RouterのEvent、Key Ticketから受理したRunへ任意の小さな参照を渡す。入力の収集が無効でもOUTのみのRunは観測できる。1入力→複数rootは入力番号を共有する。実行識別はプロセスsession＋設定世代＋serial。root IDとFrameの現在ID、呼出位置・ループ反復を制限長で保持し、適用世代の名前で表示。Action開始時に操作番号を採番し、非同期チケットとともに保持。転送は入力番号＋FIFO要求番号・接続世代で識別。入力・操作・実行の番号空間を分ける。保持解除でOwnerを特定できなければシステム操作と明示する。由来は通常実行／転送／システム。未使用の起動機構は作らない。
+
+### MN-D07 利用権と遅延完了（MN-S07）
+
+Coreが排他所有。設定適用・Reload・登録・Captureの既存競合を維持。owner tokenと単調要求番号、再使用不可base、session、subscription、設定世代を別々に検証する。操作開始時点の購読票が存在し、確定時にも同じ有効な購読・設定であることを投入条件とする。Pause→世代更新・収集閉鎖、Resume→新世代、Clear→新世代・履歴/統計破棄、終了→無効化・Store解放。失効の処理はブラウザーに委ねない。旧Runの新規操作は受付時の新世代で採取可能、過去購読へのリンクは付けない。設定境界では旧Runの完了は不採用。
+
+ReadはControl承認→有界複製→ロック外投影→世代・期限再照合。UIでも画面epoch、購読、seq、期限を確認し、遅い応答を捨てる。別タブは公開状態のactive/mode/baseだけを参照、奪取不可。離脱・不可視・通信異常で即座に画面と保留コピーを消去し、終了通知失敗はサーバー期限で回収。過去に受信済みのHTTPバイトや明示コピー済みのOS領域の回収は保証しない。
+
+### MN-D08 機密（MN-S08）
+
+入力・出力に共通のKeyboard機密属性を持たせ、同意なし・失効後は作らない。保持終了時に入出力とも除去し、非同期完了、Read、コピー、詳細・展開中DOMも再検査。入力キーは既存許可範囲、出力キー名は保存しない。キー由来の別プロトコル出力にはキー情報を引き写さない。HTTPのRequest、任意ヘッダー、資格、URL、Body、DPAPI、応答本文、OBS生応答や自由記述エラーをRowやログへ渡さない。テキストはtextContent、制御文字・改行を可視化し、コピーは式として解釈されない形式とする。OSC内容等の利用者定義値の秘密性は自動識別不能。B1-J05・B1-R03：OSCの実通信値は由来や秘密性の推定で伏字にしない。内部の保護情報は観測型に渡さない。
+
+### MN-D09 履歴・更新（MN-S09）
+
+`inputs/history.rs` の単一Storeを利用。active=0で早期return、購読時のみ固定長レコードを作りtry_lock。競合時は待たずlostを増やす。対象外excluded、上書きoverwritten、競合lost、画面非表示hiddenを別々に算出。cursorはClear後も巻き戻さない。最初の全件取得後は100ms以上空け1本ずつ取得し、差分の通番増分から返却行数を引いた値は取得不能区間として表示。期限経過もあり得るので通信欠落と断定しない。100件・102400 bytesは合算したペイロード、管理費・応答一時領域・DOM分は別に測る。先頭から期限・件数・サイズを処理し、期限順が逆転し得る行は全件検査する。表示はseqをキーに一括差分更新し、非表示分のDOMは生成しない。無変更時は本文再構築なし。 更新後150ms・無変更時200msを基本に直列取得する。旧世代の統計加算は境界ロックと世代再確認で防ぐ。
+
+### MN-D10 回帰境界（MN-S10）
+
+LearnのStoreは同時に存在せず、出力を候補比較・選択・再検出に渡さない。外部受付epoch、OSC復帰、MIDI Forward、Keyboard安全処理は継承。APIだけを拡張し設定、交換、Edition判定、概念図を維持する。製品版番号はFで1.5.0に更新する。検証で必要な観測は隔離専用とし、テスト用経路は製品へ残さない。
+
+### 実装確定事項（UI-01～06）
+
+基準6d97f96f。src/inputs.rsのCore受付でLease.hardを一度だけ決定。Monitorは600秒、Learnは60秒。Heartbeat通知2秒、画面送出目標約1.6秒、until=min(now+6秒,hard)。inputs/history.rsでは明示参加時のみSome(hard)。行寿命60秒と所有期限を分離。終了ACKとUnhook・Worker退出・非同期回収を区別し、共有時はMonitor購読だけ解除する。
+
+webui/inputs.jsは押下時の表示seqと再読した有効行の積集合を使い、世代・購読・期限を再確認する。monitor.jsで日英CPU注意と機密警告を提示し、読み取り専用欄で7セルJSON行を選択する。style.cssは共通scrollbar-gutter:stable、monitor.cssは履歴内のスクロールを管理。LearnのkeyEnd・Retry、通常実行と転送の経路は維持する。
+
+実装照合位置：src/inputs.rs:111–112,577–614、src/inputs/history.rs:175,666–696、src/webui/inputs.js:311–338、src/webui/monitor.js:117–126,179–205,230–245。
+
+## 判断と継承範囲
+
+[工程D](monitor-d-acceptance.md)はDR3-Rを含む実施範囲で正式PASS、総合性能・資源HOLD解除。[工程E](monitor-e-acceptance.md)は全項目正式PASS。DR3-R01は初回＋13.3788%を保持し追加＋0.4917%で正式PASS（併合参考＋6.4684%）。R02の表示中5件とD4-03-R01は原超過・限定受容。R03はMIDI準備時の疎通を継続観察、R04は対応完了・証跡管理継続。B-L01の原HOLD、Keyboard資源残差、D6-R01～04、旧実機・局所遅延・模擬条件等の未確認・限定受容を維持。測定変動の原因、長期安定性とリーク不存在は未確定。
+
+[工程F](monitor-f-acceptance.md)は全12項目正式受け入れ。[工程G](monitor-g-adoption.md)で固定物の最終照合が成立し、2026年12月29日付で1.5.0 Full／Trialを技術的正式採用、管理4文書をApprovedとした。工程A～Gの技術開発は完了。実配布は未確認。
+
+## 以下は1.4.0以前の承認記録・継承本文（当時の範囲）
+
 v0.2.16｜製品1.4.0｜2026年12月27日｜Approved
 
 1.3.0 Approvedを継承。BのD案、C3R、H04、H05、H05-R01・R02と追加リンク撤去を反映。[工程C](input-monitor-c-acceptance.md)・[工程D](input-monitor-d-acceptance.md)は正式受け入れ済み。[工程Eの正式受け入れと最終要求追跡](input-monitor-e-acceptance.md)に基づき、IM-S01～08・IM-D01～08・IM-V01～08の照合結果と工程Dの個別判定を維持する。残存必須製品修正・追加必須試験は各0件。資源の連続増加は原HOLDを保守へ移管。長期安定性、OSC復帰の初回未応答、Trialの測定時間・実機範囲等は同記録の限定受容・未確認範囲を継承する。
