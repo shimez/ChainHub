@@ -69,6 +69,8 @@ Full has no time limit. After 60 minutes, Trial stops accepting new starts from 
 
 ## Performance
 
+ChainHub aims to keep everyday resource use low. The [1.5.0 performance report](docs/performance/1.5.0/report.md) compares CPU use, memory and latency across versions and shows how running Monitor changes the load.
+
 In a ChainHub 1.5.0 development build (Full), idle private bytes and working set were 2.35 MiB and 15.21 MiB with local OSC only, and 10.25 MiB and 33.31 MiB with MIDI input and output connected. The WebUI was closed throughout.
 
 These are median end readings from six 30-second runs on one PC. The median change in CPU time was below detection, which does not imply zero load. Monitoring increases CPU usage, and the browser also uses resources. End monitoring after troubleshooting. Results do not guarantee performance or long-term stability. [Test conditions and historical results](docs/measurements.md)
