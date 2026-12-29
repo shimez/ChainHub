@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.5.1 — Unreleased / 公開日未定
+## 1.5.1 — 2026-12-30
 
 - Added the ability to open the WebUI by double-clicking the system tray icon. / タスクトレイアイコンのダブルクリックでWebUIを開けるようにしました。
 - Added the ability to create a Trigger targeting an Action Chain directly from its editor. / Action Chain編集画面から、そのAction Chainを実行するTriggerを追加できるようにしました。
