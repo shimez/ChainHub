@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.0 — Unreleased / 公開日未定
+
+- Follow an input through its Action Chain outputs and MIDI Pass Through in Monitor. / Monitorで、入力からAction Chainの出力やMIDI Pass Throughまでを時系列でたどれます。
+- Choose which directions to capture, filter the timeline and copy displayed events, including keyboard events when enabled. / 収集方向を選び、表示を絞り込んでコピーできます。明示的に参加したKeyboardの入出力も対象です。
+- Keyboard monitoring now shares the 10-minute Monitor limit. Trigger detection still lasts up to 60 seconds. / Keyboardの監視もMonitorと共通の最大10分になりました。Trigger自動検出は引き続き最大60秒です。
+
 ## 1.4.0 — Unreleased / 公開日未定
 
 - Check incoming OSC, MIDI and optional keyboard events in Input Monitor, even when no trigger matches. / Input Monitorで、Triggerに一致しない入力も含め、OSC・MIDIと任意で有効にしたKeyboardの入力を確認できます。

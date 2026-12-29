@@ -29,7 +29,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 - Windows 11 (64-bit, x64)
 - Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.4.0 executable is unsigned. Verify where it came from before running it.
+See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.5.0 executable is unsigned. Verify where it came from before running it.
 
 Before launching ChainHub, download and install the required runtime:
 
@@ -83,7 +83,7 @@ Both editions share the same configuration, language and key label preferences f
 |---|---|
 | Action Chains | Define what to execute |
 | Triggers | Define which inputs start the actions |
-| Input Monitor | Inspect incoming events |
+| Monitor | Trace inputs and outputs |
 | Settings | Configure destinations, devices, and connection settings |
 
 An Action Chain is a sequence of operations. A trigger defines the condition that starts that sequence. Multiple triggers can start the same Action Chain.
@@ -121,22 +121,34 @@ The system tray menu uses English labels.
 3. Select **Triggers → Add Trigger** to configure the input type and conditions.
 4. Check the condition, enabled state and target.
 5. Click **Save and apply** to apply your configuration.
+![Add Action](assets/1.5.0/action-en.png)
 
 See the [Quick Start](../distribution/Quick-Start.md) for a chain that waits 15 seconds without using external devices and a VRChat jump example.
 
 In **Triggers → Add Trigger**, choose **Manual Setup** or detection. Select the input type and optional MIDI port first. The default covers OSC and MIDI. Click **Start Detection**, perform the action and choose from up to 16 candidates. **Detect Again** clears the candidates and retains the scope. Exit first to change the scope.
 
-![Detection scope and manual setup](assets/1.4.0/add-en.png)
+![Detection scope and manual setup](assets/1.5.0/add-en.png)
 
 Detection pauses new starts from all triggers. Running chains and MIDI passthrough continue. OSC messages may be discarded during resynchronization. Check that normal input has resumed before sending again. Adding a trigger alone does not save, apply or run it.
 
 Both methods start with a default name, an enabled trigger and the selected chain. Check the condition and target before **Save and apply**.
 
-Choose **Input Monitor → Start monitoring** to troubleshoot unmatched inputs or disabled triggers. Normal execution and forwarding continue. Filter by type or MIDI input and click **End** when finished. Keyboard monitoring requires opt-in. Avoid sensitive input. Keyboard history is excluded from copying and cleared on expiry or exit.
+#### Follow an input to its outputs in Monitor
 
-Monitoring lasts up to 10 minutes. Keyboard participation and detection each last up to 60 seconds. History holds up to 100 events, 100 KiB of payload and 60 seconds. Events may be missed or overwritten. Expiry continues while paused. You can resume, clear or copy visible rows.
+1. Open **Monitor** (formerly Input Monitor). Opening the tab does not start capture. Under **Capture**, choose both directions, inputs only or outputs only, then click **Start**. Triggers, running chains and MIDI forwarding continue as usual.
+2. The timeline shows OSC, MIDI and keyboard inputs and OSC, MIDI, keyboard, OBS and HTTP outputs, newest first. Unmatched inputs appear too. Look for the chain name on action outputs and **Pass Through** on forwarded MIDI events.
+3. Use **Show** to narrow the direction and combine filters for type, chain and MIDI input. Filters do not change capture. Events outside the capture scope cannot be recovered later.
+4. Open an event and choose **Show Related I/O**. Even if the same OSC message arrived twice, you can see the selected occurrence and the outputs it caused. Click **Related I/O ×** to clear the filter. A successful send or a response from another app does not guarantee that the intended operation took effect.
 
-![Incoming OSC history](assets/1.4.0/monitor-en.png)
+![Timeline of OSC inputs and chain output](assets/1.5.0/monitor-en.png)
+
+![One input and its related output](assets/1.5.0/related-en.png)
+
+**Keyboard and copying:** Keyboard capture is off by default. Selecting **Include Keyboard** before starting also captures keys pressed in other apps. Avoid typing passwords or other sensitive information. OSC strings appear as received. Choose **Copy Displayed Events**, review the text and press Ctrl+C. This includes matching events beyond the visible area, including keyboard inputs and output summaries if enabled. Expired events are excluded. Ending monitoring does not erase copies made elsewhere.
+
+**Pause** stops new capture. **Resume** continues it. **Clear** removes history and counters without changing the pause state. History holds up to 100 events and 100 KiB across both directions. Each event expires after 60 seconds. Overwritten or missing history alone does not establish that a message was lost in transit.
+
+Monitoring increases CPU usage. Click **End** when done. Monitoring stops after at most 10 minutes, including keyboard capture. Pausing, resuming or clearing does not extend this limit. Ending monitoring or leaving the tab clears history. Trigger detection cannot run at the same time. It listens only for inputs and pauses new trigger starts for up to 60 seconds.
 
 ### 2.4 Saving and Applying Changes
 
@@ -378,9 +390,9 @@ Set the sending device or application's OSC destination to the IP address of the
 
 Select OSC before detection, then send Int32 1 to `/studio/fade` after detection starts. **Use This Input** sets Exact Match with the address and every argument in order, including types and values. Switch to Address Only to ignore arguments.
 
-![Detected OSC candidate](assets/1.4.0/detect-en.png)
+![Detected OSC candidate](assets/1.5.0/detect-en.png)
 
-![Draft and target](assets/1.4.0/trigger-en.png)
+![Draft and target](assets/1.5.0/trigger-en.png)
 
 Select **OSC** as the trigger type and specify the OSC address and match mode.
 

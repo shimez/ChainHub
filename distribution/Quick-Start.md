@@ -25,7 +25,7 @@ If the runtime is missing or outdated, ChainHub may fail to start.
 
 Windows MIDI Services Tools are required only for managing virtual MIDI ports. You do not need them for normal use.
 
-The prebuilt 1.4.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
+The prebuilt 1.5.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
 
 ## 2. Launch ChainHub
 
@@ -79,7 +79,9 @@ Detection pauses new starts from all triggers. Running chains and MIDI passthrou
 - Select OSC before detection, then send Int32 1 to `/studio/fade` after detection starts. **Use This Input** sets Exact Match with the address and every argument in order, including types and values. Switch to Address Only to ignore arguments.
 - Choose a registered MIDI input before starting detection, then move a fader. Select the Control Change event and check the input, channel and controller number. The variable value is set to Any.
 
-Choose **Input Monitor → Start monitoring** to troubleshoot unmatched inputs or disabled triggers. Normal execution and forwarding continue. Filter by type or MIDI input and click **End** when finished. Keyboard monitoring requires opt-in. Avoid sensitive input. Keyboard history is excluded from copying and cleared on expiry or exit.
+Choose **Monitor → Start** to see inputs and outputs in time order, including unmatched inputs. Chains and MIDI forwarding continue. Open an event and choose **Show Related I/O** to follow one input. Monitoring increases CPU usage. Click **End** when done, or monitoring will stop automatically after 10 minutes.
+
+Keyboard capture is off by default. **Include Keyboard** also captures keys pressed in other apps. Avoid sensitive input and check the contents before copying. Trigger detection is a separate mode that pauses new trigger starts for up to 60 seconds.
 
 In this example, Ctrl + Shift + F8 will start the Action Chain. Other apps still receive the shortcut. Pick a different combination if it conflicts.
 
