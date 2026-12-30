@@ -2,11 +2,18 @@
 
 # ChainHub
 
-[English](README.md) · [はじめに](distribution/Quick-Start.ja.md) · [利用ガイド](docs/user-guide.ja.md) · [変更履歴](CHANGELOG.md)
+![Version: 1.5.1](https://img.shields.io/badge/Version-1.5.1-0969da)
+![Platform: Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0969da)
+[![License: MIT](https://img.shields.io/badge/License-MIT-1a7f37)](LICENSE)
+![Language: Rust](https://img.shields.io/badge/Language-Rust-a44200)
 
 **ひとつの入力で、一連の操作を実行。**
 
-ChainHubはWindowsの通知領域に常駐する軽量なオープンソースのマクロツールです。OSCメッセージ、MIDI入力、ホットキーをきっかけに、OSC・MIDI送信、キー操作、OBS制御、同じPCのアプリへのHTTPリクエストを組み合わせられます。
+ChainHubはWindowsの通知領域に常駐する軽量なオープンソースのマクロツールです。OSCメッセージ、MIDI入力、キーボードショートカットをきっかけに、OSC・MIDI送信、キー操作、OBS WebSocketによる制御、同じPCのアプリへのHTTPリクエストを組み合わせて実行できます。
+
+**[BOOTHで入手](https://shimez.booth.pm/items/9451683)** — Full Editionは有料、Trial Editionは無料です。どちらも[ソースコードから無償でビルド](#ソースコードからのビルド)できます。
+
+[English](README.md) · [はじめに](distribution/Quick-Start.ja.md) · [利用ガイド](docs/user-guide.ja.md) · [性能評価（1.5.0）](docs/performance/1.5.0/report.ja.md) · [変更履歴](CHANGELOG.md)
 
 「何をするか」を **Action Chain** にまとめ、「いつ実行するか」を **Trigger** で決めます。同じ手順をMIDIパッドとキーボードのどちらからでも呼び出せます。
 

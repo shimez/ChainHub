@@ -2,11 +2,18 @@
 
 # ChainHub
 
-[日本語](README.ja.md) · [Quick Start](distribution/Quick-Start.md) · [User Guide](docs/user-guide.md) · [Changelog](CHANGELOG.md)
+![Version: 1.5.1](https://img.shields.io/badge/Version-1.5.1-0969da)
+![Platform: Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0969da)
+[![License: MIT](https://img.shields.io/badge/License-MIT-1a7f37)](LICENSE)
+![Language: Rust](https://img.shields.io/badge/Language-Rust-a44200)
 
 **One input. A sequence of actions.**
 
-ChainHub is a lightweight, open-source macro tool for the Windows system tray. Use an OSC message, a MIDI event or a hotkey to send OSC or MIDI, press keys, control OBS and make HTTP requests to apps on this PC.
+ChainHub is a lightweight, open-source macro tool for the Windows system tray. Use an OSC message, a MIDI event or a keyboard shortcut to run a sequence of actions. Combine OSC and MIDI messages, keystrokes, OBS control via WebSocket and HTTP requests to apps on this PC.
+
+**[Get ChainHub on BOOTH](https://shimez.booth.pm/items/9451683)** — Buy Full Edition or download the free Trial Edition. You can [build either edition for free](#building-from-source).
+
+[日本語](README.ja.md) · [Quick Start](distribution/Quick-Start.md) · [User Guide](docs/user-guide.md) · [Performance (1.5.0)](docs/performance/1.5.0/report.md) · [Changelog](CHANGELOG.md)
 
 An **Action Chain** defines what happens. A **Trigger** determines when it runs. You can start the same sequence from both a MIDI pad and a keyboard shortcut.
 
