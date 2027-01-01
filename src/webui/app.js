@@ -189,7 +189,7 @@ function sidebar() {
   }
   const entry=(id,cls,text,content)=>`<div class="entry ${cls}" data-row="${id}">
     <span class="list-grip" draggable="true" title="${L("移動","Move")}">${icon("grip")}</span>${content}
-    <button class="plain list-menu" data-action="menu:${id}" aria-haspopup="dialog" aria-label="${L("操作","Actions")}: ${text}">⋯</button></div>`;
+    <button class="plain list-menu" data-action="menu:${id}" aria-haspopup="menu" aria-expanded="false" aria-label="${L("操作","Actions")}: ${text}">⋯</button></div>`;
   const row=(id,child=false)=>{
     const {item}=byId.get(id);
     return entry(id,child?"child":"",label(id),`<button class="list-item" data-action="select:${id}" ${id===selected[tab]?"aria-current=true":""}>
@@ -210,6 +210,7 @@ function sidebar() {
     ${list.unfiled.map(id=>row(id)).join("")}${!draft[tab].length?`<small>${htmlText("sidebar.empty")}</small>`:""}</aside>`;
 }
 function refreshList(id,selector=".list-menu"){
+  closeListMenu?.();
   cancelListDrag();
   editRevision++;
   $("aside").outerHTML=sidebar();
@@ -252,37 +253,123 @@ function editFolder(f){
   };
   d.showModal();input.select();
 }
-function menu(id){
+let closeListMenu;
+function menu(id,anchor){
+  const wasOpen=anchor.ariaExpanded==="true";
+  closeListMenu?.();
+  if(wasOpen)return;
   const list=Lists.view(draft,tab),src=Lists.locate(list,id),f=src.folder?src.rows[src.index]:null;
-  const d=listDialog(f?f.name:title(draft[tab].find(x=>x.id===id),draft[tab]));
+  const controller=new AbortController(),{signal}=controller;
+  const panel=document.createElement("div");
+  panel.className="list-popup";
+  panel.tabIndex=-1;
+  panel.setAttribute("role","menu");
+  panel.setAttribute("aria-label",anchor.getAttribute("aria-label"));
+  document.body.append(panel);
+  anchor.ariaExpanded="true";
+  const close=closeListMenu=(restore=false)=>{
+    controller.abort();
+    panel.remove();
+    closeListMenu=null;
+    anchor.ariaExpanded="false";
+    if(restore)anchor.focus({preventScroll:true});
+  };
+  function position(){
+    const r=anchor.getBoundingClientRect(),gap=5;
+    const width=document.documentElement.clientWidth,height=document.documentElement.clientHeight;
+    const w=panel.offsetWidth,h=panel.offsetHeight;
+    let x=r.right+gap,y=r.top;
+    if(x+w>width-gap){
+      x=r.right-w;
+      y=r.bottom+h+gap<=height-gap?r.bottom+gap:r.top-h-gap;
+    }
+    panel.style.left=`${Math.max(gap,Math.min(x,width-w-gap))}px`;
+    panel.style.top=`${Math.max(gap,Math.min(y,height-h-gap))}px`;
+  }
+  const separator=()=>panel.insertAdjacentHTML("beforeend",'<hr role="separator">');
   function option(html,run,disabled=false){
     const b=document.createElement("button");
-    b.innerHTML=html;b.disabled=disabled;
-    b.onclick=()=>{d.close();run();};
-    d.append(b);
+    b.setAttribute("role","menuitem");
+    b.tabIndex=-1;b.innerHTML=html;b.disabled=disabled;
+    if(run)b.onclick=()=>{
+      if(!anchor.isConnected||busy||unsupported)return close();
+      close(true);run();
+    };
+    panel.append(b);
+    return b;
+  }
+  function focusFirst(){
+    position();
+    panel.scrollTop=0;
+    (panel.querySelector("button:enabled:not([hidden])")??panel).focus({preventScroll:true});
+  }
+  let move,back;
+  function destinations(){
+    for(const el of panel.children)el.hidden=true;
+    back=option(icon("right")+L("戻る","Back"));
+    back.className="list-back";
+    back.onclick=()=>{
+      while(back.nextSibling)back.nextSibling.remove();
+      back.remove();back=null;
+      for(const el of panel.children)el.hidden=false;
+      move.ariaExpanded="false";
+      focusFirst();
+    };
+    move.ariaExpanded="true";
+    separator();
+    for(const dest of [...list.folders,{name:loose()}]){
+      const current=src.parent===dest.id;
+      const symbol=current?icon("check"):dest.id?folderIcon(false):icon("unmanage");
+      option(`${symbol}<span>${esc(dest.name)}</span>`,()=>moveList(id,dest.id,"inside"),current);
+    }
+    focusFirst();
   }
   if(f){
-    option(createLabel(tab,L("ここに新規作成","Create here")),()=>tab==="chains"?addManually(tab,null,id):inputs.addTrigger(null,id),tab==="triggers"&&!draft.chains.length);
-    option(L("名前を変更","Rename"),()=>editFolder(f));
-    option(L("フォルダを削除","Delete folder"),()=>showDialog(L("フォルダのみ削除","Delete folder only"),
-      `${f.name} · ${f.items.length}\n${L("項目は削除されず、未所属の末尾に移ります。","Items will be kept and moved to the end of Unfiled.")}`,"common.delete",()=>{
-        Lists.remove(draft,tab,id);refreshList(f.items[0]);
-      }));
+    const chains=tab==="chains";
+    option(createLabel(tab,chains?L("Chainを追加","Add Chain"):L("Triggerを追加","Add Trigger")),
+      ()=>chains?addManually(tab,null,id):inputs.addTrigger(null,id),!chains&&!draft.chains.length);
+    option(icon("edit")+L("名前を変更","Rename"),()=>editFolder(f));
+  }else{
+    move=option(folderIcon(false)+L("フォルダへ移動","Move to folder")+icon("right"),null,!list.folders.length);
+    move.ariaExpanded="false";
+    move.onclick=destinations;
   }
+  separator();
   const step=(amount,side,text)=>{
     const other=src.rows[src.index+amount];
     option(text,()=>moveList(id,other.id??other,side),!other);
   };
-  step(-1,"before",icon("moveUp")+L("上へ","Move up"));
-  step(1,"after",icon("moveDown")+L("下へ","Move down"));
-  if(!f){
-    d.insertAdjacentHTML("beforeend",`<strong>${L("移動先","Move to")}</strong>`);
-    for(const dest of [...list.folders,{name:loose()}]){
-      option(esc(dest.name),()=>moveList(id,dest.id,"inside"),src.parent===dest.id);
-    }
+  step(-1,"before",icon("moveUp")+L("上へ移動","Move up"));
+  step(1,"after",icon("moveDown")+L("下へ移動","Move down"));
+  if(f){
+    separator();
+    option(icon("trash")+L("フォルダを削除","Delete folder"),()=>showDialog(L("フォルダのみ削除","Delete folder only"),
+      `${f.name} · ${f.items.length}\n${L("項目は削除されず、未所属の末尾に移ります。","Items will be kept and moved to the end of Unfiled.")}`,"common.delete",()=>{
+        Lists.remove(draft,tab,id);refreshList(f.items[0]);
+      })).className="danger";
   }
-  option(tr("dialog.cancel"),()=>{});
-  d.showModal();
+  panel.onkeydown=e=>{
+    const items=[...panel.querySelectorAll("button:enabled:not([hidden])")];
+    const i=items.indexOf(e.target);
+    switch(e.key){
+      case "Escape":close(true);break;
+      case "Tab":close(true);return;
+      case "ArrowRight":if(e.target===move)move.click();break;
+      case "ArrowLeft":back?.click();break;
+      case "Home":items[0]?.focus();break;
+      case "End":items.at(-1)?.focus();break;
+      case "ArrowUp":items.at(i<=0?-1:i-1)?.focus();break;
+      case "ArrowDown":items[(i+1)%items.length]?.focus();break;
+      default:return;
+    }
+    e.preventDefault();
+  };
+  const outside=e=>{if(!panel.contains(e.target)&&!anchor.contains(e.target))close();};
+  document.addEventListener("pointerdown",outside,{capture:true,signal});
+  document.addEventListener("focusin",outside,{signal});
+  window.addEventListener("resize",position,{signal});
+  window.addEventListener("scroll",()=>close(),{signal});
+  focusFirst();
 }
 function moveList(id,target,side){
   if(!Lists.move(draft,tab,id,target,side))return;
@@ -1067,6 +1154,7 @@ function obsStatus() {
   if (tab === "settings" && draft) OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
 }
 function render(note) {
+  closeListMenu?.();
   cancelListDrag();
   endDrag();
   for (const el of main.querySelectorAll(".settings details")) {
@@ -1421,7 +1509,7 @@ main.onclick = e => {
   if (["addPort","ports","connections","register","choose","manualPort","removePort","retryPort"].includes(action)) return editMidi(action,id,position);
   switch (action) {
     case "folder":return editFolder();
-    case "menu":return menu(id);
+    case "menu":return menu(id,target);
     case "fold":toggle(id,target.getAttribute("aria-expanded")==="true");return refreshList(id,".list-item");
     case "releaseKeys": return releaseKeys();
     case "refreshKeys": return status();
@@ -1601,6 +1689,7 @@ function showListGuides(d){
   d.guides=new Set();
   d.before=new Map();
   d.after=new Map();
+  d.tails=new Map();
   // Share a boundary between adjacent siblings. The two gaps touching
   // the source would leave it in place, so neither gets a guide.
   function boundary(prev,next){
@@ -1619,6 +1708,11 @@ function showListGuides(d){
   }
   let prev;
   for(const row of rows){
+    if(d.folder){
+      let end=row;
+      while(end.nextElementSibling?.matches(".entry.child"))end=end.nextElementSibling;
+      if(end!==row)d.tails.set(end,row);
+    }
     if(!d.folder&&prev&&prev.nextElementSibling!==row){
       boundary(prev,null);
       prev=null;
@@ -1646,10 +1740,14 @@ function cancelListDrag(focus=false){
 function pointList(d){
   clearListTarget(d);
   if(!d.row.isConnected||d.page!==tab||d.revision!==editRevision||busy||unsupported)return;
-  const row=document.elementFromPoint(d.x,d.y)?.closest("aside[data-list] [data-row]");
-  if(!row||row.closest("aside")!==d.row.closest("aside"))return;
+  const hit=document.elementFromPoint(d.x,d.y)?.closest("aside[data-list] [data-row]");
+  if(!hit||hit.closest("aside")!==d.row.closest("aside"))return;
+  // An expanded folder ends at its last visible child, not at the heading.
+  const row=d.tails.get(hit)??hit;
   const r=row.getBoundingClientRect();
-  const side=!d.folder&&row.matches(".folder,.loose")?"inside":d.y<r.top+r.height/2?"before":"after";
+  let side=d.y<r.top+r.height/2?"before":"after";
+  if(!d.folder&&row.matches(".folder,.loose"))side="inside";
+  if(d.folder&&row.nextElementSibling?.matches(".entry.child"))side=hit===row?"before":"after";
   if(!Lists.move(draft,tab,d.id,row.dataset.row,side,false))return;
   d.zone=row;d.side=side;
   if(side==="inside")row.classList.add("inside");
