@@ -1,4 +1,4 @@
-import {readChain,writeChain,parseWire,encode,obsChoices,voices,fixed} from "./config.js";
+import {readChain,writeChain,parseWire,encode,obsChoices,sendVoices,fixed} from "./config.js";
 import {tr,plural,escapeText as esc,locale} from "./i18n.js";
 import {outputSummary,shortcut} from "./keyboard.js";
 import {publicValues} from "./http-catalog.js";
@@ -82,10 +82,11 @@ export function portable(draft,root,version,share=()=>false) {
     copy.id=local;
     for(const [a,pos] of walk(copy)){
       if(a.kind==="Keyboard")format_version=Math.max(format_version,2);
-      if(a.kind==="OBS"&&a.stop===false)format_version=3;
+      if(a.kind==="MIDI"&&a.message==="note_on_off")format_version=4;
+      if(a.kind==="OBS"&&a.stop===false)format_version=Math.max(format_version,3);
       const where=`#${chains.length+1} · Action ${pos}`;
       if(a.kind==="HTTP Request"){
-        format_version=3;
+        format_version=Math.max(format_version,3);
         const p=draft.settings.http.profiles.find(x=>x.id===a.profile);
         if(!p||a.invalidVolume||a.invalidParameter)fail("file.invalid",where);
         if(!profiles.has(p.id))profiles.set(p.id,{id:next(),name:String.fromCharCode(65+profiles.size),auth_kind:p.authKind});
@@ -114,7 +115,7 @@ export function portable(draft,root,version,share=()=>false) {
     chains.push(writeChain(copy));
   }
   return {format,format_version,product_version:version,root_chain_id:ids.get(root),
-    chains,midi_outputs:[...slots.values()],...(format_version===3?{http_profiles:[...profiles.values()]}:{})};
+    chains,midi_outputs:[...slots.values()],...(format_version>=3?{http_profiles:[...profiles.values()]}:{})};
 }
 
 function same(x,y) {
@@ -126,14 +127,15 @@ function same(x,y) {
 
 // Only call on the successful response of the authenticated inspector.
 export function checkedModel(wire) {
-  const v3=wire?.format_version===3;
-  if(wire?.format!==format||![1,2,3].includes(wire.format_version)||Object.keys(wire).length!==(v3?7:6)||v3&&!Array.isArray(wire.http_profiles)||
+  const v3=wire?.format_version>=3;
+  if(wire?.format!==format||![1,2,3,4].includes(wire.format_version)||Object.keys(wire).length!==(v3?7:6)||v3&&!Array.isArray(wire.http_profiles)||
       typeof wire.product_version!=="string"||!Array.isArray(wire.midi_outputs)||
       !wire.chains?.some(c=>c.id===wire.root_chain_id))fail("file.response");
   const chains=wire.chains.map(readChain);
   const hasKeys=chains.some(c=>Array.from(walk(c)).some(([a])=>a.kind==="Keyboard"));
   const needsV3=chains.some(c=>Array.from(walk(c)).some(([a])=>a.kind==="HTTP Request"||a.kind==="OBS"&&a.stop===false));
-  if(v3!==needsV3||!v3&&hasKeys!==(wire.format_version===2))fail("file.response");
+  const needsV4=chains.some(c=>Array.from(walk(c)).some(([a])=>a.kind==="MIDI"&&a.message==="note_on_off"));
+  if(wire.format_version!==(needsV4?4:needsV3?3:hasKeys?2:1))fail("file.response");
   if(!same(wire.chains,parseWire(JSON.stringify(chains.map(writeChain)))))fail("decode.precision");
   return {chains,root:wire.root_chain_id,slots:wire.midi_outputs,profiles:wire.http_profiles??[]};
 }
@@ -155,11 +157,12 @@ export async function inspectFile(bytes,signal) {
   if(bytes.byteLength>limit)fail("file.size");
   const response=await fetch("/api/chain-file/inspect",{
     method:"POST",body:bytes,signal:AbortSignal.any([signal,AbortSignal.timeout(12000)]),
-    headers:{"X-ChainHub-HTTP":"http_v1","X-ChainHub-Keyboard":"keyboard_v2","Content-Type":"application/json",Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`},
+    headers:{"X-ChainHub-Pair":"pair_v1","X-ChainHub-HTTP":"http_v1","X-ChainHub-Keyboard":"keyboard_v2","Content-Type":"application/json",Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`},
     credentials:"omit",redirect:"error",cache:"no-store"
   });
   if([401,403].includes(response.status))fail("api.authentication");
   if(response.status===413)fail("file.size");
+  if(response.headers.get("X-ChainHub-Pair")!=="pair_v1")fail("api.format");
   if(response.headers.get("X-ChainHub-HTTP")!=="http_v1")fail("api.format");
   if(response.headers.get("X-ChainHub-Keyboard")!=="keyboard_v2")fail("api.keyboardSupport");
   if(response.status!==200){
@@ -252,7 +255,7 @@ function inventory(model) {
       const where=`#${i+1} · ${pos}`;
       const detail=a.kind==="Call Chain"?` → #${numbers.get(a.target)}`:
         a.kind==="OSC"?` · ${safe(a.address)}`:
-        a.kind==="MIDI"?` · ${voices[a.message][0]}`:
+        a.kind==="MIDI"?` · ${sendVoices[a.message][0]}${a.message==="note_on_off"?` · ${a.hold_ms} ms`:""}`:
         a.kind==="Wait"&&a.duration.source==="Fixed Value"?` · ${safe(a.duration.value)} ms`:
         a.kind==="Loop"&&a.count.source==="Fixed Value"?` × ${safe(a.count.value)}`:"";
       actions.push(`${where} · ${esc(a.kind==="Stop All Chains"?tr("chain.stopOthers"):a.kind)}${detail}`);

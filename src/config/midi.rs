@@ -12,11 +12,16 @@ pub enum Output {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SendAction {
     pub(super) output: Output,
-    pub(super) message: Voice,
+    pub(super) message: SendMessage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) hold_ms: Option<u32>,
     #[serde(flatten)]
     pub(super) values: std::collections::BTreeMap<&'static str, ValueSource>,
 }
 impl SendAction {
+    pub fn hold_ms(&self) -> Option<u32> {
+        self.hold_ms
+    }
     pub fn target(&self, s: &Settings) -> Option<Uuid> {
         match self.output {
             Output::Default {} => s.default_output_id,
@@ -67,7 +72,8 @@ impl SendAction {
             }
         }
         let [ch, a, b] = data;
-        let status = match self.message {
+        let voice = self.message.voice();
+        let status = match voice {
             Voice::NoteOff => 0x80,
             Voice::NoteOn => 0x90,
             Voice::PolyPressure => 0xa0,
@@ -76,7 +82,7 @@ impl SendAction {
             Voice::ChannelPressure => 0xd0,
             Voice::PitchBend => 0xe0,
         };
-        let (a, b) = if self.message == Voice::PitchBend {
+        let (a, b) = if voice == Voice::PitchBend {
             ((a + 8192) & 127, (a + 8192) >> 7)
         } else {
             (a, b)
@@ -103,12 +109,39 @@ pub enum Voice {
     PolyPressure,
     ChannelPressure,
 }
-impl Voice {
-    pub(super) fn send_fields(self) -> impl Iterator<Item = (&'static str, i32, i32)> {
-        self.fields()
-            .iter()
-            .map(|&(k, min, max)| (k, if k == "velocity" { 0 } else { min }, max))
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(super) enum SendMessage {
+    Single(Voice),
+    Pair(PairMessage),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum PairMessage {
+    NoteOnOff,
+}
+impl SendMessage {
+    fn voice(self) -> Voice {
+        match self {
+            Self::Single(v) => v,
+            Self::Pair(_) => Voice::NoteOn,
+        }
     }
+    pub(super) fn send_fields(self) -> impl Iterator<Item = (&'static str, i32, i32)> {
+        self.voice().fields().iter().map(move |&(k, min, max)| {
+            (
+                k,
+                if k == "velocity" && matches!(self, Self::Single(_)) {
+                    0
+                } else {
+                    min
+                },
+                max,
+            )
+        })
+    }
+}
+impl Voice {
     pub fn fields(self) -> &'static [(&'static str, i32, i32)] {
         const CH: (&str, i32, i32) = ("channel", 1, 16);
         const NOTE: (&str, i32, i32) = ("note", 0, 127);
@@ -417,6 +450,53 @@ mod tests {
         let reject = |cfg: &serde_json::Value| {
             assert!(ValidatedConfig::from_json(&cfg.to_string()).is_err())
         };
+        let mut pair = cfg.clone();
+        for (ms, ch, n, v, word) in [
+            (0, 1, 0, 1, 0x010090),
+            (1, 16, 127, 127, 0x7f7f9f),
+            (250, 1, 60, 64, 0x403c90),
+            (86_400_000, 1, 60, 1, 0x013c90),
+        ] {
+            let output = if ms == 1 {
+                json!({"mode":"device","output_id":id})
+            } else {
+                json!({"mode":"default"})
+            };
+            let a = json!({"kind":"midi","message":"note_on_off","output":output,"hold_ms":ms,"channel":fixed(ch),"note":fixed(n),"velocity":fixed(v)});
+            pair["chains"][0]["actions"] = json!([a]);
+            let parsed = ValidatedConfig::from_json(&pair.to_string()).unwrap();
+            let Action::Midi(send) = &parsed.config().chains[0].actions[0] else {
+                panic!()
+            };
+            assert_eq!(send.resolve(&[], None), Ok(word));
+            assert_eq!(send.hold_ms(), Some(ms));
+            assert_eq!(json!(parsed.config())["chains"][0]["actions"][0], a);
+        }
+        for (field, x) in [
+            ("channel", fixed(0)),
+            ("channel", fixed(17)),
+            ("note", fixed(-1)),
+            ("note", fixed(128)),
+            ("velocity", fixed(0)),
+            ("velocity", fixed(128)),
+            ("release_velocity", fixed(0)),
+            ("hold_ms", json!(-1)),
+            ("hold_ms", json!(86400001)),
+            ("hold_ms", json!(1.5)),
+            ("hold_ms", fixed(1)),
+            ("hold_ms", json!("0")),
+        ] {
+            let mut bad = pair.clone();
+            bad["chains"][0]["actions"][0][field] = x;
+            reject(&bad);
+        }
+        let text = pair.to_string();
+        for replacement in ["", "\"hold_ms\":1,\"hold_ms\":0,"] {
+            assert!(
+                ValidatedConfig::from_json(&text.replace("\"hold_ms\":86400000,", replacement))
+                    .is_err()
+            );
+        }
         for (k, v) in [
             ("bend", fixed(8192)),
             ("bend", fixed(-8193)),

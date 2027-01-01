@@ -220,7 +220,7 @@ pub fn import(
     bindings: &Bindings,
     mut reenter: impl FnMut(Rebind) -> Option<String>,
 ) -> Result<(RawConfig, ChainId), Error> {
-    let (_, mut b) = decode(bytes, true, true)?;
+    let (_, mut b) = decode(bytes, true, true, true)?;
     let mut raw = config.config().clone();
     if bindings.profiles.len() != b.profiles.len() || bindings.outputs.len() != b.slots.len() {
         return Err(Error::new("assignment", "slots"));

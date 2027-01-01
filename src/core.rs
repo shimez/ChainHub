@@ -435,6 +435,7 @@ pub(super) async fn run_in(
             .await
             {
                 Ok(Some(next)) if !*stop.borrow() => {
+                    lifecycle.exit_start = None;
                     applied = Some(lifecycle.applied(status, &mut log, next));
                 }
                 Ok(_) => break,
@@ -445,6 +446,9 @@ pub(super) async fn run_in(
                 }
             }
         } else {
+            // Re-entering the offline service starts a separate lifecycle.
+            // An exit already requested during failure cleanup keeps its origin.
+            lifecycle.exit_start = None;
             tokio::select! {biased;
                 _=stop.changed()=>break,
                 Some(())=halt.recv()=>{},
@@ -476,8 +480,15 @@ pub(super) async fn run_in(
         "Exiting".into(),
         Some(serde_json::json!({"code":"phase.exiting"})),
     );
-    let midi_deadline = Instant::now() + Duration::from_secs(2);
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let start = lifecycle.exit_start.unwrap_or_else(Instant::now);
+    let (deadline, midi_deadline) = exit_deadlines(start);
+    #[cfg(test)]
+    EXIT_TRACE.with(|v| v.borrow_mut().push(start));
+    #[cfg(test)]
+    println!(
+        "R04 shutdown S={start:?} now={:?} OBS={deadline:?} MIDI/Keyboard/HTTP={midi_deadline:?}",
+        Instant::now()
+    );
     drop(sockets);
     let (keyboard_released, released, http_released, ()) = tokio::join!(
         status.keyboard.shutdown(midi_deadline),
@@ -485,11 +496,7 @@ pub(super) async fn run_in(
         lifecycle.http.drain(midi_deadline),
         async {
             if let Ok(client) = Arc::try_unwrap(lifecycle.obs) {
-                let _ = tokio::time::timeout(
-                    deadline.saturating_duration_since(Instant::now()),
-                    client.shutdown(),
-                )
-                .await;
+                let _ = tokio::time::timeout_at(deadline.into(), client.shutdown()).await;
             }
         }
     );
@@ -546,7 +553,30 @@ enum Work {
         chainhub::config::key_output::Capability,
     ),
 }
+fn exit_deadlines(start: Instant) -> (Instant, Instant) {
+    (
+        start + Duration::from_secs(1),
+        start + Duration::from_secs(2),
+    )
+}
+#[cfg(test)]
+thread_local! {
+    static EXIT_FAULT: std::cell::RefCell<Option<(bool,watch::Sender<bool>)>> = const { std::cell::RefCell::new(None) };
+    static EXIT_TRACE: std::cell::RefCell<Vec<Instant>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+#[cfg(test)]
+fn inject_exit(after_install: bool) -> bool {
+    EXIT_FAULT.with(|fault| {
+        let mut f = fault.borrow_mut();
+        if f.as_ref().is_some_and(|(stage, _)| *stage == after_install) {
+            f.take().unwrap().1.send_replace(true);
+            return true;
+        }
+        false
+    })
+}
 struct Lifecycle {
+    exit_start: Option<Instant>,
     inputs: crate::inputs::Control,
     http: Arc<chainhub::config::http::Pool>,
     keyboard: Option<mpsc::Receiver<crate::keyboard::Ticket>>,
@@ -574,6 +604,7 @@ impl Lifecycle {
         let (tx, rx) = mpsc::channel(1);
         let (events, diagnostics) = mpsc::channel(8);
         Self {
+            exit_start: None,
             inputs: Default::default(),
             keyboard: None,
             http: Arc::default(),
@@ -985,6 +1016,10 @@ async fn listen(
     let result = 'service: loop {
         let batch = Instant::now();
         for _ in 0..32 {
+            #[cfg(test)]
+            if inject_exit(false) {
+                break 'service Err(io::Error::other("test receiver failure"));
+            }
             if *stop.borrow() || stop.has_changed().is_err() {
                 break 'service Ok(None);
             }
@@ -1012,12 +1047,29 @@ async fn listen(
                 }
                 match receiver.rebind(next.config().osc.receive.clone()) {
                     Ok(()) if !*stop.borrow() => {
-                        if status.midi.activate(lifecycle.router.take()) {
+                        let mut switched = None;
+                        if status.midi.activate_with(lifecycle.router.take(), || {
+                            let now = Instant::now();
+                            let end = now + Duration::from_millis(500);
+                            switched = Some((now, end));
+                            #[cfg(test)]
+                            EXIT_TRACE.with(|v| v.borrow_mut().push(now));
+                            engine.release_before_switch(now, end, log);
+                        }) {
+                            let (start, end) = switched.unwrap();
+                            lifecycle.exit_start = Some(start);
+                            #[cfg(test)]
+                            println!(
+                                "R04 installed after S={start:?} now={:?} Keyboard={end:?}",
+                                Instant::now()
+                            );
+                            engine.finish_releases(log);
                             engine.invalidate_http(log);
-                            if !status
-                                .keyboard
-                                .retire_output(Instant::now() + Duration::from_millis(500))
-                            {
+                            #[cfg(test)]
+                            if inject_exit(true) {
+                                break 'service Err(io::Error::other("test retirement failure"));
+                            }
+                            if !status.keyboard.retire_output(end) {
                                 break 'service Err(io::Error::other(
                                     "Keyboard worker exit unconfirmed",
                                 ));
@@ -1255,7 +1307,17 @@ async fn listen(
     engine.invalidate_http(log);
     status.keyboard.close();
     if !matches!(&result, Ok(Some(_))) {
+        // A failed retirement after install already consumed the release
+        // opportunity. Never open a second window on the new generation.
+        if lifecycle.exit_start.is_none() {
+            let start = Instant::now();
+            lifecycle.exit_start = Some(start);
+            #[cfg(test)]
+            EXIT_TRACE.with(|v| v.borrow_mut().push(start));
+            engine.release_before_switch(start, exit_deadlines(start).0, log);
+        }
         status.midi.pause();
+        engine.finish_releases(log);
     }
     engine.terminate(
         if result.is_err() {

@@ -17,9 +17,15 @@ pub enum Capability {
     Input,
     Output,
     Confirmed,
-    Http { keyboard_confirmed: bool },
+    Http {
+        keyboard_confirmed: bool,
+        pair: bool,
+    },
 }
 impl Capability {
+    pub fn pair(self) -> bool {
+        matches!(self, Self::Http { pair: true, .. })
+    }
     pub fn output(self) -> bool {
         matches!(self, Self::Output | Self::Confirmed | Self::Http { .. })
     }

@@ -20,6 +20,14 @@ use std::{
 use uuid::Uuid;
 
 mod monitor;
+mod pair;
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PAIR_TIMING: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
+    pub(crate) static PAIR_WAITS: std::cell::RefCell<Vec<(Instant,Duration,Instant)>> = const {std::cell::RefCell::new(Vec::new())};
+    pub(crate) static PAIR_COLLECTION: std::cell::Cell<Duration> = const {std::cell::Cell::new(Duration::ZERO)};
+}
+use pair::Pair;
 mod request;
 use crate::inputs::history::Arrival;
 #[cfg(test)]
@@ -91,6 +99,7 @@ struct Run<'a> {
     source: Option<Arrival>,
     observation: std::cell::Cell<Option<Arrival>>,
     word: Option<u32>,
+    pair: Option<Pair>,
     midi_source: Option<u64>,
     keys: Option<KeyGuard>,
     current: Frame<'a>,
@@ -137,6 +146,7 @@ pub struct Engine<'a> {
     pub keyboard: Option<Arc<crate::keyboard::Keyboard>>,
     pub admission: crate::inputs::Admission,
     pending_midi: BTreeMap<(Instant, u64), Ticket>,
+    releases: BTreeMap<(Instant, u64), Run<'a>>,
     settings: u64,
     wait_id: u64,
     pending_obs: Vec<PendingObs>,
@@ -168,6 +178,7 @@ impl<'a> Engine<'a> {
             keyboard: None,
             admission: Default::default(),
             pending_midi: BTreeMap::new(),
+            releases: BTreeMap::new(),
             settings: 0,
             wait_id: 0,
             pending_obs: Vec::new(),
@@ -424,6 +435,7 @@ impl<'a> Engine<'a> {
             .next()
             .into_iter()
             .chain(self.pending_midi.keys().next())
+            .chain(self.releases.keys().next())
             .map(|k| k.0)
             .min()
     }
@@ -455,10 +467,20 @@ impl<'a> Engine<'a> {
     // Consume only the receipt still held by this exact suspension. A stale
     // wake never carries a result into a new run or subsequent loop iteration.
     pub fn finish_midi(&mut self, log: &mut Log) -> bool {
+        self.finish_midi_at(Instant::now(), log)
+    }
+    pub(crate) fn finish_midi_at(&mut self, now: Instant, log: &mut Log) -> bool {
+        if self.collect_release(log) {
+            return true;
+        }
         let Some((key, result)) = self.pending_midi.values().find_map(|key| {
-            let Phase::Midi(r) = &self.runs.get(&key.chain)?.phase else {
+            let run = self.runs.get(&key.chain)?;
+            let Phase::Midi(r) = &run.phase else {
                 return None;
             };
+            if let Some(Pair::Holding(end)) = run.pair {
+                return (now >= end).then_some((*key, Outcome::Success));
+            }
             r.result().map(|out| (*key, out))
         }) else {
             return false;
@@ -467,7 +489,11 @@ impl<'a> Engine<'a> {
         let Phase::Midi(r) = &run.phase else {
             unreachable!()
         };
-        self.pending_midi.remove(&(r.deadline(), key.serial));
+        self.pending_midi.remove(&(run.midi_deadline(), key.serial));
+        if run.pair.is_some() {
+            self.finish_pair(run, result, now, log);
+            return true;
+        }
         let req = r.key();
         self.observe_midi(&run, result);
         let m = self.midi.as_ref().unwrap();
@@ -535,6 +561,7 @@ impl<'a> Engine<'a> {
             let mut old = self.runs.remove(&id).unwrap();
             restarting = old.keys.as_mut().and_then(|k| k.finish(false));
             self.abandoned(&old);
+            self.event(log, "INFO", &old, "stopped: restart");
             match old.phase {
                 Phase::Http(id, _) => self.cancel_http(id, &old, log),
                 Phase::Keyboard(_, waiting) => {
@@ -546,9 +573,10 @@ impl<'a> Engine<'a> {
                         restarting = Some(r)
                     }
                 }
-                Phase::Midi(ref r) => {
-                    self.pending_midi.remove(&(r.deadline(), old.key.serial));
-                    self.cancel_midi(&old, log);
+                Phase::Midi(_) => {
+                    self.pending_midi
+                        .remove(&(old.midi_deadline(), old.key.serial));
+                    self.stop_midi(old, log);
                 }
                 Phase::Obs(ref reg, ..) => {
                     if let Some(text) = self.cancel_obs(&old, log) {
@@ -563,7 +591,6 @@ impl<'a> Engine<'a> {
                 }
                 Phase::Sending(..) => self.writes.retain(|k| **k != old.key),
             }
-            self.event(log, "INFO", &old, "stopped: restart");
         }
         self.next = self
             .next
@@ -578,6 +605,7 @@ impl<'a> Engine<'a> {
             source,
             observation: Default::default(),
             word: None,
+            pair: None,
             midi_source,
             keys: None,
             current: Frame::start(chain),
@@ -680,10 +708,7 @@ impl<'a> Engine<'a> {
         self.invalidate_http(log);
         let reset = self.keyboard.as_ref().and_then(|k| k.stop_keys());
         self.key_wait.clear();
-        for key in self.pending_midi.values() {
-            self.cancel_midi(&self.runs[&key.chain], log);
-        }
-        self.pending_midi.clear();
+        self.stop_midi_runs(reason, log);
         for item in &self.pending_obs {
             if let Some(run) = self.runs.get(&item.registration.chain)
                 && let Some(text) = self.cancel_obs(run, log)
@@ -717,9 +742,12 @@ impl<'a> Engine<'a> {
             .pending_midi
             .keys()
             .next()
+            .into_iter()
+            .chain(self.releases.keys().next())
+            .min()
             .is_some_and(|k| k.0 == deadline)
         {
-            self.finish_midi(log);
+            self.finish_midi_at(now, log);
             return;
         }
         let (_, key) = self.deadlines.pop_first().unwrap();
@@ -887,6 +915,13 @@ impl<'a> Engine<'a> {
                     }
                 };
                 run.word = Some(word);
+                if let Some(ms) = action.hold_ms() {
+                    if self.releases.len() + self.pending_midi.len() >= crate::midi::PAIR_LIMIT {
+                        self.observe(&run, ("busy", "unsent", None), &[]);
+                        return self.midi_error(&run,log,serde_json::json!({"code":"dispatch.unsent","args":{"reason":"release capacity"}}),"Note On: release capacity");
+                    }
+                    run.pair = Some(Pair::On(ms));
+                }
                 let Some(m) = &self.midi else {
                     self.observe(&run, ("denied", "unsent", None), &[]);
                     return self.midi_error(

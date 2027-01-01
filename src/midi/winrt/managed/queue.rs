@@ -71,12 +71,14 @@ pub(super) enum Outcome {
 }
 #[derive(Default)]
 pub(super) struct Progress {
+    pub sent_at: OnceLock<std::time::Instant>,
     pub started: OnceLock<()>,
     // Set before completion: None inside the cell means expired before send.
     pub detail: OnceLock<Option<u32>>,
 }
 #[derive(Clone)]
 pub(super) struct Ticket {
+    pub release: bool,
     pub progress: Arc<Progress>,
     wake: Arc<tokio::sync::Notify>,
     pub origin: u64,
@@ -110,6 +112,7 @@ pub(super) struct Job {
 }
 #[derive(Clone, Copy)]
 pub(super) struct Preparation {
+    release: bool,
     pub output: Stamp,
     pub msg: Short,
     request: u64,
@@ -136,7 +139,7 @@ impl Job {
         }
     }
     fn stopped(&self, origin: Option<u64>) -> bool {
-        matches!(&self.cause,Cause::Action(t) if origin.is_none_or(|o|o==t.origin))
+        matches!(&self.cause,Cause::Action(t) if !t.release && origin.is_none_or(|o|o==t.origin))
     }
 }
 pub(super) struct Running {
@@ -176,10 +179,21 @@ impl Lease {
             stats.entry(id).or_default().unknown += 1;
         }
     }
-    pub fn expire(&mut self, now: Duration, drops: &mut Drops, stats: &mut HashMap<Uuid, Stats>) {
+    pub fn expire(
+        &mut self,
+        now: Duration,
+        release_until: Option<Duration>,
+        drops: &mut Drops,
+        stats: &mut HashMap<Uuid, Stats>,
+    ) {
+        // An Off can predate the shared window. Its individual deadline
+        // remains binding even if it expires before the shared cutoff.
+        let expired = |t: &Ticket| {
+            now >= t.deadline || (t.release && release_until.is_some_and(|end| now >= end))
+        };
         self.fifo.retain(|j| {
             if let Cause::Action(t) = &j.cause
-                && now >= t.deadline
+                && expired(t)
             {
                 let _ = t.progress.detail.set(None);
                 j.settle(Outcome::Unsent);
@@ -189,7 +203,7 @@ impl Lease {
             }
         });
         if let Some(r) = &self.running
-            && matches!(&r.job.cause,Cause::Action(t) if now>=t.deadline)
+            && matches!(&r.job.cause,Cause::Action(t) if expired(t))
         {
             r.job.settle(Outcome::Unknown)
         }
@@ -224,13 +238,26 @@ impl Lease {
 }
 impl State {
     pub fn action(&mut self, out: Stamp, origin: u64, msg: Short, now: Duration) -> Option<Ticket> {
+        self.enqueue_action(out, origin, msg, now, false)
+    }
+    pub fn enqueue_action(
+        &mut self,
+        out: Stamp,
+        origin: u64,
+        msg: Short,
+        now: Duration,
+        release: bool,
+    ) -> Option<Ticket> {
         self.tick(now);
         let t = Ticket {
+            release,
             progress: Arc::default(),
             wake: self.completed.clone(),
             origin,
             output: out,
-            deadline: now + SECOND,
+            deadline: self
+                .release_until
+                .map_or(now + SECOND, |end| end.min(now + SECOND)),
             result: Arc::default(),
         };
         if self.enqueue(
@@ -346,6 +373,7 @@ impl State {
         }
         let job = l.fifo.front()?;
         let p = Preparation {
+            release: matches!(&job.cause,Cause::Action(t) if t.release),
             output: l.stamp,
             msg: job.msg,
             request: job.request,
@@ -366,7 +394,12 @@ impl State {
             return false;
         }
         l.preparing = None;
-        if !ok || !l.fifo.front().is_some_and(|j| j.request == p.request) {
+        if !ok
+            || !l.fifo.front().is_some_and(|j| {
+                j.request == p.request
+                    && matches!(&j.cause,Cause::Action(t) if t.release) == p.release
+            })
+        {
             return false;
         }
         self.begin(p.output, p.msg, now)
@@ -382,6 +415,7 @@ impl State {
         };
         if l.running.is_some()
             || l.preparing.is_some()
+            || self.release_until.is_some_and(|end| now >= end)
             || msg.packed() != j.msg.packed()
             || matches!(j.cause,Cause::Forward(src,_) if !self.current(src))
         {
@@ -398,7 +432,17 @@ impl State {
         });
         true
     }
+    #[cfg(test)]
     pub fn returned(&mut self, out: Stamp, result: Result<()>, now: Duration) {
+        self.returned_at(out, result, now, std::time::Instant::now())
+    }
+    pub fn returned_at(
+        &mut self,
+        out: Stamp,
+        result: Result<()>,
+        now: Duration,
+        at: std::time::Instant,
+    ) {
         self.tick(now);
         let current = self.current(out);
         let Some(l) = self.leases.get_mut(&out.serial) else {
@@ -434,6 +478,19 @@ impl State {
                 && let Err(f) = result
             {
                 let _ = t.progress.detail.set(Some(f.code.unwrap_or_default()));
+            }
+            if let Cause::Action(t) = &r.job.cause
+                && result.is_ok()
+                && t.result.get().is_none()
+            {
+                let _ = t.progress.sent_at.set(at);
+                #[cfg(test)]
+                if t.release || matches!(r.job.msg.packed() & 0xf0, 0x80 | 0x90) {
+                    println!(
+                        "MIDI {out:?} origin={} fifo={} API={at:?} publish_tick={now:?} release={}",
+                        t.origin, r.job.request, t.release
+                    );
+                }
             }
             r.job.settle(if result.is_ok() {
                 Outcome::Sent

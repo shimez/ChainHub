@@ -3,7 +3,7 @@ import {refreshChoices} from "./config.js";
 import {mount} from "./language.js";
 import {inputTools,newTrigger} from "./inputs.js";
 import {knownMidi,midiState,describe,discovery,portLabels} from "./messages.js";
-import {httpApi as api, request, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
+import {pairApi as api, sendVoices, request, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import * as HTTP from "./http.js";
 import * as Keyboard from "./keyboard.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
@@ -185,6 +185,11 @@ const actionTitle=a=>a.kind==="Stop All Chains"?tr("chain.stopOthers"):a.kind;
 function summary(a) {
   if(a.kind==="HTTP Request")return HTTP.summary(a);
   if(a.kind==="Keyboard")return Keyboard.outputSummary(a);
+  if(a.kind==="MIDI"&&a.message==="note_on_off"){
+    const values=parameters(a).map(s=>`${s.name} ${s.v.source==="Fixed Value"?s.v.value:reference(s)}`);
+    const output=a.output?draft.settings.midi.outputs.find(d=>d.id===a.output)?.name||tr("action.missingDevice"):tr("action.defaultOutput");
+    return [sendVoices[a.message][0],...values,`${a.hold_ms} ms → ${output}`].join(" · ");
+  }
   const linked=parameters(a).filter(s=>s.v.source!=="Fixed Value");
   if (linked.length) {
     const s=linked.find(s=>s.v.convert) || linked[0];
@@ -214,8 +219,8 @@ function parameters(a) {
     case "OSC": return a.args.map((v,i)=>slot(v,tr("action.argument",{index:i+1}),{target:"osc"}));
     case "Wait": return [slot(a.duration,tr("action.duration"),{target:"wait"},"int32",1,3600000," ms")];
     case "Loop": return [slot(a.count,tr("action.repetitions"),{target:"loop"},"int32",1,10000,locale==="ja"?" 回":"")];
-    case "MIDI": return midiFields(a.message).map(k=>slot(a.values[k],fieldTitle(k),
-      {target:"midi",message:a.message,field:k},"int32",...sendLimits(k)));
+    case "MIDI": return midiFields(a.message).map(k=>slot(a.values[k],a.message==="note_on_off"&&k==="velocity"?"On Velocity":fieldTitle(k),
+      {target:"midi",message:a.message,field:k},"int32",...sendLimits(k,a.message)));
     case "OBS":
       if (a.volume_db) {
         const mode=obsChoices[a.selected].params.mode;
@@ -268,7 +273,7 @@ function argumentsEditor(item, isTrigger = false, parent = "") {
       ${tool(`removeArg:${i}`,tr("osc.removeArgument"),"trash")}</div>`).join("")}
     ${button("addArg",tr("osc.addArgument"),"plus","mini")}`;
 }
-const sendLimits=k=>k==="velocity" ? [0,127] : limits(k);
+const sendLimits=(k,message)=>k==="velocity"&&message==="note_on" ? [0,127] : limits(k);
 function outputHint(a) {
   const m=draft.settings.midi,id=a.output||m.default_output_id;
   const d=m.outputs.find(x=>x.id===id);
@@ -285,9 +290,13 @@ function sendEditor(a,parent) {
   if(a.output && !options.some(([id])=>id===a.output)) options.push([a.output,tr("midi.send.removed")]);
   options.unshift(["",tr("midi.send.defaultOutput",{device:m.outputs.find(d=>d.id===m.default_output_id)?.name||tr("midi.send.unset")})]);
   return `<div class="fields">${field(a,"output",tr("midi.send.device"),options)}
-    ${field(a,"message",tr("midi.send.message"),Object.entries(voices).map(([id,[name]])=>[id,name]))}</div>
+    ${field(a,"message",tr("midi.send.message"),Object.entries(sendVoices).map(([id,[name]])=>[id,name]))}</div>
     <p class="hint">${htmlText("midi.send.precedence")}<br><span id="midi-output-hint">${esc(outputHint(a))}</span></p>
     ${valueGrid(a,parent)}
+    ${a.message==="note_on_off"?`<div class="fields">${field(a,"hold_ms",tr("midi.pair.hold"),null,false,'inputmode="numeric"')}</div>
+    <p class="hold-hint" role="status">${esc(Keyboard.holdHint(a))}</p>
+    <p class="hint">${htmlText("midi.pair.fixed")}</p>
+    <details class="hint"><summary>${htmlText("midi.pair.more")}</summary>${htmlText("midi.pair.stop")}</details>`:""}
     <p class="hint">${a.message==="note_on" ? tr("midi.send.zeroVelocity") : ""} ${htmlText("midi.send.apiSuccess")}</p>`;
 }
 function details(a, references, path) {
@@ -1167,7 +1176,10 @@ main.oninput = e => {
   }
   const card = e.target.closest(".card");
   if(card&&obj.kind==="Keyboard"&&key==="message")Keyboard.changeOperation(obj);
-  if(card && obj.kind==="MIDI" && key==="message") obj.values=midiAction(obj.message,obj.output,obj.values.channel).values;
+  if(card && obj.kind==="MIDI" && key==="message"){
+    delete obj.hold_ms;
+    Object.assign(obj,midiAction(obj.message,obj.output,obj.values.channel));
+  }
   if (card && at(card.dataset.index).kind === "OBS") {
     if (key === "selected") {
       const path = card.dataset.index;
@@ -1767,7 +1779,8 @@ function inputIssue(item, key, message, names, code) {
   if(item.kind==="MIDI" && item.values) {
     const [k,part]=key.split(".");
     if(k==="output") return issue("output",tr("validation.output"));
-    if(item.values[k]) return issue(part,part==="source" ? tr("validation.insideLoop") : part==="index" ? tr("validation.argumentNumber") : tr("validation.integer",{range:sendLimits(k).join("～")}),item.values[k]);
+    if(k==="hold_ms")return issue(k,tr("output.invalid"));
+    if(item.values[k]) return issue(part,part==="source" ? tr("validation.insideLoop") : part==="index" ? tr("validation.argumentNumber") : tr("validation.integer",{range:sendLimits(k,item.message).join("～")}),item.values[k]);
   }
   if(item.kind==="MIDI" && key.startsWith("match.")){
     const [,k,part]=key.split(".");

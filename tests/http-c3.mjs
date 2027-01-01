@@ -21,6 +21,24 @@ function draft(){
     settings:{http:{enabled:true,profiles:[{id:"local",name:"private",origin:"http://127.0.0.1:4567",allowed:true,authKind:"basic",username:"user"}]},
       midi:{inputs:[],outputs:[{id:"local-midi",name:"Pad"}]}},triggers:[{id:"trigger",target:"root"}]};
 }
+test("v4 wins in either order, rebinds HTTP and MIDI and revokes permission",()=>{
+  for(const reverse of [false,true]){
+    const d=draft(), a=obs();
+    a.stop=false;
+    const leaf=d.chains[1].actions;
+    leaf.push(a,{kind:"Keyboard",message:"release_all"},midiAction("note_on_off","local-midi"));
+    if(reverse)leaf.reverse();
+    const out=wire(portable(d,"root","1.5.1",(_,k)=>k==="command"));
+    assert.equal(out.format_version,4);
+    assert.equal(out.http_profiles.length,1);
+    assert.doesNotMatch(JSON.stringify(out),/private|127\.0|local-midi|username|allowed|"trigger/);
+    const m=checkedModel(out);
+    const result=prepare(d,m,["A2","B2"],new Map([[m.slots[0].id,"local-midi"]]),new Map([[m.profiles[0].id,"local"]]),["file:///C:/Media/sample.mp4","public"]);
+    assert(result.revoke.has("local"));
+    assert.equal(result.chains[2].actions[0].target,result.chains[3].id);
+    assert.equal(result.chains[3].actions.find(x=>x.message==="note_on_off").output,"local-midi");
+  }
+});
 test("HTTP v3: Call, Loop, JSON, explicit MIDI and HTTP assignment, excluded values",()=>{
   const d=draft(),before=structuredClone(d);
   const out=wire(portable(d,"root","1.2.1",(_,k)=>k==="command"));

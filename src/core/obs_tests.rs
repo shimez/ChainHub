@@ -858,6 +858,282 @@ async fn osc_to_midi_waits_for_api_and_revokes_previous_runs() {
         .0
         .unwrap();
 }
+#[tokio::test]
+async fn j1_failure_exit_origin() {
+    for installed in [false, true] {
+        EXIT_TRACE.take();
+        let mut f = Fixture::new().await;
+        let (midi, _, out, g) = crate::midi::simulated_io();
+        f.config["obs"]["enabled"] = json!(false);
+        f.config["midi"]["enabled"] = json!(true);
+        f.config["midi"]["outputs"] = json!([out]);
+        let n = fixed("int32", json!(1));
+        f.chain("/on","ignore",json!([{"kind":"midi","message":"note_on_off","hold_ms":86400000,"output":{"mode":"device","output_id":out.id},"channel":n,"note":n,"velocity":n}]));
+        f.save();
+        let mut status = Status::new(|| {});
+        Arc::get_mut(&mut status).unwrap().midi = midi;
+        let (exit, mut stop) = watch::channel(false);
+        let (_tray, mut halt) = mpsc::channel(1);
+        let (reload, rx) = mpsc::channel(1);
+        let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+        let driver = async {
+            until(|| {
+                status.configuration().0 == 1
+                    && status.midi.snapshot()["devices"][0]["state"] == "接続済み"
+            })
+            .await;
+            f.trigger("/on", vec![]).await;
+            until(|| g.completed_words() == 1).await;
+            EXIT_FAULT.set(Some((installed, exit.clone())));
+            if installed {
+                reload.send(Request::Reload).await.unwrap();
+            } else {
+                f.trigger("/wake", vec![]).await;
+            }
+        };
+        timeout(Duration::from_secs(6), async { tokio::join!(core, driver) })
+            .await
+            .unwrap()
+            .0
+            .unwrap();
+        let times = EXIT_TRACE.take();
+        assert_eq!(times.len(), 2);
+        assert_eq!(times[0], times[1]);
+        let (obs, other) = exit_deadlines(times[0]);
+        for ms in [0, 100, 106, 500, 1000, 2000, 2001] {
+            let now = times[0] + Duration::from_millis(ms);
+            assert_eq!(
+                obs.saturating_duration_since(now).as_millis(),
+                1000u128.saturating_sub(ms.into())
+            );
+            assert_eq!(
+                other.saturating_duration_since(now).as_millis(),
+                2000u128.saturating_sub(ms.into())
+            );
+        }
+        assert_eq!(*g.sent.lock().unwrap(), [(0, 0x010190), (0, 0x0180)]);
+        println!(
+            "R04 injected failure after install={installed} release and shutdown origins={times:?}, On/Off=1/1"
+        );
+    }
+}
+#[tokio::test]
+async fn j1_save_and_tray() {
+    let mut f = Fixture::new().await;
+    let (midi, _, out, g) = crate::midi::simulated_io();
+    f.config["obs"]["enabled"] = json!(false);
+    f.config["midi"]["enabled"] = json!(true);
+    f.config["midi"]["outputs"] = json!([out]);
+    let n = fixed("int32", json!(1));
+    let a = json!({"kind":"midi","message":"note_on_off","hold_ms":86400000,"output":{"mode":"device","output_id":out.id},"channel":n,"note":n,"velocity":n});
+    for path in ["/a", "/b"] {
+        f.chain(path, "ignore", json!([a, marker("/unexpected")]));
+    }
+    f.chain("/sync", "ignore", json!([marker("/ok")]));
+    f.save();
+    let mut status = Status::new(|| {});
+    Arc::get_mut(&mut status).unwrap().midi = midi;
+    let (exit, mut stop) = watch::channel(false);
+    let (tray, mut halt) = mpsc::channel(1);
+    let (reload, rx) = mpsc::channel(1);
+    let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+    let driver = async {
+        until(|| {
+            status.configuration().0 == 1
+                && status.midi.snapshot()["devices"][0]["state"] == "接続済み"
+        })
+        .await;
+        for path in ["/a", "/b"] {
+            f.trigger(path, vec![]).await;
+        }
+        until(|| g.completed_words() == 2).await;
+        tray.send(()).await.unwrap();
+        until(|| g.completed_words() == 4).await;
+        f.trigger("/a", vec![]).await;
+        until(|| g.completed_words() == 5).await;
+        let capability = chainhub::config::key_output::Capability::Http {
+            keyboard_confirmed: false,
+            pair: true,
+        };
+        let (code, v) = status
+            .midi
+            .inspect_for("config", &[], Instant::now(), capability);
+        assert_eq!(code, 200);
+        let revision = v["revision"].as_str().unwrap();
+        for bad in [true, false] {
+            let mut document = v["config"].clone();
+            document["chains"][0]["actions"][0]["hold_ms"] = json!(250);
+            if bad {
+                document["midi"]["outputs"][0]["binding"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("keep");
+            }
+            let (reply, result) = tokio::sync::oneshot::channel();
+            reload
+                .send(Request::Apply {
+                    capability,
+                    base_generation: 1,
+                    revision: revision.into(),
+                    json: Some(startup::Edit {
+                        config: json!({"document":document,"edits":{"enable":false,"profiles":[]}})
+                            .to_string(),
+                        secret: startup::SecretEdit::Keep {},
+                    }),
+                    reply,
+                })
+                .await
+                .unwrap();
+            let result = result.await.unwrap();
+            if bad {
+                assert!(result.is_err());
+                assert_eq!(status.configuration().0, 1);
+                assert_eq!(
+                    startup::revision(&fs::read(f.folder.join("config.json")).unwrap()).unwrap(),
+                    revision
+                );
+                f.trigger("/sync", vec![]).await;
+                f.output("/ok").await;
+                assert_eq!(g.completed_words(), 5);
+                println!(
+                    "R04 MIDI prepare rejected {result:?}, old generation 1 active; no early release"
+                );
+            } else {
+                assert_eq!(result.unwrap().0, 2);
+                assert_eq!(g.completed_words(), 6);
+                println!("R04 saved and installed generation 2; old Off once");
+            }
+        }
+        exit.send_replace(true);
+    };
+    timeout(Duration::from_secs(6), async { tokio::join!(core, driver) })
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+    let words: Vec<_> = g.sent.lock().unwrap().iter().map(|x| x.1).collect();
+    assert_eq!(
+        words,
+        [0x010190, 0x010190, 0x0180, 0x0180, 0x010190, 0x0180]
+    );
+}
+#[tokio::test]
+async fn pair_flow() {
+    let mut f = Fixture::new().await;
+    let (midi, _, out, g) = crate::midi::simulated_io();
+    f.config["obs"]["enabled"] = json!(false);
+    f.config["midi"]["enabled"] = json!(true);
+    f.config["midi"]["outputs"] = json!([out]);
+    let pair = |ms: u32| json!({"kind":"midi","message":"note_on_off","hold_ms":ms,"output":{"mode":"device","output_id":out.id},"channel":arg(1),"note":arg(2),"velocity":arg(3)});
+    let sub = f.chain("/once", "ignore", json!([pair(0)]));
+    let mut converted = pair(1);
+    converted["velocity"]["convert"] = json!({"kind":"cast","from":"float32","to":"int32"});
+    f.chain(
+        "/converted",
+        "ignore",
+        json!([converted, marker("/unexpected")]),
+    );
+    f.chain("/twice","ignore",json!([{"kind":"loop","count":fixed("int32",json!(2)),"actions":[{"kind":"call_chain","chain_id":sub}]},marker("/done")]));
+    f.chain(
+        "/hold",
+        "restart",
+        json!([pair(86400000), marker("/unexpected")]),
+    );
+    f.chain(
+        "/stop",
+        "ignore",
+        json!([{"kind":"stop_all_chains"},marker("/stopped")]),
+    );
+    f.chain("/sync", "ignore", json!([marker("/ok")]));
+    f.save();
+    let mut status = Status::new(|| {});
+    Arc::get_mut(&mut status).unwrap().midi = midi;
+    let (exit, mut stop) = watch::channel(false);
+    let (_tray, mut halt) = mpsc::channel(1);
+    let (reload, rx) = mpsc::channel(1);
+    let core = run_in(f.folder.clone(), &status, &mut stop, &mut halt, rx);
+    let driver = async {
+        until(|| {
+            status.configuration().0 == 1
+                && status.midi.snapshot()["devices"][0]["state"] == "接続済み"
+        })
+        .await;
+        let args = |n, v| vec![Value::Int32(16), Value::Int32(n), Value::Int32(v)];
+        f.trigger("/once", args(60, 0)).await;
+        f.trigger(
+            "/converted",
+            vec![Value::Int32(1), Value::Int32(60), db(128.)],
+        )
+        .await;
+        f.trigger("/converted", args(60, 128)).await;
+        f.trigger("/sync", vec![]).await;
+        f.output("/ok").await;
+        assert!(g.sent.lock().unwrap().is_empty());
+        println!("C1 direct velocity=0, cast result=128 and wrong source type: no send");
+        f.trigger("/hold", args(60, 1)).await;
+        until(|| g.sent.lock().unwrap().len() == 1).await;
+        f.trigger("/twice", args(61, 127)).await;
+        f.output("/done").await;
+        f.trigger("/hold", args(62, 2)).await;
+        until(|| g.completed_words() == 7).await;
+        f.trigger("/stop", vec![]).await;
+        f.output("/stopped").await;
+        until(|| g.sent.lock().unwrap().len() == 8).await;
+        let words: Vec<_> = g.sent.lock().unwrap().iter().map(|x| x.1).collect();
+        assert_eq!(
+            words,
+            [
+                0x013c9f, 0x7f3d9f, 0x3d8f, 0x7f3d9f, 0x3d8f, 0x3c8f, 0x023e9f, 0x3e8f
+            ]
+        );
+        println!("pair output {words:x?}");
+        f.trigger("/hold", args(63, 3)).await;
+        until(|| g.completed_words() == 9).await;
+        let mut invalid = f.config.clone();
+        invalid["chains"][0]["actions"][0]["hold_ms"] = json!(-1);
+        fs::write(f.folder.join("config.json"), invalid.to_string()).unwrap();
+        reload.send(Request::Reload).await.unwrap();
+        until(|| status.snapshot().phase.contains("reload failed")).await;
+        f.trigger("/sync", vec![]).await;
+        f.output("/ok").await;
+        assert_eq!(status.configuration().0, 1);
+        assert_eq!(g.sent.lock().unwrap().len(), 9);
+        println!("R04 validation failure generation 1 old input active Off=0");
+        let blocked = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut bad = f.config.clone();
+        bad["osc"]["receive"]["port"] = json!(blocked.local_addr().unwrap().port());
+        fs::write(f.folder.join("config.json"), bad.to_string()).unwrap();
+        reload.send(Request::Reload).await.unwrap();
+        until(|| status.snapshot().phase.contains("old receiver")).await;
+        f.trigger("/sync", vec![]).await;
+        f.output("/ok").await;
+        assert_eq!(status.configuration().0, 1);
+        assert_eq!(g.sent.lock().unwrap().len(), 9);
+        println!("R04 rebind failure generation 1 old input active Off=0");
+        f.save();
+        reload.send(Request::Reload).await.unwrap();
+        until(|| status.configuration().0 == 2).await;
+        assert_eq!(g.sent.lock().unwrap()[9], (0, 0x3f8f));
+        f.trigger("/hold", args(64, 4)).await;
+        until(|| g.completed_words() == 11).await;
+        exit.send_replace(true);
+    };
+    timeout(Duration::from_secs(6), async { tokio::join!(core, driver) })
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "phase={} words={:x?}",
+                status.snapshot().phase,
+                g.sent.lock().unwrap()
+            )
+        })
+        .0
+        .unwrap();
+    assert_eq!(
+        g.sent.lock().unwrap()[8..],
+        [(0, 0x033f9f), (0, 0x3f8f), (0, 0x04409f), (0, 0x408f)]
+    );
+}
 async fn until(mut condition: impl FnMut() -> bool) {
     while !condition() {
         tokio::time::sleep(Duration::from_millis(2)).await;

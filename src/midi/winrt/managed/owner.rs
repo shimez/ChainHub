@@ -127,7 +127,8 @@ pub(super) fn send_one<B>(
     let buffer = buffer?;
     if start {
         let result = send(&buffer);
-        h.edit(|st, now| st.returned(request.output, result, now));
+        let at = std::time::Instant::now();
+        h.edit(|st, now| st.returned_at(request.output, result, now, at));
         if result.is_err_and(|f| f.reason == Reason::Disconnected) {
             return result;
         }

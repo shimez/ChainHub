@@ -3,6 +3,7 @@ use Match::*;
 use Source::*;
 use std::cell::Cell;
 mod groups;
+mod pair;
 mod revision;
 const ZERO: Duration = Duration::ZERO;
 const MS: Duration = Duration::from_millis(1);

@@ -60,8 +60,14 @@ async fn capability(mut req: axum::extract::Request, next: axum::middleware::Nex
     if req.headers().contains_key(&http) && (!modern || !output) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let pair_header = header::HeaderName::from_static("x-chainhub-pair");
+    let pair = super::matches_one(req.headers(), pair_header.clone(), "pair_v1");
+    if req.headers().contains_key(&pair_header) && (!pair || !modern) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let cap = if modern {
         Capability::Http {
+            pair,
             keyboard_confirmed: false,
         }
     } else if output {
@@ -73,6 +79,11 @@ async fn capability(mut req: axum::extract::Request, next: axum::middleware::Nex
     };
     req.extensions_mut().insert(KeyboardV1(cap));
     let mut response = next.run(req).await;
+    if pair {
+        response
+            .headers_mut()
+            .insert(pair_header, header::HeaderValue::from_static("pair_v1"));
+    }
     if modern {
         response
             .headers_mut()
@@ -610,6 +621,7 @@ async fn apply(
                 if cap.0.http() {
                     Capability::Http {
                         keyboard_confirmed: confirmed,
+                        pair: cap.0.pair(),
                     }
                 } else if cap.0.output() && confirmed {
                     Capability::Confirmed
@@ -648,6 +660,7 @@ async fn reapply(
                 if cap.0.http() {
                     Capability::Http {
                         keyboard_confirmed: r.confirm_keyboard,
+                        pair: cap.0.pair(),
                     }
                 } else if cap.0.output() && r.confirm_keyboard {
                     Capability::Confirmed

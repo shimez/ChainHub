@@ -29,6 +29,29 @@ fn stop() -> Value {
     json!({"kind":"stop_all_chains"})
 }
 #[test]
+fn pair_requires_exact_version_and_capability() {
+    let mut v = file(json!([repeat(2, call(2))]));
+    let pair = json!({"kind":"midi","message":"note_on_off","hold_ms":250,"output":{"mode":"default"},"channel":int(1),"note":int(60),"velocity":int(1)});
+    v["chains"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":id(2),"name":"B","retrigger":"ignore","actions":[repeat(2,pair)]}));
+    v["http_profiles"] = json!([]);
+    v["format_version"] = json!(4);
+    round(&v);
+    assert!(chainhub::config::chain_file::inspect_http(v.to_string().as_bytes()).is_err());
+    for version in [1, 2, 3, 5] {
+        let mut bad = v.clone();
+        bad["format_version"] = json!(version);
+        if version < 3 {
+            bad.as_object_mut().unwrap().remove("http_profiles");
+        }
+        assert!(inspect(bad.to_string().as_bytes()).is_err());
+    }
+    v["chains"][1]["actions"] = json!([stop()]);
+    bad(&v, "format_version");
+}
+#[test]
 fn keyboard_requires_exact_version_and_capability() {
     let mut v = file(json!([repeat(2, call(2))]));
     v["chains"].as_array_mut().unwrap().push(json!({"id":id(2),"name":"B","retrigger":"ignore","actions":[{"kind":"keyboard","message":"release_all"}]}));

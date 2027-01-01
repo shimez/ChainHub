@@ -117,6 +117,13 @@ impl FailurePolicy {
     }
 }
 impl Action {
+    pub fn contains_pair(&self) -> bool {
+        match self {
+            Self::Midi(send) => send.hold_ms().is_some(),
+            Self::Loop { actions, .. } => actions.iter().any(Self::contains_pair),
+            _ => false,
+        }
+    }
     pub fn requires_v3(&self) -> bool {
         match self {
             Self::Obs {
@@ -351,6 +358,11 @@ fn walk_actions(
 }
 
 impl RawConfig {
+    pub fn requires_pair(&self) -> bool {
+        self.chains
+            .iter()
+            .any(|c| c.actions.iter().any(Action::contains_pair))
+    }
     pub fn requires_http_v1(&self) -> bool {
         !self.http.empty()
             || self

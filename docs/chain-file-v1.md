@@ -1,18 +1,25 @@
-# ChainHub Action Chain JSON 交換形式 v1・v2・v3
+# ChainHub Action Chain JSON 交換形式 v1～v3・開発中のv4
 
 [English](chain-file.md) · [利用ガイド](user-guide.ja.md#37-action-chainを共有する) · [対応キー](keyboard-keys.ja.md)
 
 起点からLoop内とすべてのCall Chainの呼び出し先を調べ、次の順で形式を決めます。無関係なChainや許可設定は対象外です。
 
-1. HTTP Request、または失敗時停止がオフのOBSを含む場合はv3（1.3.0以降）。
-2. それ以外で `keyboard` を含む場合は全解除だけでもv2（1.2.0以降）。
-3. 残りはv1。未対応版や内容と版の不一致は全体を拒否します。
+1. MIDI Note On → Offがあればv4（1.6.0開発中。1.5.1は非対応）。
+2. それ以外でHTTP Request、または失敗時停止がオフのOBSを含む場合はv3（1.3.0以降）。
+3. それ以外で `keyboard` を含む場合は全解除だけでもv2（1.2.0以降）。
+4. 残りはv1。未対応版や内容と版の不一致は全体を拒否します。
+
+## MIDI Note On → Off（v4・開発中）
+
+v3の7キーと既存の出力・プロファイル再割当規則を継承し、HTTPなしでも `http_profiles: []` が必要です。分類情報は含めません。`kind: midi`、`message: note_on_off`、`output`、既存の値源による `channel`（1～16）、`note`（0～127）、`velocity`（1～127）、固定整数 `hold_ms`（0～86,400,000）が必須です。Off Velocityは0固定で保存しません。取り込み後も1つのActionです。
+
+検証対象は依存先だけにある場合、Loop・Keyboard・HTTP・OBSとの混在、不要な上位版・過小版、欠落・余剰・重複、出力とCall参照の再割当です。保存元の `product_version` は形式判定に使用しません。
 
 ## HTTP Requestと失敗時停止（v3）
 
 [VLC音量の例](examples/volume.chainhub.json)は第3引数を0～127から0～256に変換します。[OBS単独の例](examples/obs-continue.chainhub.json)はシーン切替の通常失敗後も次のWaitへ進みます。実行前に対象と起動元を確認してください。
 
-`http_profiles` はv3のみ必須で、HTTPのないOBS単独例では空配列です。各枠はファイル内の `id`、中立名 `name`（A～P）、認証方式のヒント `auth_kind`（`none`、`basic`、`bearer`、`api_key`）の3項目。同じ接続先を参照するActionは1枠を共有します。URL、認証情報、許可は移送しません。取り込み先で明示的に割り当て、送信を再許可してください。
+`http_profiles` はv3・v4で必須で、HTTPのないOBS単独例では空配列です。各枠はファイル内の `id`、中立名 `name`（A～P）、認証方式のヒント `auth_kind`（`none`、`basic`、`bearer`、`api_key`）の3項目。同じ接続先を参照するActionは1枠を共有します。URL、認証情報、許可は移送しません。取り込み先で明示的に割り当て、送信を再許可してください。
 
 `kind: http_request` の必須項目：
 
@@ -26,7 +33,7 @@
 
 HTTPとOBSの `stop_on_failure` は省略時true、出力時はオフの場合だけ `false` を記録します。保護上の停止は解除できません。パスやヘッダー、値は共有前に確認してください。カタログの公開固定値（例 `command=volume`）を除き、共有を選ばない固定文字列は `{"rebind":"text"}`、ローカルファイルは `{"rebind":"local_file"}` として受け手が指定し直します。秘密を含む疑いのある内容は拒否されます。
 
-## Keyboard Action（v2・v3）
+## Keyboard Action（v2～v4）
 
 `kind` は `keyboard`。以下の各行のキーだけを追加します。数値は固定整数です。
 

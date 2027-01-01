@@ -189,6 +189,9 @@ impl Editor {
     }
     fn view_for(&self, cap: Capability) -> Check<Value> {
         let disk = Disk::load(&self.folder)?;
+        if !cap.pair() && (disk.model.raw.requires_pair() || self.active.raw.requires_pair()) {
+            return Err(Error::Request);
+        }
         if !cap.http() && (disk.model.raw.requires_http_v1() || self.active.raw.requires_http_v1())
         {
             return Err(Error::Request);
@@ -208,6 +211,9 @@ impl Editor {
         config: Option<&RawValue>,
         cap: Capability,
     ) -> Check<()> {
+        if !cap.pair() && (disk.model.raw.requires_pair() || self.active.raw.requires_pair()) {
+            return Err(Error::Request);
+        }
         if !cap.http() && (self.active.raw.requires_http_v1() || disk.model.raw.requires_http_v1())
         {
             return Err(Error::Request);
@@ -224,6 +230,19 @@ impl Editor {
         }
         if let Some(config) = config {
             let fields: HashMap<String, &RawValue> = serde_json::from_str(config.get())?;
+            if !cap.pair() {
+                fn contains(v: &Value) -> bool {
+                    v.as_array().is_some_and(|xs| {
+                        xs.iter()
+                            .any(|x| x["message"] == "note_on_off" || contains(&x["actions"]))
+                    })
+                }
+                if let Some(chains) = fields.get("chains")
+                    && contains(&serde_json::from_str(chains.get())?)
+                {
+                    return Err(Error::Request);
+                }
+            }
             if fields.contains_key("keyboard") != (cap != Capability::Legacy)
                 || fields.contains_key("keyboard_output") != cap.output()
             {

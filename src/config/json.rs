@@ -207,7 +207,7 @@ pub fn preview(input: &str) -> Result<serde_json::Value, ConfigError> {
         "muted" | "enabled" => Target::State,
         "volume_db" => o.take("mode")?.string_enum::<obs::Volume>()?.target(),
         "midi" => {
-            let message = o.take("message")?.string_enum::<midi::Voice>()?;
+            let message = o.take("message")?.string_enum::<midi::SendMessage>()?;
             let key = o.read::<String>("field")?;
             let (_, min, max) = message
                 .send_fields()
@@ -396,7 +396,19 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
         )),
         "midi" => {
             let output = o.read("output")?;
-            let message: midi::Voice = o.read("message")?;
+            let message = o.take("message")?.string_enum::<midi::SendMessage>()?;
+            let hold_ms = if matches!(message, midi::SendMessage::Pair(_)) {
+                let ms: u32 = o.read("hold_ms")?;
+                if ms > 86_400_000 {
+                    return Err(ConfigError::new(
+                        format!("{}.hold_ms", o.path),
+                        "0～86400000 ms",
+                    ));
+                }
+                Some(ms)
+            } else {
+                None
+            };
             let mut values = std::collections::BTreeMap::new();
             for (name, min, max) in message.send_fields() {
                 values.insert(name, source(o.take(name)?, Target::Midi(min, max))?);
@@ -404,6 +416,7 @@ fn action(node: Node, depth: usize) -> Result<Action, ConfigError> {
             Action::Midi(midi::SendAction {
                 output,
                 message,
+                hold_ms,
                 values,
             })
         }

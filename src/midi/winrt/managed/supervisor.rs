@@ -89,6 +89,7 @@ pub(super) fn drive(
         let idle = ports.is_empty() && watchers.is_empty();
         if state.exit.is_some_and(|end| now >= end || idle)
             || state.live
+                && !state.switching
                 && idle
                 && state.regs.is_empty()
                 && !SOURCES.iter().any(|src| src.needed(&state))

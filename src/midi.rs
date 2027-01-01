@@ -68,6 +68,7 @@ impl std::fmt::Display for Outcome {
 pub(crate) use winrt::managed::v6::simulated_io;
 pub(crate) use winrt::managed::v6::{Midi, Receipt};
 const CAP: usize = 256;
+pub(crate) const PAIR_LIMIT: usize = chainhub::config::midi::LIMIT * (CAP + 1);
 const SECOND: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug)]

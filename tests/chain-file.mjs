@@ -15,6 +15,17 @@ function fixture(){
     settings:{keyboard:{enabled:false},obs:{port:"4455",password:"SECRET"},port:"8000",destination:"9000",log:"Normal",
       midi:{inputs:[{id:"input"}],outputs:[destination],default_output_id:port}}};
 }
+test("pair in a reachable dependency selects v4 only for roots that reach it",()=>{
+  const d=fixture(), pair=midiAction("note_on_off","out-original");
+  pair.hold_ms="250";
+  d.chains[1].actions.push(loop(undefined,[pair]));
+  const x=wire(portable(d,"a","1.5.1"));
+  assert.equal(x.format_version,4);
+  assert.deepEqual(x.http_profiles,[]);
+  assert.equal(checkedModel(x).chains[1].actions[2].actions[0].hold_ms,"250");
+  assert.equal(portable(d,"c","1.5.1").format_version,1);
+  assert.throws(()=>checkedModel({...x,format_version:3}));
+});
 test("single root and shared DAG in a Loop use only fresh file-local keys",()=>{
   const d=fixture(), snapshot=structuredClone(d);
   const x=portable(d,"a","1.0.1");
@@ -163,7 +174,8 @@ test("unchanged bytes to inspector, failures cannot become success",async()=>{
       assert.equal(o.body,input);
       assert.equal(o.headers["X-ChainHub-Keyboard"],"keyboard_v2");
       assert.equal(o.headers["X-ChainHub-HTTP"],"http_v1");
-      return Response.json({error:"chain_file",code:"duplicate_key"},{status:422,headers:{"X-ChainHub-Keyboard":"keyboard_v2","X-ChainHub-HTTP":"http_v1"}});
+      assert.equal(o.headers["X-ChainHub-Pair"],"pair_v1");
+      return Response.json({error:"chain_file",code:"duplicate_key"},{status:422,headers:{"X-ChainHub-Keyboard":"keyboard_v2","X-ChainHub-HTTP":"http_v1","X-ChainHub-Pair":"pair_v1"}});
     };
     await assert.rejects(inspectFile(input,signal),/JSON/);
     await assert.rejects(inspectFile(new ArrayBuffer(524289),signal),/512/);

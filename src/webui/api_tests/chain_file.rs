@@ -32,6 +32,29 @@ async fn send(app: &Router, req: Request, status: u16) -> Response {
 }
 
 #[tokio::test]
+async fn pair_file_capability() {
+    let (tx, _rx) = mpsc::channel(1);
+    let app = routes(api::Api::new(Status::new(|| {}), tx, PathBuf::new()));
+    let mut doc: serde_json::Value = serde_json::from_str(&fixture()).unwrap();
+    doc["format_version"] = json!(4);
+    doc["http_profiles"] = json!([]);
+    let n = json!({"source":"fixed","value":{"type":"int32","value":1}});
+    doc["chains"][0]["actions"] = json!([{"kind":"midi","message":"note_on_off","channel":n,"note":n,"velocity":n,"output":{"mode":"default"},"hold_ms":0}]);
+    for (pair, status) in [(false, 400), (true, 200)] {
+        let mut req = request(Body::from(doc.to_string()));
+        req.headers_mut()
+            .insert("x-chainhub-keyboard", "keyboard_v2".parse().unwrap());
+        req.headers_mut()
+            .insert("x-chainhub-http", "http_v1".parse().unwrap());
+        if pair {
+            req.headers_mut()
+                .insert("x-chainhub-pair", "pair_v1".parse().unwrap());
+        }
+        let r = send(&app, req, status).await;
+        assert_eq!(r.headers().contains_key("x-chainhub-pair"), pair);
+    }
+}
+#[tokio::test]
 async fn contract_and_isolation() {
     let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let (tx, mut rx) = mpsc::channel(1);

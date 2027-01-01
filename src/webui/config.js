@@ -98,11 +98,12 @@ export const voices = {
   poly_pressure:["Polyphonic Key Pressure","note","pressure"],
   channel_pressure:["Channel Pressure","pressure"]
 };
-export const midiFields = message => ["channel",...voices[message].slice(1)];
+export const sendVoices={...voices,note_on_off:["Note On → Off","note","velocity"]};
+export const midiFields = message => ["channel",...sendVoices[message].slice(1)];
 export function midiAction(message="note_on",output="",channel=fixed()) {
   const values=Object.fromEntries(midiFields(message).map(k=>[k,k==="channel" ? channel :
     fixed("Int32",({note:"60",velocity:"100",controller:"1"})[k] ?? "0")]));
-  return {kind:"MIDI",message,output,values};
+  return {kind:"MIDI",message,output,values,...(message==="note_on_off"?{hold_ms:"0"}:{})};
 }
 export const limits = key => key==="bend" ? [-8192,8191] : key==="channel" ? [1,16] : [key==="velocity" ? 1 : 0,127];
 export function midiMatch(message,from={}) {
@@ -174,6 +175,10 @@ function readAction(a) {
     case "obs": return readObs(a);
     case "midi": {
       const item=midiAction(a.message,a.output.mode==="default" ? "" : a.output.output_id);
+      if(a.message==="note_on_off"){
+        if(!Number.isInteger(a.hold_ms)||!validHold(String(a.hold_ms)))throw new Error(tr("output.invalid"));
+        item.hold_ms=String(a.hold_ms);
+      }
       for(const k of midiFields(a.message)) item.values[k]=readSource(a[k]);
       return item;
     }
@@ -281,6 +286,10 @@ function writeAction(a) {
   if(a.kind==="MIDI") {
     const output=a.output ? {mode:"device",output_id:a.output} : {mode:"default"};
     const item={kind:"midi",message:a.message,output};
+    if(a.message==="note_on_off"){
+      if(!validHold(a.hold_ms))throw new Error(tr("output.invalid"));
+      item.hold_ms=Number(a.hold_ms);
+    }
     for(const k of midiFields(a.message)) item[k]=writeSource(a.values[k]);
     return item;
   }
@@ -336,11 +345,13 @@ export function encode(draft) {
 // must never advertise keyboard support just because config.js is newer.
 export const outputApi = (path,body)=>api(path,body,path==="config"||path.startsWith("config/")||path.startsWith("keyboard/"));
 export const httpApi=(path,body)=>api(path,body,path==="config"||/^(config|keyboard|http)\//.test(path),true);
-export async function api(path, body, keyboard=false, modern=false) {
+export const pairApi=(path,body)=>path==="config"||path.startsWith("config/")?api(path,body,true,true,true):httpApi(path,body);
+export async function api(path, body, keyboard=false, modern=false,pair=false) {
   const capability="X-ChainHub-Keyboard";
   const response = await fetch(`/api/${path}`, {
     method:body === undefined ? "GET" : "POST",
     headers:{Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`, "Content-Type":"application/json",
+      ...(pair?{"X-ChainHub-Pair":"pair_v1"}:{}),
       ...(keyboard ? {[capability]:"keyboard_v2",...(modern?{"X-ChainHub-HTTP":"http_v1"}:{})} : {})},
     body, credentials:"omit", redirect:"error", cache:"no-store",keepalive:path==="keyboard/capture"||path==="inputs/session",
     ...(path.startsWith("inputs/")?{signal:AbortSignal.timeout(2500)}:{})
@@ -349,6 +360,7 @@ export async function api(path, body, keyboard=false, modern=false) {
     throw new Error(tr("api.authentication"));
   }
   if (response.status === 413) throw new Error(tr("api.size"));
+  if(pair&&response.headers.get("X-ChainHub-Pair")!=="pair_v1")throw new Error(tr("api.format"));
   if(keyboard&&modern&&response.headers.get("X-ChainHub-HTTP")!=="http_v1")throw new Error(tr("api.format"));
   if (keyboard && response.headers.get(capability)!=="keyboard_v2") {
     throw new Error(tr("api.keyboardSupport"));

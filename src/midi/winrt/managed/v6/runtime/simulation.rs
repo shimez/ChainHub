@@ -45,6 +45,14 @@ pub(super) fn project(h: &Shared, mut model: Model) -> Model {
     model
 }
 impl Gates {
+    pub(crate) fn completed_words(&self) -> usize {
+        let h = self.h.upgrade().unwrap();
+        let s = h.state.lock().unwrap();
+        if s.leases.values().any(|l| l.running.is_some()) {
+            return 0;
+        }
+        self.sent.lock().unwrap().len()
+    }
     pub fn input(&self, word: u32) {
         self.h.upgrade().unwrap().edit(|s, _| {
             let l = s

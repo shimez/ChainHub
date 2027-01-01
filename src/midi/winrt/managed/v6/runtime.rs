@@ -43,6 +43,49 @@ pub(crate) struct Receipt {
     h: Arc<Shared>,
 }
 impl Receipt {
+    pub fn wait_until(&self, end: Instant) {
+        let mut state = self.h.state.lock().unwrap();
+        while self.ticket.result.get().is_none() {
+            let until = end.min(self.deadline());
+            let now = Instant::now();
+            let left = until.saturating_duration_since(now);
+            if left.is_zero() {
+                break;
+            }
+            state = self.h.wake.wait_timeout(state, left).unwrap().0;
+            #[cfg(test)]
+            crate::engine::PAIR_WAITS.with(|w| w.borrow_mut().push((now, left, Instant::now())));
+        }
+    }
+    pub fn sent_at(&self) -> Option<Instant> {
+        (self.result() == Some(Outcome::Success))
+            .then(|| *self.ticket.progress.sent_at.get().unwrap())
+    }
+    pub fn release(&self, id: u64, word: u32) -> Result<Self, &'static str> {
+        let request = Request { id, ..self.request };
+        let msg = Short::from_bytes(&word.to_le_bytes()[..3]).ok_or("Invalid Note Off")?;
+        self.h.edit(|s, t| {
+            if s.release_until.is_some_and(|end| t >= end) {
+                return Err("release deadline");
+            }
+            if !s.settings.enabled
+                || s.exit.is_some()
+                || s.config != request.generation
+                || s.output(request.output) != Some(self.ticket.output)
+                || !self.ticket.continues(s, Some(request.execution))
+            {
+                return Err("MIDI connection changed");
+            }
+            let ticket = s
+                .enqueue_action(self.ticket.output, request.execution, msg, t, true)
+                .ok_or(Midi::QUEUE_FULL)?;
+            Ok(Self {
+                request,
+                ticket,
+                h: self.h.clone(),
+            })
+        })
+    }
     pub fn started(&self) -> bool {
         self.ticket.progress.started.get().is_some()
     }
@@ -154,7 +197,11 @@ impl Midi {
         let len = short_len(bytes[0]).ok_or("不正なMIDIメッセージ")?;
         let msg = Short::from_bytes(&bytes[..len as usize]).ok_or("不正なMIDIデータ")?;
         self.h.edit(|s, t| {
-            if request.generation != s.config || s.exit.is_some() || !s.settings.enabled {
+            if request.generation != s.config
+                || s.exit.is_some()
+                || !s.settings.enabled
+                || s.switching
+            {
                 s.drops.action += 1;
                 return Err("MIDI無効または設定切替中");
             }
@@ -245,8 +292,17 @@ impl Midi {
             router.as_ref().and_then(Router::current_input),
         )
     }
+    pub fn release_window(&self, end: Instant) {
+        self.h.edit(|s, t| {
+            s.switching = true;
+            s.release_until = Some(end.saturating_duration_since(self.h.start));
+            s.stop_origin(None, t);
+        });
+    }
     pub fn pause(&self) {
         self.h.edit(|s, _| {
+            s.switching = false;
+            s.release_until = None;
             s.router = None;
             s.settings.enabled = false;
             for l in s.leases.values_mut() {
@@ -258,7 +314,10 @@ impl Midi {
     pub async fn shutdown(&self, deadline: Instant) -> bool {
         self.management.cancel();
         self.discard();
-        self.h.edit(|s, t| s.shutdown(t));
+        self.h.edit(|s, t| {
+            let normal = s.shutdown(t);
+            s.exit = Some(normal.min(deadline.saturating_duration_since(self.h.start)));
+        });
         let h = self.h.clone();
         let done = tokio::task::spawn_blocking(move || {
             let (s, _) = h
@@ -330,7 +389,9 @@ impl Midi {
                     }
                 };
                 view["format"] = json!(cap.format());
-                if !cap.http() && e.active.raw.requires_http_v1() {
+                if !cap.http() && e.active.raw.requires_http_v1()
+                    || !cap.pair() && e.active.raw.requires_pair()
+                {
                     return Err(Error::Request);
                 }
                 if !cap.output()
@@ -405,7 +466,10 @@ impl Midi {
         }
         let old = Disk::load(path).map_err(|_| io::Error::other("invalid disk"))?;
         let candidate = ValidatedConfig::from_json(text).map_err(io::Error::other)?;
-        if editor.active.raw.requires_http_v1()
+        if editor.active.raw.requires_pair()
+            || old.model.raw.requires_pair()
+            || candidate.config().requires_pair()
+            || editor.active.raw.requires_http_v1()
             || old.model.raw.requires_http_v1()
             || candidate.config().requires_http_v1()
         {
@@ -457,7 +521,8 @@ impl Midi {
             cap,
             Capability::Output
                 | Capability::Http {
-                    keyboard_confirmed: false
+                    keyboard_confirmed: false,
+                    ..
                 }
         ) && (e.generation == 0
             || !e.active.raw.keyboard_output.enabled
@@ -534,6 +599,9 @@ impl Midi {
             .map(|(_, v)| v)
     }
     pub fn activate(self: &Arc<Self>, router: Option<Router>) -> bool {
+        self.activate_with(router, || {})
+    }
+    pub fn activate_with(self: &Arc<Self>, router: Option<Router>, release: impl FnOnce()) -> bool {
         let Ok(mut e) = self.editor.try_lock() else {
             return false;
         };
@@ -549,16 +617,30 @@ impl Midi {
         } = plan;
         let settings = model.raw.midi.clone();
         let enabled = settings.enabled;
-        let applied = self.h.edit(|s, _| {
+        let regs = if enabled { regs } else { vec![] };
+        let reserved = self.h.edit(|s, _| {
             if e.verify(s, &picks).is_err() {
                 return false;
             }
             if enabled && !regs.is_empty() && !self.h.ensure(s) {
                 return false;
             }
-            if !s.apply(if enabled { regs } else { vec![] }) {
+            if !s.can_apply(&regs) {
                 return false;
             }
+            s.switching = true;
+            s.last_error = None;
+            s.last_detail = None;
+            true
+        });
+        if !reserved {
+            return false;
+        }
+        // Only Core can install or shut down. Keep the editor and discovery
+        // demand, but release Shared so old workers can publish completions.
+        release();
+        self.h.edit(|s, _| {
+            s.install(regs);
             if enabled {
                 Editor::transfer(s, &picks)
             }
@@ -569,20 +651,15 @@ impl Midi {
                 r.admission = self.admission();
                 r
             });
-            s.last_error = None;
-            s.last_detail = None;
-            true
         });
-        if applied {
-            e.generation += 1;
-            e.active = model;
-            e.pending = None;
-            if check_loopback {
-                drop(e);
-                self.loopback_start();
-            }
+        e.generation += 1;
+        e.active = model;
+        e.pending = None;
+        if check_loopback {
+            drop(e);
+            self.loopback_start();
         }
-        applied
+        true
     }
 }
 impl Shared {
@@ -648,7 +725,8 @@ impl State {
         epoch: u64,
         observed: Option<(&crate::inputs::Admission, crate::inputs::history::Arrival)>,
     ) {
-        if !self.current(stamp)
+        if self.switching
+            || !self.current(stamp)
             || !self.settings.enabled
             || self.leases[&stamp.serial].reg.id != id
             || self.leases[&stamp.serial].reg.key.direction != Input

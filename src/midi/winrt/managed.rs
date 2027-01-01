@@ -142,6 +142,8 @@ impl Lease {
 }
 #[derive(Default)]
 struct State {
+    switching: bool,
+    release_until: Option<Duration>,
     #[cfg(test)]
     observation: Option<std::sync::mpsc::Sender<Short>>,
     #[cfg(test)]
@@ -214,8 +216,8 @@ impl State {
             _ => false,
         }
     }
-    fn apply(&mut self, regs: Vec<Registration>) -> bool {
-        if self.exit.is_some()
+    fn can_apply(&self, regs: &[Registration]) -> bool {
+        !(self.exit.is_some()
             || [Input, Output]
                 .iter()
                 .any(|d| regs.iter().filter(|r| r.key.direction == *d).count() > 16)
@@ -224,10 +226,19 @@ impl State {
                     || regs[..i]
                         .iter()
                         .any(|p| p.id == r.id || p.key.overlaps(&r.key))
-            })
-        {
+            }))
+    }
+    #[cfg(test)]
+    fn apply(&mut self, regs: Vec<Registration>) -> bool {
+        if !self.can_apply(&regs) {
             return false;
         }
+        self.install(regs);
+        true
+    }
+    fn install(&mut self, regs: Vec<Registration>) {
+        self.switching = false;
+        self.release_until = None;
         self.config += 1;
         #[cfg(test)]
         self.starts.clear();
@@ -255,7 +266,6 @@ impl State {
         }
         self.regs = regs;
         self.inventory.refresh();
-        true
     }
     fn reserve(&mut self, id: Uuid, now: Duration) -> Option<Serial> {
         let reg = self.regs.iter().find(|r| r.id == id)?;
@@ -372,7 +382,7 @@ impl State {
     fn tick(&mut self, now: Duration) {
         let mut expired = Vec::new();
         for l in self.leases.values_mut() {
-            l.expire(now, &mut self.drops, &mut self.stats);
+            l.expire(now, self.release_until, &mut self.drops, &mut self.stats);
             let stage = match l.phase {
                 Phase::Opening => Stage::Open,
                 Phase::Stop => Stage::Revoke,
@@ -455,6 +465,10 @@ enum Exit {
     Unconfirmed(Stage),
 }
 
+#[cfg(test)]
+thread_local! {
+    static J1_CLOCK: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
 struct Shared {
     admission: crate::inputs::Admission,
     start: Instant,
@@ -473,6 +487,8 @@ impl Shared {
     fn edit<T>(&self, f: impl FnOnce(&mut State, Duration) -> T) -> T {
         let mut state = self.state.lock().unwrap();
         let now = self.start.elapsed();
+        #[cfg(test)]
+        let now = J1_CLOCK.get().unwrap_or(now);
         state.tick(now);
         let value = f(&mut state, now);
         self.wake.notify_all();

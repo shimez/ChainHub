@@ -1,8 +1,14 @@
-# ChainHub Action Chain JSON v1, v2 and v3
+# ChainHub Action Chain JSON v1–v3 and v4 (in development)
 
 [日本語](chain-file-v1.md) · [User Guide](user-guide.md) · [Key list](keyboard-keys.md)
 
-A `.chainhub.json` file contains one root chain and all chains it calls, including calls inside loops. Choose integer `format_version` **3** for any HTTP Request or OBS action with Stop chain on failure off (requires 1.3.0 or later). Otherwise use **2** for any `keyboard` action, even `release_all` alone (requires 1.2.0 or later), and **1** for the rest. Unknown versions, mismatches and invalid actions reject the entire file.
+A `.chainhub.json` file contains one root chain and all chains it calls, including calls inside loops. Choose integer `format_version` **4** for any MIDI Note On → Off (in development for 1.6.0; unsupported in 1.5.1). Otherwise use **3** for any HTTP Request or OBS action with Stop chain on failure off (requires 1.3.0 or later), **2** for any `keyboard` action, even `release_all` alone (requires 1.2.0 or later), and **1** for the rest. Unknown versions, mismatches and invalid actions reject the entire file.
+
+## MIDI Note On → Off (v4, in development)
+
+Use the same seven fields and reassignment rules as v3. Include `http_profiles: []` without HTTP. Omit folder data. This single action requires `kind: midi`, `message: note_on_off`, `output`, existing value sources for `channel` (1–16), `note` (0–127) and `velocity` (1–127), and a fixed integer `hold_ms` (0–86,400,000). Off velocity is always zero and has no wire field.
+
+Validation covers pairs in dependencies, loops, mixtures with Keyboard, HTTP and OBS, declarations above or below the required version, missing, extra or duplicate fields, output reassignment and remapping calls.
 
 The UTF-8 object has six common fields: `format` (`chainhub.action-chains`), `format_version`, `product_version` (a three-part version string), `root_chain_id`, `chains` and `midi_outputs`. The product version does not select the format. Each chain has `id`, `name`, `retrigger` (`ignore` or `restart`) and ordered `actions`. MIDI output slots have `id` and `name`. IDs are unique lowercase, hyphenated, nonzero UUIDs. Import assigns fresh IDs and reconnects calls inside the imported group. Triggers, output permission, key labels and credentials are never transferred. Version 3 requires a seventh field, `http_profiles`.
 
@@ -10,7 +16,7 @@ The UTF-8 object has six common fields: `format` (`chainhub.action-chains`), `fo
 
 The [VLC volume sample](examples/volume.chainhub.json) maps argument 3 from 0–127 to 0–256. The [OBS sample](examples/obs-continue.chainhub.json) continues to Wait after an ordinary scene change failure. Review targets and triggers before running either example.
 
-Only v3 includes `http_profiles`. Use an empty array for OBS alone. Each slot contains a file-local `id`, a neutral `name` (A–P) and an `auth_kind` hint (`none`, `basic`, `bearer` or `api_key`). Actions sharing a profile use one slot. URLs, credentials and permissions stay local. Assign each profile explicitly and renew permission after import.
+Versions 3 and 4 require `http_profiles`. Use an empty array for OBS alone. Each slot contains a file-local `id`, a neutral `name` (A–P) and an `auth_kind` hint (`none`, `basic`, `bearer` or `api_key`). Actions sharing a profile use one slot. URLs, credentials and permissions stay local. Assign each profile explicitly and renew permission after import.
 
 Required fields for `kind: http_request`:
 

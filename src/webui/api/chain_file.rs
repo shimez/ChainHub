@@ -49,6 +49,10 @@ async fn worker(
 }
 
 pub(super) async fn inspect(State(api): State<Api>, req: Request) -> Response {
+    let pair = req
+        .extensions()
+        .get::<KeyboardV1>()
+        .is_some_and(|cap| cap.0.pair());
     let modern = req
         .extensions()
         .get::<KeyboardV1>()
@@ -73,8 +77,10 @@ pub(super) async fn inspect(State(api): State<Api>, req: Request) -> Response {
         Ok(Ok(body)) => body,
     };
     worker(permit, move || {
-        match if modern {
+        match if pair {
             chain_file::inspect(&bytes)
+        } else if modern {
+            chain_file::inspect_http(&bytes)
         } else {
             chain_file::inspect_for(&bytes, output)
         } {

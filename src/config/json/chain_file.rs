@@ -75,17 +75,20 @@ struct Native<'a> {
 }
 
 pub fn inspect(bytes: &[u8]) -> Result<Vec<u8>, Error> {
-    inspect_inner(bytes, true, true)
+    inspect_inner(bytes, true, true, true)
+}
+pub fn inspect_http(bytes: &[u8]) -> Result<Vec<u8>, Error> {
+    inspect_inner(bytes, true, true, false)
 }
 // Existing editor clients cannot preserve v3. Do not negotiate it implicitly.
 pub fn inspect_for(bytes: &[u8], output: bool) -> Result<Vec<u8>, Error> {
-    inspect_inner(bytes, output, false)
+    inspect_inner(bytes, output, false, false)
 }
-fn inspect_inner(bytes: &[u8], output: bool, v3: bool) -> Result<Vec<u8>, Error> {
-    let (version, bundle) = decode(bytes, output, v3)?;
+fn inspect_inner(bytes: &[u8], output: bool, v3: bool, v4: bool) -> Result<Vec<u8>, Error> {
+    let (version, bundle) = decode(bytes, output, v3, v4)?;
     bundle.encode(version)
 }
-fn decode(bytes: &[u8], output: bool, v3: bool) -> Result<(String, Bundle), Error> {
+fn decode(bytes: &[u8], output: bool, v3: bool, v4: bool) -> Result<(String, Bundle), Error> {
     if bytes.len() > MAX_BYTES {
         return Err(Error::new("size", "$"));
     }
@@ -104,6 +107,7 @@ fn decode(bytes: &[u8], output: bool, v3: bool) -> Result<(String, Bundle), Erro
         "1" => 1,
         "2" if output => 2,
         "3" if v3 => 3,
+        "4" if v4 => 4,
         _ => return Err(Error::new("format_version", "format_version")),
     };
     if format_version < 3 && has_policy {
@@ -118,6 +122,13 @@ fn decode(bytes: &[u8], output: bool, v3: bool) -> Result<(String, Bundle), Erro
 }
 impl Bundle {
     fn version(&self) -> u8 {
+        if self
+            .chains
+            .iter()
+            .any(|c| c.actions.iter().any(Action::contains_pair))
+        {
+            return 4;
+        }
         if self
             .chains
             .iter()
@@ -143,7 +154,7 @@ impl Bundle {
             root_chain_id: self.root,
             chains: &self.chains,
             midi_outputs: &self.slots,
-            http_profiles: (format_version == 3).then_some(&self.profiles),
+            http_profiles: (format_version >= 3).then_some(&self.profiles),
         })
         .map_err(|_| Error::new("serialize", "$"))?;
         if result.len() > MAX_BYTES {
@@ -175,7 +186,7 @@ fn native(
     let bundle = Bundle {
         root: ChainId(uuid(o.take("root_chain_id")?)?),
         chains: o.take("chains")?.array(chain)?,
-        profiles: if format_version == 3 {
+        profiles: if format_version >= 3 {
             o.take("http_profiles")?.array(|n| {
                 let mut s = n.object()?;
                 let id = uuid(s.take("id")?)?;
