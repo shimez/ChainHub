@@ -20,6 +20,17 @@ test("pair in a reachable dependency selects v4 only for roots that reach it",()
   pair.hold_ms="250";
   d.chains[1].actions.push(loop(undefined,[pair]));
   const x=wire(portable(d,"a","1.5.1"));
+  d.list_layout={chains:{folders:[{id:"f1",name:"private folder",items:["a"]},{id:"f2",name:"other",items:["b"]}],unfiled:["orphan","c"]}};
+  const classified=wire(portable(d,"a","1.5.1"));
+  assert.notEqual(classified.root_chain_id,x.root_chain_id);
+  const canonical=file=>{
+    const ids=new Map();
+    return JSON.stringify(file).replace(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/g,id=>{
+      if(!ids.has(id))ids.set(id,ids.size);
+      return `id${ids.get(id)}`;
+    });
+  };
+  assert.equal(canonical(classified),canonical(x));
   assert.equal(x.format_version,4);
   assert.deepEqual(x.http_profiles,[]);
   assert.equal(checkedModel(x).chains[1].actions[2].actions[0].hold_ms,"250");
@@ -175,7 +186,8 @@ test("unchanged bytes to inspector, failures cannot become success",async()=>{
       assert.equal(o.headers["X-ChainHub-Keyboard"],"keyboard_v2");
       assert.equal(o.headers["X-ChainHub-HTTP"],"http_v1");
       assert.equal(o.headers["X-ChainHub-Pair"],"pair_v1");
-      return Response.json({error:"chain_file",code:"duplicate_key"},{status:422,headers:{"X-ChainHub-Keyboard":"keyboard_v2","X-ChainHub-HTTP":"http_v1","X-ChainHub-Pair":"pair_v1"}});
+      assert.equal(o.headers["X-ChainHub-Layout"],"layout_v1");
+      return Response.json({error:"chain_file",code:"duplicate_key"},{status:422,headers:{"X-ChainHub-Layout":"layout_v1","X-ChainHub-Keyboard":"keyboard_v2","X-ChainHub-HTTP":"http_v1","X-ChainHub-Pair":"pair_v1"}});
     };
     await assert.rejects(inspectFile(input,signal),/JSON/);
     await assert.rejects(inspectFile(new ArrayBuffer(524289),signal),/512/);

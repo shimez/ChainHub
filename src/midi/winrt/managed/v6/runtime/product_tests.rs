@@ -4,6 +4,11 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn pair_pending_secret_and_grant() {
+    for classified in [false, true] {
+        pending_secret(classified).await;
+    }
+}
+async fn pending_secret(classified: bool) {
     let (m, dir) = cold();
     let path = dir.join("config.json");
     let profile = Uuid::new_v4();
@@ -15,10 +20,12 @@ async fn pair_pending_secret_and_grant() {
     let cap = Capability::Http {
         keyboard_confirmed: false,
         pair: true,
+        layout: classified,
     };
     let old = Capability::Http {
         keyboard_confirmed: false,
         pair: false,
+        layout: false,
     };
     let view = || m.inspect_for("config", &[], Instant::now(), cap).1;
     let mut doc = view()["config"].clone();
@@ -43,6 +50,38 @@ async fn pair_pending_secret_and_grant() {
     doc["midi"] = view()["config"]["midi"].clone();
     let n = json!({"source":"fixed","value":{"type":"int32","value":1}});
     doc["chains"].as_array_mut().unwrap().push(json!({"id":Uuid::new_v4(),"name":"pair","retrigger":"ignore","actions":[{"kind":"midi","message":"note_on_off","channel":n,"note":n,"velocity":n,"hold_ms":250,"output":{"mode":"device","output_id":output}}]}));
+    if classified {
+        doc["list_layout"] = json!({"chains":{"folders":[],"unfiled":[doc["chains"][1]["id"],doc["chains"][0]["id"]]}});
+        for pair in [true, false] {
+            let partial = Capability::Http {
+                pair,
+                layout: !pair,
+                keyboard_confirmed: false,
+            };
+            assert!(
+                m.prepare_for(
+                    &dir,
+                    Some(&base),
+                    Some(edit(&doc, false, SecretEdit::Delete {})),
+                    partial
+                )
+                .is_err()
+            );
+            assert_eq!(fs::read(&path).unwrap(), saved);
+        }
+        let mut invalid = doc.clone();
+        invalid["list_layout"]["chains"]["unfiled"] = json!([]);
+        assert!(
+            m.prepare_for(
+                &dir,
+                Some(&base),
+                Some(edit(&invalid, false, SecretEdit::Delete {})),
+                cap
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&path).unwrap(), saved);
+    }
     for (c, r, invalid) in [(old, &base, false), (cap, &rev, false), (cap, &base, true)] {
         let mut v = doc.clone();
         if invalid {
@@ -66,6 +105,8 @@ async fn pair_pending_secret_and_grant() {
         .unwrap();
     m.discard();
     let pending = view();
+    assert_eq!(pending["config"]["list_layout"], doc["list_layout"]);
+    assert!(pending["applied"].get("list_layout").is_none());
     assert_eq!(pending["pending"], true);
     assert_eq!(pending["credential"], "set");
     assert_eq!(pending["applied_credential"], "unset");
@@ -97,10 +138,12 @@ async fn pair_capability_union() {
     let old = Capability::Http {
         keyboard_confirmed: false,
         pair: false,
+        layout: false,
     };
     let new = Capability::Http {
         keyboard_confirmed: false,
         pair: true,
+        layout: false,
     };
     let path = dir.join("config.json");
     let original = fs::read(&path).unwrap();
@@ -151,6 +194,58 @@ async fn pair_capability_union() {
         );
         assert_eq!(before, fs::read(&path).unwrap());
     }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[tokio::test]
+async fn layout_capability_union() {
+    let (m, dir) = cold();
+    let path = dir.join("config.json");
+    let before = fs::read(&path).unwrap();
+    let mut raw = json!(RawConfig::default());
+    raw["keyboard"] = json!({"enabled":false});
+    raw["keyboard_output"] = json!({"enabled":false});
+    let removed = serde_json::value::to_raw_value(&raw).unwrap();
+    raw["list_layout"] =
+        json!({"chains":{"folders":[{"id":Uuid::new_v4(),"name":"Test","items":[]}],"unfiled":[]}});
+    let candidate = serde_json::value::to_raw_value(&raw).unwrap();
+    let cap = |pair, layout| Capability::Http {
+        pair,
+        layout,
+        keyboard_confirmed: false,
+    };
+    for phase in 0..3 {
+        if phase == 1 {
+            fs::write(&path, raw.to_string()).unwrap();
+        }
+        if phase == 2 {
+            m.prepare(&dir, None, None).unwrap();
+            assert!(m.activate(None));
+            fs::write(&path, &before).unwrap();
+        }
+        let disk = Disk::load(&dir).unwrap();
+        for pair in [false, true] {
+            for layout in [false, true] {
+                let c = cap(pair, layout);
+                let (status, body) = m.inspect_for("config", &[], Instant::now(), c);
+                assert_eq!(status == 200, phase == 0 || layout);
+                if status != 200 {
+                    assert!(body.get("config").is_none());
+                }
+                let e = m.editor.lock().unwrap();
+                for request in [None, Some(&removed), Some(&candidate)] {
+                    let needs =
+                        phase > 0 || request.is_some_and(|v| v.get().contains("list_layout"));
+                    assert_eq!(
+                        e.check_capability(&disk, request.map(|v| v.as_ref()), c)
+                            .is_ok(),
+                        !needs || layout
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(fs::read(&path).unwrap(), before);
     fs::remove_dir_all(dir).unwrap();
 }
 

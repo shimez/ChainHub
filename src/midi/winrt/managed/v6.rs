@@ -189,6 +189,11 @@ impl Editor {
     }
     fn view_for(&self, cap: Capability) -> Check<Value> {
         let disk = Disk::load(&self.folder)?;
+        if !cap.layout()
+            && (disk.model.raw.list_layout.is_some() || self.active.raw.list_layout.is_some())
+        {
+            return Err(Error::Request);
+        }
         if !cap.pair() && (disk.model.raw.requires_pair() || self.active.raw.requires_pair()) {
             return Err(Error::Request);
         }
@@ -211,6 +216,11 @@ impl Editor {
         config: Option<&RawValue>,
         cap: Capability,
     ) -> Check<()> {
+        if !cap.layout()
+            && (disk.model.raw.list_layout.is_some() || self.active.raw.list_layout.is_some())
+        {
+            return Err(Error::Request);
+        }
         if !cap.pair() && (disk.model.raw.requires_pair() || self.active.raw.requires_pair()) {
             return Err(Error::Request);
         }
@@ -230,6 +240,9 @@ impl Editor {
         }
         if let Some(config) = config {
             let fields: HashMap<String, &RawValue> = serde_json::from_str(config.get())?;
+            if !cap.layout() && fields.contains_key("list_layout") {
+                return Err(Error::Request);
+            }
             if !cap.pair() {
                 fn contains(v: &Value) -> bool {
                     v.as_array().is_some_and(|xs| {

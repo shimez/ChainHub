@@ -65,9 +65,15 @@ async fn capability(mut req: axum::extract::Request, next: axum::middleware::Nex
     if req.headers().contains_key(&pair_header) && (!pair || !modern) {
         return StatusCode::BAD_REQUEST.into_response();
     }
+    let layout_header = header::HeaderName::from_static("x-chainhub-layout");
+    let layout = super::matches_one(req.headers(), layout_header.clone(), "layout_v1");
+    if req.headers().contains_key(&layout_header) && (!layout || !modern) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let cap = if modern {
         Capability::Http {
             pair,
+            layout,
             keyboard_confirmed: false,
         }
     } else if output {
@@ -79,6 +85,11 @@ async fn capability(mut req: axum::extract::Request, next: axum::middleware::Nex
     };
     req.extensions_mut().insert(KeyboardV1(cap));
     let mut response = next.run(req).await;
+    if layout {
+        response
+            .headers_mut()
+            .insert(layout_header, header::HeaderValue::from_static("layout_v1"));
+    }
     if pair {
         response
             .headers_mut()
@@ -103,7 +114,9 @@ const PREVIEW: &str = "/api/preview";
 const CREATE: &str = "/api/loopback/create";
 const REMOVE: &str = "/api/loopback/remove";
 mod chain_file;
+mod folders;
 mod language;
+pub(super) const FOLDERS: &str = "/api/ui/folders";
 pub(super) const CHAIN_FILE: &str = "/api/chain-file/inspect";
 pub(super) const LANGUAGE: &str = "/api/ui/language";
 
@@ -196,6 +209,7 @@ impl Api {
             .route("/api/loopback", get(management))
             .route(CREATE, post(management).layer(DefaultBodyLimit::max(4096)))
             .route(REMOVE, post(management).layer(DefaultBodyLimit::max(4096)))
+            .route(FOLDERS, get(folders::read).post(folders::write))
             .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
             .route(
                 CHAIN_FILE,
@@ -540,6 +554,8 @@ struct PublicConfig<'a> {
     obs: PublicObs,
     log_mode: chainhub::config::LogMode,
     triggers: &'a [chainhub::config::Trigger],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    list_layout: Option<&'a chainhub::config::layout::Layout>,
     chains: &'a [chainhub::config::Chain],
 }
 #[derive(Serialize)]
@@ -562,6 +578,7 @@ fn public_config(raw: &RawConfig) -> PublicConfig<'_> {
         },
         log_mode: raw.log_mode,
         triggers: &raw.triggers,
+        list_layout: raw.list_layout.as_ref(),
         chains: &raw.chains,
     }
 }
@@ -622,6 +639,7 @@ async fn apply(
                     Capability::Http {
                         keyboard_confirmed: confirmed,
                         pair: cap.0.pair(),
+                        layout: cap.0.layout(),
                     }
                 } else if cap.0.output() && confirmed {
                     Capability::Confirmed
@@ -661,6 +679,7 @@ async fn reapply(
                     Capability::Http {
                         keyboard_confirmed: r.confirm_keyboard,
                         pair: cap.0.pair(),
+                        layout: cap.0.layout(),
                     }
                 } else if cap.0.output() && r.confirm_keyboard {
                     Capability::Confirmed

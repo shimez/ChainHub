@@ -144,38 +144,12 @@ fn access(folder: &Path, change: Change) -> Result<serde_json::Value, Failure> {
             layout: layout.or_else(|| current.as_ref()?.layout),
             etag: Uuid::new_v4(),
         };
-        let temp = folder.join(format!("ui-{}.tmp", next.etag));
-        let mut file = File::create_new(&temp).map_err(|_| IO)?;
-        let written = file
-            .write_all(&serde_json::to_vec(&next).map_err(|_| IO)?)
-            .and_then(|_| file.sync_all());
-        drop(file);
-        let result = written.and_then(|_| {
-            if current.is_some() {
-                fs::rename(&temp, &path)
-            } else {
-                // MoveFileW never overwrites a concurrent first creation.
-                use std::os::windows::ffi::OsStrExt;
-                let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
-                let (from, to) = (wide(&temp), wide(&path));
-                if unsafe {
-                    windows_sys::Win32::Storage::FileSystem::MoveFileW(from.as_ptr(), to.as_ptr())
-                } == 0
-                {
-                    Err(io::Error::last_os_error())
-                } else {
-                    Ok(())
-                }
-            }
-        });
-        if let Err(e) = result {
-            let _ = fs::remove_file(temp);
-            return Err(if e.kind() == io::ErrorKind::AlreadyExists {
-                (StatusCode::CONFLICT, "conflict")
-            } else {
-                IO
-            });
-        }
+        replace(
+            folder,
+            &path,
+            &serde_json::to_vec(&next).map_err(|_| IO)?,
+            current.is_some(),
+        )?;
         current = Some(next);
     }
     let mut view = json!({"language":current.as_ref().and_then(|s|s.language),"etag":current.as_ref().map(|s|s.etag)});
@@ -183,4 +157,42 @@ fn access(folder: &Path, change: Change) -> Result<serde_json::Value, Failure> {
         view["layout"] = json!(layout);
     }
     Ok(view)
+}
+pub(super) fn replace(
+    folder: &Path,
+    path: &Path,
+    data: &[u8],
+    existing: bool,
+) -> Result<(), Failure> {
+    let temp = folder.join(format!("ui-{}.tmp", Uuid::new_v4()));
+    let mut file = File::create_new(&temp).map_err(|_| IO)?;
+    let written = file.write_all(data).and_then(|_| file.sync_all());
+    drop(file);
+    let result = written.and_then(|_| {
+        if existing {
+            fs::rename(&temp, path)
+        } else {
+            // MoveFileW never overwrites a concurrent first creation.
+            use std::os::windows::ffi::OsStrExt;
+            let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+            let (from, to) = (wide(&temp), wide(path));
+            if unsafe {
+                windows_sys::Win32::Storage::FileSystem::MoveFileW(from.as_ptr(), to.as_ptr())
+            } == 0
+            {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
+    });
+    if let Err(e) = result {
+        let _ = fs::remove_file(temp);
+        return Err(if e.kind() == io::ErrorKind::AlreadyExists {
+            (StatusCode::CONFLICT, "conflict")
+        } else {
+            IO
+        });
+    }
+    Ok(())
 }

@@ -23,6 +23,8 @@ const midi = {
   "manual": "midi.state.manual"
 };
 const reasons = {
+  "layout.invalid":"layout.invalid","layout.duplicate":"layout.duplicate",
+  "layout.id":"layout.id","layout.item":"layout.item","layout.missing":"layout.missing",
   "phase.error": "phase.error",
   "phase.exiting": "phase.exiting",
   "phase.inactive_error": "phase.inactiveError",

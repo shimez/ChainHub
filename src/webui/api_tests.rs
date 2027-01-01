@@ -664,6 +664,7 @@ async fn api_rejects_unauthenticated_reads_and_writes() {
     let app = routes(api::Api::new(Status::new(|| {}), tx, std::env::temp_dir()));
     for path in [
         "/api/config",
+        "/api/ui/folders",
         "/api/status",
         "/api/sign-in",
         "/api/config/apply",

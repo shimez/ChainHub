@@ -391,6 +391,7 @@ impl Midi {
                 view["format"] = json!(cap.format());
                 if !cap.http() && e.active.raw.requires_http_v1()
                     || !cap.pair() && e.active.raw.requires_pair()
+                    || !cap.layout() && e.active.raw.list_layout.is_some()
                 {
                     return Err(Error::Request);
                 }
@@ -467,6 +468,9 @@ impl Midi {
         let old = Disk::load(path).map_err(|_| io::Error::other("invalid disk"))?;
         let candidate = ValidatedConfig::from_json(text).map_err(io::Error::other)?;
         if editor.active.raw.requires_pair()
+            || editor.active.raw.list_layout.is_some()
+            || old.model.raw.list_layout.is_some()
+            || candidate.config().list_layout.is_some()
             || old.model.raw.requires_pair()
             || candidate.config().requires_pair()
             || editor.active.raw.requires_http_v1()

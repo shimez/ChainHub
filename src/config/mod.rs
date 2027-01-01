@@ -4,6 +4,7 @@ mod json;
 pub mod key_output;
 pub use json::chain_file;
 pub mod keyboard;
+pub mod layout;
 pub use json::preview;
 pub mod midi;
 mod obs;
@@ -229,6 +230,8 @@ impl Trigger {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RawConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub list_layout: Option<layout::Layout>,
     #[serde(skip_serializing_if = "http::Settings::empty")]
     pub http: http::Settings,
     #[serde(skip_serializing_if = "key_output::Permission::off")]
@@ -247,6 +250,7 @@ impl Default for RawConfig {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            list_layout: None,
             http: Default::default(),
             keyboard_output: Default::default(),
             keyboard: None,
@@ -421,17 +425,21 @@ impl RawConfig {
                 },
             )?;
         }
-        Ok(self
-            .chains
-            .iter()
-            .position(|c| c.id == id)
-            .map(|index| self.chains.remove(index)))
+        let Some(index) = self.chains.iter().position(|c| c.id == id) else {
+            return Ok(None);
+        };
+        let chain = self.chains.remove(index);
+        self.remove_layout_chain(id);
+        Ok(Some(chain))
     }
 
     pub fn validate(self) -> Result<ValidatedConfig, ConfigError> {
         self.validate_for(false)
     }
     fn validate_for(self, portable: bool) -> Result<ValidatedConfig, ConfigError> {
+        if let Some(layout) = &self.list_layout {
+            layout.check(&self)?;
+        }
         self.midi.validate()?;
         self.http.validate()?;
         if self.schema_version != 1 {

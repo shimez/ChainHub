@@ -648,6 +648,20 @@ pub(super) fn parse_config(
         None
     };
     let config = RawConfig {
+        list_layout: if root.fields.contains_key("list_layout") {
+            let node = root.take("list_layout")?;
+            // Serde structs also accept positional arrays. Require objects at every level.
+            let mut layout = node.object()?;
+            for key in ["chains", "triggers"] {
+                if layout.fields.contains_key(key) {
+                    let mut list = layout.take(key)?.object()?;
+                    list.take("folders")?.array(|n| n.object().map(|_| ()))?;
+                }
+            }
+            Some(node.read()?)
+        } else {
+            None
+        },
         http: if root.fields.contains_key("http") {
             request::settings(root.take("http")?)
                 .map_err(|_| ConfigError::new("http", "invalid HTTP settings"))?

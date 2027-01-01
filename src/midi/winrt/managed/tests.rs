@@ -235,6 +235,11 @@ fn cm_direct_only_on_missing_and_strict_association() {
 
 #[test]
 fn product_route_matrix_fifo_and_retained_generation() {
+    for classified in [false, true] {
+        route_with_layout(classified);
+    }
+}
+fn route_with_layout(classified: bool) {
     use chainhub::config::{RawConfig, ValidatedConfig};
     use serde_json::json;
     for mode in ["off", "filtered", "full"] {
@@ -257,6 +262,9 @@ fn product_route_matrix_fifo_and_retained_generation() {
             };
             doc["triggers"].as_array_mut().unwrap().push(json!({"id":id(n),"name":"test","enabled":n!=6,"chain_id":id(3),
                 "match":{"mode":"midi","input_id":id(1),"message":"note_off","channel":channel,"note":{"op":"exact","value":note},"release_velocity":{"op":"any"}}}));
+        }
+        if classified {
+            doc["list_layout"] = json!({"chains":{"folders":[{"id":id(40),"name":"A","items":[id(3)]}],"unfiled":[]},"triggers":{"folders":[{"id":id(41),"name":"A","items":[id(6),id(5)]}],"unfiled":[id(4)]}});
         }
         let valid = ValidatedConfig::from_json(&doc.to_string()).unwrap();
         let mut st = fixture(vec![usb(1, Input), usb(2, Output)]);

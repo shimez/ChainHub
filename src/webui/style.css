@@ -63,7 +63,8 @@ option:disabled { color:#909aaa }
 nav { gap:24px; overflow:auto }
 nav button { border-radius:0; padding:12px 6px 14px; white-space:nowrap; font-size:15px; border-bottom:3px solid transparent }
 nav [aria-current] { border-color:var(--accent); color:var(--accent) }
-main { padding:28px 0 120px; display:grid; grid-template-columns:230px minmax(0,1fr); align-items:start; gap:30px }
+main { padding:28px 0 120px; display:grid; --menu-width:308px;grid-template-columns:var(--menu-width) minmax(0,1fr); align-items:start; gap:22px }
+@media(max-width:960px){main{--menu-width:245px;gap:12px}}
 aside,section,dialog { background:var(--panel); border:1px solid var(--line); border-radius:14px; min-width:0; box-shadow:0 5px 18px #0001 }
 aside { padding:0; background:none; border:0; box-shadow:none }
 aside h2 { padding:10px 9px 17px }
@@ -188,7 +189,7 @@ section .add { position:relative }
 .empty { text-align:center; color:var(--muted); padding:24px 8px }
 .settings { min-width:0; overflow-wrap:anywhere }
 .detail { white-space:normal; overflow-wrap:anywhere }
-@media(max-width:840px) {
+@media(max-width:740px) {
   main:has(.categories) { grid-template-columns:100% }
   aside.categories { display:flex; flex-wrap:wrap; gap:5px }
   .categories h2 { width:100% }
@@ -428,7 +429,6 @@ aside .file-import { width:100%; justify-content:center }
   .bar button { padding:8px 16px }
 }
 @media(max-width:900px) {
-  main { grid-template-columns:215px minmax(0,1fr); gap:12px }
   section { padding:16px }
   .card-head { gap:2px; padding:6px }
   .summary { display:grid; grid-template-columns:auto minmax(0,1fr); gap:1px 8px }
@@ -438,7 +438,7 @@ aside .file-import { width:100%; justify-content:center }
 @media(max-width:740px) {
   main { grid-template-columns:100%; padding-top:12px; padding-bottom:140px }
   .top { height:60px }
-  aside { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:4px }
+  aside { display:block }
   aside h2,aside[data-list="triggers"]>.add { grid-column:1/-1 }
   aside h2 { padding:6px }
   .list-item { gap:6px; padding:7px; margin:0 }
@@ -471,6 +471,37 @@ header .top{gap:8px}
 button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
 .row,.bar,.midi-tools,.midi-head,.midi-group h4{flex-wrap:wrap}
 main.wrap{padding-bottom:var(--bar-height,155px)}
+aside[data-list]{padding:0 4px}
+.list-tools,.entry,.list-grip{display:flex;align-items:center;min-width:0}
+.list-tools{flex-wrap:wrap;gap:5px;margin-bottom:12px}
+.list-tools button,button.create{white-space:nowrap;gap:4px}
+.list-tools button{font-size:13px;padding:6px 8px;flex:none}
+.create svg+svg{margin-left:-2px}
+aside .list-tools .file-import{width:auto}
+.list-tools svg[data-icon]{width:16px;height:16px}
+.entry{border-radius:6px;margin:3px 0}
+.entry.folder{background:var(--panel);margin-top:9px}
+.entry.child{margin-left:13px;border-left:1px solid var(--line)}
+.entry:has([aria-current]){background:#27313d}
+.entry .list-item{flex:1;padding:8px 3px;gap:6px;margin:0}
+.entry .list-item svg[data-icon]{width:16px;height:16px}
+.entry .list-item>.count{flex:none}
+.entry .list-menu{padding:7px;min-width:29px}
+.list-grip{cursor:grab;color:#8598b3;padding:9px 1px}
+.list-grip svg{width:15px}
+.folder .list-item b,.folder .list-item small{color:var(--accent)}
+.loose{color:var(--muted);margin-top:12px;font-size:13px;padding:8px 4px;border-top:1px solid var(--line)}
+/* Keep the Action guide in the existing gaps without intercepting row hits. */
+aside[data-list] :is(.entry,.loose):has(>.drop-zone){position:relative}
+aside[data-list] .drop-zone{pointer-events:none;top:-1.5px;height:0}
+aside[data-list] .folder>.drop-zone{top:-4.5px}
+aside[data-list] .loose>.drop-zone{top:-7px}
+aside[data-list] .drop-zone.list-end{top:calc(100% + 1.5px)}
+aside .inside{outline:2px dashed var(--accent);background:#204641}
+dialog.organize{max-height:90dvh;overflow:auto;overflow-wrap:anywhere}
+dialog.organize[open]{display:grid;gap:9px}
+.organize>button{justify-content:start;white-space:normal;overflow-wrap:anywhere}
+.organize [role=alert],.folder-warning{color:#ffb59b}
 #input-status { padding:10px 6px; border-top:1px solid var(--line); color:#ffcf81 }
 #input-monitor { grid-column:1/-1 }
 .im .row { flex-wrap:wrap }

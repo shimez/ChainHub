@@ -157,12 +157,13 @@ export async function inspectFile(bytes,signal) {
   if(bytes.byteLength>limit)fail("file.size");
   const response=await fetch("/api/chain-file/inspect",{
     method:"POST",body:bytes,signal:AbortSignal.any([signal,AbortSignal.timeout(12000)]),
-    headers:{"X-ChainHub-Pair":"pair_v1","X-ChainHub-HTTP":"http_v1","X-ChainHub-Keyboard":"keyboard_v2","Content-Type":"application/json",Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`},
+    headers:{"X-ChainHub-Layout":"layout_v1","X-ChainHub-Pair":"pair_v1","X-ChainHub-HTTP":"http_v1","X-ChainHub-Keyboard":"keyboard_v2","Content-Type":"application/json",Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`},
     credentials:"omit",redirect:"error",cache:"no-store"
   });
   if([401,403].includes(response.status))fail("api.authentication");
   if(response.status===413)fail("file.size");
   if(response.headers.get("X-ChainHub-Pair")!=="pair_v1")fail("api.format");
+  if(response.headers.get("X-ChainHub-Layout")!=="layout_v1")fail("api.format");
   if(response.headers.get("X-ChainHub-HTTP")!=="http_v1")fail("api.format");
   if(response.headers.get("X-ChainHub-Keyboard")!=="keyboard_v2")fail("api.keyboardSupport");
   if(response.status!==200){

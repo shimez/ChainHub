@@ -20,9 +20,13 @@ pub enum Capability {
     Http {
         keyboard_confirmed: bool,
         pair: bool,
+        layout: bool,
     },
 }
 impl Capability {
+    pub fn layout(self) -> bool {
+        matches!(self, Self::Http { layout: true, .. })
+    }
     pub fn pair(self) -> bool {
         matches!(self, Self::Http { pair: true, .. })
     }

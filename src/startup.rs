@@ -229,6 +229,8 @@ fn prepare_with(
         let mut raw = RawConfig::from_editor(&edit.config).map_err(ApplyError::Invalid)?;
         if disk.config().requires_http_v1()
             || disk.config().requires_pair()
+            || disk.config().list_layout.is_some()
+            || raw.list_layout.is_some()
             || raw.requires_pair()
             || disk.config().keyboard.is_some()
             || raw.keyboard.is_some()

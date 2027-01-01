@@ -204,6 +204,7 @@ export function decode(config) {
   const {receive, default_destination:dest} = config.osc;
   return {
     chains:config.chains.map(readChain),
+    ...(config.list_layout?{list_layout:structuredClone(config.list_layout)}:{}),
     triggers:config.triggers.map(t => t.match.mode==="keyboard" ? {
       id:t.id,name:t.name,target:t.chain_id,enabled:t.enabled,kind:"Keyboard",
       key:t.match.key,modifiers:[...t.match.modifiers]
@@ -318,6 +319,7 @@ export function encode(draft) {
   const s = draft.settings;
   return {
     schema_version:1,
+    ...(draft.list_layout?{list_layout:structuredClone(draft.list_layout)}:{}),
     http:s.http&&{enabled:s.http.enabled,approvals:[],profiles:s.http.profiles.map(p=>({
       id:p.id,name:p.name,origin:p.origin,auth:{kind:p.authKind,username:p.authKind==="basic"?p.username:undefined,header:p.authKind==="api_key"?p.header:undefined}
     }))},
@@ -346,12 +348,15 @@ export function encode(draft) {
 export const outputApi = (path,body)=>api(path,body,path==="config"||path.startsWith("config/")||path.startsWith("keyboard/"));
 export const httpApi=(path,body)=>api(path,body,path==="config"||/^(config|keyboard|http)\//.test(path),true);
 export const pairApi=(path,body)=>path==="config"||path.startsWith("config/")?api(path,body,true,true,true):httpApi(path,body);
-export async function api(path, body, keyboard=false, modern=false,pair=false) {
+export const layoutApi=(path,body)=>path==="config"||path.startsWith("config/")?api(path,body,true,true,true,true):pairApi(path,body);
+export async function api(path, body, keyboard=false, modern=false,pair=false,layout=false) {
+  if(layout&&body&&new TextEncoder().encode(body).length>2097152)throw new Error(tr("api.size"));
   const capability="X-ChainHub-Keyboard";
   const response = await fetch(`/api/${path}`, {
     method:body === undefined ? "GET" : "POST",
     headers:{Authorization:`Bearer ${sessionStorage.getItem("chainhub-session")}`, "Content-Type":"application/json",
       ...(pair?{"X-ChainHub-Pair":"pair_v1"}:{}),
+      ...(layout?{"X-ChainHub-Layout":"layout_v1"}:{}),
       ...(keyboard ? {[capability]:"keyboard_v2",...(modern?{"X-ChainHub-HTTP":"http_v1"}:{})} : {})},
     body, credentials:"omit", redirect:"error", cache:"no-store",keepalive:path==="keyboard/capture"||path==="inputs/session",
     ...(path.startsWith("inputs/")?{signal:AbortSignal.timeout(2500)}:{})
@@ -361,6 +366,7 @@ export async function api(path, body, keyboard=false, modern=false,pair=false) {
   }
   if (response.status === 413) throw new Error(tr("api.size"));
   if(pair&&response.headers.get("X-ChainHub-Pair")!=="pair_v1")throw new Error(tr("api.format"));
+  if(layout&&response.headers.get("X-ChainHub-Layout")!=="layout_v1")throw new Error(tr("api.format"));
   if(keyboard&&modern&&response.headers.get("X-ChainHub-HTTP")!=="http_v1")throw new Error(tr("api.format"));
   if (keyboard && response.headers.get(capability)!=="keyboard_v2") {
     throw new Error(tr("api.keyboardSupport"));

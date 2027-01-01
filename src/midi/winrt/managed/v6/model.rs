@@ -286,6 +286,9 @@ impl Model {
             edits.resolve(&mut raw, old)?;
         }
         raw.clone().validate().map_err(Error::Config)?;
+        if editor {
+            raw.normalize_layout();
+        }
         // The legacy slots are a validation projection only. Execution is
         // derived exclusively from the typed bindings below.
         for d in raw.midi.inputs.iter_mut().chain(&mut raw.midi.outputs) {

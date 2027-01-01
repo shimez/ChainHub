@@ -1,4 +1,9 @@
 {
+  "layout.invalid": "Enter 1–64 characters after trimming spaces. Control characters are not allowed.",
+  "layout.duplicate": "A folder with this name already exists in this list.",
+  "layout.id": "Invalid or duplicate folder ID.",
+  "layout.item": "Invalid or duplicate item ID in this list.",
+  "layout.missing": "An item is missing from the display order.",
   "im.draft": "Trigger added. Review the target and conditions before saving and applying.",
   "im.overlap": "The input may overlap with “{name}”.",
   "im.warning": "New chain starts from triggers are temporarily paused during setup. MIDI passthrough remains active.",

@@ -954,6 +954,7 @@ async fn j1_save_and_tray() {
         let capability = chainhub::config::key_output::Capability::Http {
             keyboard_confirmed: false,
             pair: true,
+            layout: false,
         };
         let (code, v) = status
             .midi

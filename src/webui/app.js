@@ -1,9 +1,10 @@
 import {tr, plural, htmlText, locale, joinNames} from "./i18n.js";
 import {refreshChoices} from "./config.js";
+import * as Lists from "./folders.js";
 import {mount} from "./language.js";
 import {inputTools,newTrigger} from "./inputs.js";
 import {knownMidi,midiState,describe,discovery,portLabels} from "./messages.js";
-import {pairApi as api, sendVoices, request, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
+import {layoutApi as api, sendVoices, request, keyAction, decode, encode, fixed, osc, wait, stop, callChain, loop, chain, trigger} from "./config.js";
 import * as HTTP from "./http.js";
 import * as Keyboard from "./keyboard.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
@@ -27,6 +28,10 @@ const selected = {chains:null,triggers:null};
 let translationRoot;
 const $ = selector => (translationRoot??document).querySelector(selector);
 const main = $("main");
+const folderView=Lists.preferences(api,failed=>{
+  const warning=main.querySelector(".folder-warning");
+  if(warning)warning.hidden=!failed;
+});
 const dialog = $("dialog");
 const tabs = {chains:"Action Chains",triggers:"Triggers",monitor:"Monitor",settings:"Settings"};
 const aliases = Object.freeze({
@@ -164,20 +169,126 @@ function showDialog(heading, text, confirmLabel, onConfirm) {
   dialog.onclose = () => { if (dialog.returnValue === "ok") onConfirm?.(); };
   dialog.showModal();
 }
-function creationButtons(cls) {
-  if (tab === "chains") return button("new",tr("sidebar.addChain"),"plus",cls);
-  if (!draft.chains.length) return "";
-  return button("new",tr("sidebar.addTrigger"),"plus",cls);
+const L=HTTP.t;
+const folderIcon=open=>`<svg aria-hidden="true" data-icon="${open?"folder-open":"folder"}" viewBox="0 0 24 24"><path d="${open?"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2":"M10.3 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.98a2 2 0 0 1 1.69.9l.66 1.2A2 2 0 0 0 12 6h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z"}"/></svg>`;
+const loose=()=>L("未所属","Unfiled");
+const createLabel=(key,text)=>icon("plus")+(key==="folder"?folderIcon(false):icon(key))+`<span>${esc(text)}</span>`;
+function creationButtons(cls){
+  return `<button class="create ${cls}" data-action="new" ${tab==="triggers"&&!draft.chains.length?"disabled":""}>${createLabel(tab,tab==="chains"?"Chain":"Trigger")}</button>`;
 }
 function sidebar() {
   const chains = tab === "chains";
-  return `<aside data-list="${tab}"><h2>${tabs[tab]} <span class="count">${draft[tab].length}</span></h2>
-    ${draft[tab].map(item => `<button class="list-item" data-action="select:${item.id}" ${item === current() ? "aria-current=true" : ""}>
-      ${icon(chains ? tab : item.kind)}<span><b>${esc(title(item,draft[tab]))}</b><small>${chains
+  const list=Lists.view(draft,tab),byId=new Map(),counts=new Map();
+  draft[tab].forEach((item,i)=>{
+    byId.set(item.id,{item,i});
+    counts.set(display(item),(counts.get(display(item))??0)+1);
+  });
+  function label(id){
+    const {item,i}=byId.get(id),name=display(item);
+    return esc(counts.get(name)===1?name:chains?`#${i+1} · ${name}`:`${name} (#${id})`);
+  }
+  const entry=(id,cls,text,content)=>`<div class="entry ${cls}" data-row="${id}">
+    <span class="list-grip" draggable="true" title="${L("移動","Move")}">${icon("grip")}</span>${content}
+    <button class="plain list-menu" data-action="menu:${id}" aria-haspopup="dialog" aria-label="${L("操作","Actions")}: ${text}">⋯</button></div>`;
+  const row=(id,child=false)=>{
+    const {item}=byId.get(id);
+    return entry(id,child?"child":"",label(id),`<button class="list-item" data-action="select:${id}" ${id===selected[tab]?"aria-current=true":""}>
+      ${icon(chains ? tab : item.kind)}<span><b>${label(id)}</b><small>${chains
         ? esc(item.actions.length ? plural("actions",item.actions.length) : tr("sidebar.noActions"))
-        : `${item.enabled ? tr("sidebar.enabled") : tr("sidebar.disabled")} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`).join("")}
-    ${draft[tab].length ? creationButtons("add") : `<small>${htmlText("sidebar.empty")}</small>`}
-    ${chains&&draft.chains.length?importButton():""}</aside>`;
+        : `${item.enabled ? tr("sidebar.enabled") : tr("sidebar.disabled")} · ${item.kind==="Keyboard" ? "Keyboard · "+esc(Keyboard.combination(item)) : item.kind==="MIDI" ? "MIDI · "+voices[item.message][0] : esc(item.address)}`}</small></span></button>`);
+  };
+  const group=f=>{
+    const closed=folderView.closed(tab,f.id),active=closed&&f.items.includes(selected[tab]);
+    return entry(f.id,"folder",esc(f.name),`<button class="list-item" data-action="fold:${f.id}" aria-expanded="${!closed}" ${active?'aria-current="true"':""}>
+      ${icon(closed?"right":"down")}${folderIcon(!closed)}<span><b>${esc(f.name)}</b>${active?`<small>${L("選択中","Selected")} · ${label(selected[tab])}</small>`:""}</span><span class="count">${f.items.length}</span></button>`)
+      +(closed?"":f.items.map(id=>row(id,true)).join(""));
+  };
+  return `<aside data-list="${tab}"><h2>${tabs[tab]} <span class="count">${draft[tab].length}</span></h2>
+    <div class="list-tools">${creationButtons("mini")}<button class="mini create" data-action="folder">${createLabel("folder",L("フォルダ","Folder"))}</button>${chains?importButton():""}</div>
+    <small role="status" class="folder-warning" ${folderView.failed()?"":"hidden"}>${L("開閉状態を読み込めないか、保存できていません。","Folder view unavailable or unsaved.")}</small>
+    ${list.folders.map(group).join("")}${list.folders.length?`<div class="loose" data-row="">${loose()} · ${list.unfiled.length}</div>`:""}
+    ${list.unfiled.map(id=>row(id)).join("")}${!draft[tab].length?`<small>${htmlText("sidebar.empty")}</small>`:""}</aside>`;
+}
+function refreshList(id,selector=".list-menu"){
+  cancelListDrag();
+  editRevision++;
+  $("aside").outerHTML=sidebar();
+  updateBar();
+  const focus=$(`[data-row="${id}"] ${selector}`)??$('[data-action="folder"]');
+  focus?.focus({preventScroll:true});
+  focus?.scrollIntoView({block:"nearest"});
+}
+function toggle(id,closed){
+  folderView.set(tab,id,closed,base.revision);
+}
+function listDialog(heading){
+  const d=document.createElement("dialog");
+  d.className="organize";
+  d.setAttribute("aria-label",heading);
+  d.innerHTML=`<h2>${esc(heading)}</h2>`;
+  document.body.append(d);
+  d.onclose=()=>d.remove();
+  return d;
+}
+function editFolder(f){
+  const list=Lists.view(draft,tab),d=listDialog(f?L("名前を変更","Rename"):L("フォルダを作成","New folder"));
+  d.insertAdjacentHTML("beforeend",`<form><label>${tabs[tab]} · ${L("フォルダ名","Folder name")}<input autofocus></label>
+    <p role="alert"></p><div class="row"><button type="button">${tr("dialog.cancel")}</button><button class="primary">${f?L("変更","Rename"):L("作成","Create")}</button></div></form>`);
+  const input=d.querySelector("input");
+  input.value=f?.name??"";
+  d.querySelector("button").onclick=()=>d.close();
+  d.querySelector("form").onsubmit=e=>{
+    e.preventDefault();
+    const name=input.value.trim(),error=Lists.nameError(list,name,f?.id);
+    if(error){
+      d.querySelector("p").textContent=`${tabs[tab]} · #${f?list.folders.indexOf(f)+1:list.folders.length+1} · ${tr(error)}`;
+      input.focus();return;
+    }
+    const id=f?.id??crypto.randomUUID();
+    if(f)f.name=name;
+    else list.folders.push({id,name,items:[]});
+    Lists.put(draft,tab,list);
+    d.close();refreshList(id);
+  };
+  d.showModal();input.select();
+}
+function menu(id){
+  const list=Lists.view(draft,tab),src=Lists.locate(list,id),f=src.folder?src.rows[src.index]:null;
+  const d=listDialog(f?f.name:title(draft[tab].find(x=>x.id===id),draft[tab]));
+  function option(html,run,disabled=false){
+    const b=document.createElement("button");
+    b.innerHTML=html;b.disabled=disabled;
+    b.onclick=()=>{d.close();run();};
+    d.append(b);
+  }
+  if(f){
+    option(createLabel(tab,L("ここに新規作成","Create here")),()=>tab==="chains"?addManually(tab,null,id):inputs.addTrigger(null,id),tab==="triggers"&&!draft.chains.length);
+    option(L("名前を変更","Rename"),()=>editFolder(f));
+    option(L("フォルダを削除","Delete folder"),()=>showDialog(L("フォルダのみ削除","Delete folder only"),
+      `${f.name} · ${f.items.length}\n${L("項目は削除されず、未所属の末尾に移ります。","Items will be kept and moved to the end of Unfiled.")}`,"common.delete",()=>{
+        Lists.remove(draft,tab,id);refreshList(f.items[0]);
+      }));
+  }
+  const step=(amount,side,text)=>{
+    const other=src.rows[src.index+amount];
+    option(text,()=>moveList(id,other.id??other,side),!other);
+  };
+  step(-1,"before",icon("moveUp")+L("上へ","Move up"));
+  step(1,"after",icon("moveDown")+L("下へ","Move down"));
+  if(!f){
+    d.insertAdjacentHTML("beforeend",`<strong>${L("移動先","Move to")}</strong>`);
+    for(const dest of [...list.folders,{name:loose()}]){
+      option(esc(dest.name),()=>moveList(id,dest.id,"inside"),src.parent===dest.id);
+    }
+  }
+  option(tr("dialog.cancel"),()=>{});
+  d.showModal();
+}
+function moveList(id,target,side){
+  if(!Lists.move(draft,tab,id,target,side))return;
+  const parent=Lists.locate(Lists.view(draft,tab),id).parent;
+  if(parent&&folderView.closed(tab,parent))toggle(parent,false);
+  refreshList(id);
 }
 const importButton=()=>button("import",tr("file.import"),"import","plain file-import");
 const argText = arg => arg.type === "String" ? `"${arg.value}"` : `${arg.type}: ${arg.value}`;
@@ -361,7 +472,7 @@ function chainEditor(c) {
     ${callers.length ? `<div class="pills callers"><span class="hint">${htmlText("chain.callers",{count:callers.length})}</span>
       ${callers.map(site => button(`caller:${site.caller.id}:${site.path}`,esc(callSite(site)),"Call Chain")).join("")}</div>` : ""}
     <div class="pills"><span class="hint">${htmlText("chain.triggers",{count:references.length})}</span>
-      ${button("addTrigger",tr("sidebar.addTrigger"),"plus","mini")}</div>
+      <button data-action="addTrigger" class="mini create">${createLabel("triggers",tr("sidebar.addTrigger"))}</button></div>
     ${references.length ? `<div class="pills refs">${references.map(t => button(`ref:${t.id}`,t.enabled?esc(title(t,draft.triggers)):htmlText("chain.disabled",{name:title(t,draft.triggers)}),"triggers")).join("")}</div>` : ""}`;
 }
 const fieldTitle = key=>tr(`midi.field.${key}`);
@@ -956,6 +1067,7 @@ function obsStatus() {
   if (tab === "settings" && draft) OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
 }
 function render(note) {
+  cancelListDrag();
   endDrag();
   for (const el of main.querySelectorAll(".settings details")) {
     const id = el.id || (el.matches(".midi-edit") && el.closest(".midi-device").id);
@@ -1006,6 +1118,10 @@ function navigate(page,id,path = "") {
   if (page==="settings" && id) category=id;
   tab = page;
   if (id && page!=="settings") selected[tab] = id;
+  if(id&&Object.hasOwn(selected,page)){
+    const parent=Lists.locate(Lists.view(draft,page),id).parent;
+    if(parent&&folderView.closed(page,parent))toggle(parent,false);
+  }
   expanded = path;
   render();
   if (page==="settings" && !pairView && !busy) managePair("refresh");
@@ -1206,11 +1322,15 @@ main.oninput = e => {
   }
 };
 function appendChains(result) {
-  checkRequest({...draft,chains:result.chains},format,base,OBS.intent());
+  const next={...draft,chains:[...draft.chains],list_layout:structuredClone(draft.list_layout)};
+  Lists.append(next,"chains",result.chains.slice(draft.chains.length));
+  checkRequest(next,format,base,OBS.intent());
+  const oldLayout=draft.list_layout;
   const before={chains:draft.chains,id:selected.chains,expanded,bindings,outcome,dirty,allowed:draft.settings.http.profiles.map(p=>p.allowed)};
   const nodes=[...main.childNodes];
   try {
     draft.chains=result.chains;
+    if(next.list_layout)draft.list_layout=next.list_layout;
     for(const p of draft.settings.http.profiles)if(result.revoke?.has(p.id))p.allowed=false;
     selected.chains=result.root;
     expanded="";
@@ -1220,6 +1340,7 @@ function appendChains(result) {
     updateBar();
   } catch(e) {
     draft.chains=before.chains;
+    if(oldLayout)draft.list_layout=oldLayout;else delete draft.list_layout;
     draft.settings.http.profiles.forEach((p,i)=>p.allowed=before.allowed[i]);
     selected.chains=before.id;
     ({expanded,bindings,outcome,dirty}=before);
@@ -1261,10 +1382,10 @@ function fileAction(importing) {
   picker.click();
 }
 
-function addManually(collection, target) {
+function addManually(collection, target,folder) {
   const item = collection === "chains" ? chain(crypto.randomUUID(),tr("name.chain")) : newTrigger(draft.chains,target);
   if (!item) return showDialog(tr("trigger.noTarget"),tr("trigger.prerequisite"));
-  draft[collection].push(item);
+  Lists.append(draft,collection,[item],folder);
   navigate(collection,item.id);
   const name = $('main input[type=text],main input:not([type])');
   name.focus();
@@ -1299,6 +1420,9 @@ main.onclick = e => {
   const i = Number(id), item = tab === "settings" ? null : current();
   if (["addPort","ports","connections","register","choose","manualPort","removePort","retryPort"].includes(action)) return editMidi(action,id,position);
   switch (action) {
+    case "folder":return editFolder();
+    case "menu":return menu(id);
+    case "fold":toggle(id,target.getAttribute("aria-expanded")==="true");return refreshList(id,".list-item");
     case "releaseKeys": return releaseKeys();
     case "refreshKeys": return status();
     case "import":return fileAction(true);
@@ -1337,7 +1461,7 @@ main.onclick = e => {
     case "select": return navigate(tab,id);
     case "copyTrigger": {
       const copy={...structuredClone(item),id:crypto.randomUUID(),name:tr("name.copy",{name:item.name}),enabled:false};
-      draft.triggers.push(copy);
+      Lists.append(draft,"triggers",[copy]);
       return navigate("triggers",copy.id);
     }
     case "ref": return navigate("triggers",id);
@@ -1354,7 +1478,7 @@ main.onclick = e => {
         if (sources.length) return showDialog(tr("deletion.inUse"),`${tr("deletion.references")}\n` + sources.join("\n"));
       }
       return showDialog(tr("deletion.confirm"),tr("deletion.question",{name:display(item)}),"common.delete",() => {
-        draft[tab] = draft[tab].filter(x => x !== item);
+        Lists.remove(draft,tab,item.id);
         selected[tab] = draft[tab][0]?.id;
         navigate(tab);
       });
@@ -1469,7 +1593,123 @@ function updateScroll(x,y) {
     dragging.frame = requestAnimationFrame(scrollDrag);
   }
 }
+let listDrag;
+function showListGuides(d){
+  const list=d.row.closest("aside");
+  const rows=list.querySelectorAll(d.folder?".entry.folder":".entry:not(.folder)");
+  d.row.classList.add("drag-source");
+  d.guides=new Set();
+  d.before=new Map();
+  d.after=new Map();
+  // Share a boundary between adjacent siblings. The two gaps touching
+  // the source would leave it in place, so neither gets a guide.
+  function boundary(prev,next){
+    if(prev===d.row||next===d.row)return;
+    const guide=document.createElement("span");
+    guide.className="drop-zone";
+    guide.setAttribute("aria-hidden","true");
+    // A folder ends after its visible children, just before the next
+    // heading (or Unfiled). Item groups end at their last visible row.
+    const anchor=next||(d.folder&&list.querySelector(".loose"));
+    if(!anchor)guide.classList.add("list-end");
+    (anchor||prev).append(guide);
+    d.guides.add(guide);
+    if(prev)d.after.set(prev,guide);
+    if(next)d.before.set(next,guide);
+  }
+  let prev;
+  for(const row of rows){
+    if(!d.folder&&prev&&prev.nextElementSibling!==row){
+      boundary(prev,null);
+      prev=null;
+    }
+    boundary(prev,row);
+    prev=row;
+  }
+  boundary(prev,null);
+}
+function clearListTarget(d){
+  d.zone?.classList.remove("inside");
+  d.active?.classList.remove("drop-active");
+  d.active=d.zone=null;
+}
+function cancelListDrag(focus=false){
+  const d=listDrag;
+  if(!d)return;
+  listDrag=null;
+  cancelAnimationFrame(d.frame);
+  clearListTarget(d);
+  d.row.classList.remove("drag-source");
+  for(const guide of d.guides)guide.remove();
+  if(focus)d.row.querySelector(".list-menu")?.focus({preventScroll:true});
+}
+function pointList(d){
+  clearListTarget(d);
+  if(!d.row.isConnected||d.page!==tab||d.revision!==editRevision||busy||unsupported)return;
+  const row=document.elementFromPoint(d.x,d.y)?.closest("aside[data-list] [data-row]");
+  if(!row||row.closest("aside")!==d.row.closest("aside"))return;
+  const r=row.getBoundingClientRect();
+  const side=!d.folder&&row.matches(".folder,.loose")?"inside":d.y<r.top+r.height/2?"before":"after";
+  if(!Lists.move(draft,tab,d.id,row.dataset.row,side,false))return;
+  d.zone=row;d.side=side;
+  if(side==="inside")row.classList.add("inside");
+  else{
+    d.active=d[side].get(row);
+    d.active?.classList.add("drop-active");
+  }
+}
+function scrollList(now){
+  const d=listDrag;
+  if(!d)return;
+  d.frame=0;
+  const {left,right}=d.row.closest("aside")?.getBoundingClientRect()??{};
+  const bottom=$("footer").getBoundingClientRect().top,edge=Math.min(72,bottom/3);
+  const distance=Math.min(d.y,bottom-d.y);
+  if(left==null||d.x<left||d.x>right||distance<0||distance>=edge)return;
+  const speed=(d.y<edge?-1:1)*(100+660*(1-distance/edge)**2);
+  if(atScrollLimit(speed))return;
+  window.scrollBy(0,speed*Math.min(40,now-d.last)/1000);
+  d.last=now;
+  pointList(d);
+  d.frame=requestAnimationFrame(scrollList);
+}
+document.addEventListener("dragover",e=>{
+  const d=listDrag;
+  if(!d)return;
+  e.preventDefault();
+  d.x=e.clientX;d.y=e.clientY;
+  pointList(d);
+  e.dataTransfer.dropEffect=d.zone?"move":"none";
+  if(!d.frame){d.last=performance.now();d.frame=requestAnimationFrame(scrollList);}
+});
+document.addEventListener("drop",e=>{
+  const d=listDrag;
+  if(!d)return;
+  e.preventDefault();
+  const {zone,side}=d;
+  d.x=e.clientX;d.y=e.clientY;pointList(d);
+  const ok=zone&&zone===d.zone&&side===d.side&&e.dataTransfer.getData("application/x-chainhub-list")===d.id;
+  cancelListDrag(!ok);
+  if(ok)moveList(d.id,zone.dataset.row,side);
+});
+document.addEventListener("dragend",()=>cancelListDrag(true));
+document.addEventListener("keydown",e=>{if(e.key==="Escape")cancelListDrag(true);});
+document.addEventListener("dragleave",e=>{
+  if(!e.relatedTarget&&listDrag){
+    cancelAnimationFrame(listDrag.frame);listDrag.frame=0;
+    clearListTarget(listDrag);
+  }
+});
 main.ondragstart = e => {
+  if(dragging||listDrag){e.preventDefault();return;}
+  if(e.target.closest(".list-grip")){
+    const row=e.target.closest("[data-row]");
+    listDrag={row,page:tab,revision:editRevision,id:row.dataset.row,folder:row.matches(".folder")};
+    e.dataTransfer.effectAllowed="move";
+    e.dataTransfer.setData("application/x-chainhub-list",listDrag.id);
+    showListGuides(listDrag);
+    return;
+  }
   if (!e.target.closest(".handle")) return;
   const card = e.target.closest(".card"), from = card.dataset.index;
   const levels = height(at(from)), zones = new Map();
@@ -1523,6 +1763,7 @@ document.addEventListener("drop",e => {
   if (zone && zone === active) move(from,zone.dataset.parent,Number(zone.dataset.boundary));
 });
 function resetDraft() {
+  folderView.discard();
   clearInputError();
   outcome="";
   portNames.clear();
@@ -1738,6 +1979,7 @@ async function load() {
     unsupported = false;
     unresolved="";
     saved = disk;
+    await folderView.load(saved);
     base = {generation:view.generation, revision:view.revision};
     pairView=null;pairNote="";
     appliedSettings = applied?.settings;
@@ -1867,7 +2109,8 @@ ${tr("validation.related",{triggers:joinNames(names)})}` : ""));
   const issue=()=>inputIssue(item,match ? match[4] : e.path.slice(4),e.message,names,e.detail?.code);
   const problem=issue();
   if (!problem) {
-    if (!match) navigate("settings",e.path.startsWith("obs.")?"OBS":"OSC");
+    if (match) navigate(page,owner.id,path);
+    else navigate("settings",e.path.startsWith("obs.")?"OBS":"OSC");
     return fallback();
   }
   navigate(page,match ? owner.id : e.path.startsWith("obs.") ? "OBS" : "OSC",path);
@@ -1958,8 +2201,11 @@ async function submit(retry,confirmed) {
         draft.settings.http=published.settings.http;
         ++searchNumber; ports=null; migration=false;
       }
+      if(published.list_layout)draft.list_layout=published.list_layout;
+      else delete draft.list_layout;
       saved = structuredClone(draft);
       base.revision = result.revision;
+      await folderView.saved(saved,base.revision);
       if (OBS.secret.action !== "keep") credential = OBS.secret.action === "replace" ? "set" : "unset";
       OBS.resetSecret();
     }
@@ -1985,6 +2231,12 @@ async function submit(retry,confirmed) {
   } catch (e) {
     switch (e.error) {
       case "validation":
+        if(e.path?.startsWith("list_layout")){
+          const [,page,index]=/^list_layout\.(chains|triggers)(?:\.folders\[(\d+)\])?/.exec(e.path)??[];
+          if(page)navigate(page);
+          notice(()=>`${tabs[page]??e.path} ${index!=null?"#"+(+index+1):""} · ${e.path}: ${e.message}`);
+          break;
+        }
         if(e.path?.startsWith("http")){navigate("settings","HTTP");notice(()=>HTTP.t("HTTPのURL、認証情報、送信許可、MIDI入力の自動識別を確認してください。","Check HTTP URL, credentials, permissions and automatic MIDI identification."));}
         else if (e.path?.startsWith("midi")) {navigate("settings","MIDI");notice(()=>`${e.path}：${e.message}`);}
         else if (e.path) validationError(e); else notice(()=>tr("save.inputError",{reason:e.message}));
@@ -2033,7 +2285,7 @@ $("#refresh").onclick = () => dirty || unresolved ?
   showDialog(tr("save.fetch"),tr("save.fetchWarning"),"save.fetchShort",load) : load();
 $("#discard").onclick = () => showDialog(tr("save.discard"),tr("save.discardWarning"),"common.discard",() => {
   notice();
-  resetDraft();
+  load();
 });
 function staticLabels(){
   $("nav").setAttribute("aria-label",tr("header.navigation"));
@@ -2053,7 +2305,10 @@ function applyWarning() {
   const next=(pending && !dirty ? saved : draft).settings.midi;
   const manual = m?.enabled && ["inputs","outputs"].some(k=>m[k].some(d=>d.binding.kind==="manual" &&
     (!next.enabled || !next[k].some(x=>x.id===d.id && x.binding.kind==="manual"))));
+  const usesPair=actions=>actions.some(a=>a.kind==="MIDI"&&a.message==="note_on_off"||a.kind==="Loop"&&usesPair(a.actions));
+  const extension=draft.list_layout||draft.chains.some(c=>usesPair(c.actions));
   return tr("save.stopWarning") +
+    (extension?`\n${L("フォルダ・独自の表示順・MIDI Note On → Off を含む設定は1.5.1で読み込めません。旧版へ戻す場合に備え、変更前の設定と関連ファイルを別の場所に退避してください。","ChainHub 1.5.1 cannot load folders, custom list order or MIDI Note On → Off. Keep a separate copy of the previous configuration and related files to restore that version.")}`:"")+
     (manual ? `\n${tr("save.disconnectWarning")}` : "");
 }
 function confirmApply(retry){
@@ -2156,10 +2411,10 @@ function redraw(){
   });
 }
 const inputs=inputTools({
-  icon,updateBar,notice,addManually:target=>addManually("triggers",target),
+  icon,updateBar,notice,addManually:(target,folder)=>addManually("triggers",target,folder),
   context:()=>({base,draft,target:selected.chains,appliedSettings,appliedChains,blocked:busy||unsupported||!!unresolved}),
-  insert(item){
-    draft.triggers.push(item);
+  insert(item,folder){
+    Lists.append(draft,"triggers",[item],folder);
     navigate("triggers",item.id);
     const similar=draft.triggers.filter(t=>t!==item&&t.kind===item.kind&&(
       t.kind==="OSC"?oscOverlap(t,item):t.kind==="Keyboard"?Keyboard.combination(t)===Keyboard.combination(item):
@@ -2181,7 +2436,7 @@ function oscOverlap(t,item){
     return value===other.value;
   });
 }
-const selectLayout=mount(icon,()=>busy||dragging||signInBusy||pairTask||OBS.probing()||Keyboard.capturing(),redraw);
+const selectLayout=mount(icon,()=>busy||dragging||listDrag||signInBusy||pairTask||OBS.probing()||Keyboard.capturing(),redraw);
 staticLabels();
 $("#status").textContent=tr("header.loading");
 $("#edition").textContent=tr("edition.unknown");

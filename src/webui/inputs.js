@@ -149,9 +149,11 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
   }
   // A Chain shortcut stays on the original editor until insertion succeeds.
   let sourceChain=null;
-  function addTrigger(chainId){
+  let destination;
+  function addTrigger(chainId,folder){
     const ctx=context();
     if(owner||dialog.open||!ctx.draft.chains.length)return;
+    destination=folder;
     sourceChain=chainId ? {target:chainId,draft:ctx.draft,base:ctx.base} : null;
     dialog.innerHTML=`<div class="row"><h2 id="im-title">${icon("plus")}${tr("sidebar.addTrigger")}</h2><strong class="push" data-im="timer"></strong></div>
       <p class="im-warning" data-im="warning"></p><div data-im="options">${fields(true)}</div>
@@ -181,7 +183,7 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
           if(sourceChain&&!validTriggerSource(sourceChain,ctx))return stop(null,"stale");
           if(!ctx.draft.chains.length)return;
           leave();
-          return addManually(ctx.target);
+          return addManually(ctx.target,destination);
         }
         case "detect":
           if(sourceChain&&!validTriggerSource(sourceChain,context()))return stop(s,"stale");
@@ -432,7 +434,8 @@ export function inputTools({icon,context,insert,addManually,updateBar,notice}){
         if(!edited.enabled||!device(edited)||JSON.stringify(device(edited))!==JSON.stringify(device(ctx.appliedSettings.midi)))throw Error();
       }
       const item=learned(c,ctx.draft.chains,ctx.target);
-      stop(s);insert(item);
+      const folder=s.root===dialog?destination:undefined;
+      stop(s);insert(item,folder);
     }catch{if(current(s))stop(s,"stale")}
   }
   document.addEventListener("visibilitychange",()=>{if(document.hidden)leave();watch()});
