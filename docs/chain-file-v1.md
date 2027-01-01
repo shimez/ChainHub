@@ -1,15 +1,17 @@
-# ChainHub Action Chain JSON 交換形式 v1～v3・開発中のv4
+# ChainHub Action Chain JSON 交換形式 v1～v4
 
 [English](chain-file.md) · [利用ガイド](user-guide.ja.md#37-action-chainを共有する) · [対応キー](keyboard-keys.ja.md)
 
 起点からLoop内とすべてのCall Chainの呼び出し先を調べ、次の順で形式を決めます。無関係なChainや許可設定は対象外です。
 
-1. MIDI Note On → Offがあればv4（1.6.0開発中。1.5.1は非対応）。
+1. MIDI Note On → Offがあればv4（1.6.0以降。1.5.1は非対応）。
 2. それ以外でHTTP Request、または失敗時停止がオフのOBSを含む場合はv3（1.3.0以降）。
 3. それ以外で `keyboard` を含む場合は全解除だけでもv2（1.2.0以降）。
 4. 残りはv1。未対応版や内容と版の不一致は全体を拒否します。
 
-## MIDI Note On → Off（v4・開発中）
+フォルダ、表示順、開閉状態は共有対象外で、形式版に影響しません。取り込む起点と呼び出し先には新しいIDを発行し、未所属の末尾に追加します。出力先とHTTP接続先を割り当て直し、許可を確認してください。保存・適用まで実行設定は変わりません。
+
+## MIDI Note On → Off（v4）
 
 v3の7キーと既存の出力・プロファイル再割当規則を継承し、HTTPなしでも `http_profiles: []` が必要です。分類情報は含めません。`kind: midi`、`message: note_on_off`、`output`、既存の値源による `channel`（1～16）、`note`（0～127）、`velocity`（1～127）、固定整数 `hold_ms`（0～86,400,000）が必須です。Off Velocityは0固定で保存しません。取り込み後も1つのActionです。
 
@@ -51,12 +53,12 @@ HTTPとOBSの `stop_on_failure` は省略時true、出力時はオフの場合�
 
 ## 外側のオブジェクト
 
-UTF-8のJSONオブジェクトを1件だけ格納します。出力はBOMなし、入力は先頭のUTF-8 BOMを1個だけ許容します。拡張子によらず内容で識別します。キーと列挙値は大文字・小文字を区別します。以下の6キーは共通で必須です。v3は `http_profiles` を加えた7キーです。
+UTF-8のJSONオブジェクトを1件だけ格納します。出力はBOMなし、入力は先頭のUTF-8 BOMを1個だけ許容します。拡張子によらず内容で識別します。キーと列挙値は大文字・小文字を区別します。以下の6キーは共通で必須です。v3・v4は `http_profiles` を加えた7キーです。
 
 |キー|型・意味|
 |---|---|
 |`format`|文字列 `chainhub.action-chains`|
-|`format_version`|整数トークン `1`、`2` または `3`。`1.0` や文字列は不可|
+|`format_version`|整数トークン `1`、`2`、`3` または `4`。`1.0` や文字列は不可|
 |`product_version`|作成製品の版を表す文字列。ピリオドで区切ったASCII数字3組、各1～10桁、単独の0を除き先頭ゼロ不可。形式の互換判定には使わない|
 |`root_chain_id`|起点のChain ID。配列の先頭かどうかで判定しない|
 |`chains`|1～128件。各要素は `id`、`name`、`retrigger`（`ignore` または `restart`）、`actions`（実行順の配列、空も可）|
@@ -97,11 +99,12 @@ IDはファイル内だけで有効な小文字ハイフン付きUUID（8-4-4-4-
 
 `output` が `{"mode":"default"}` のときは受け手の既定に従います。`{"mode":"device","output_id":"00000000-0000-4000-8000-000000000003"}` は枠を参照します。同じ元登録は1枠にまとめます。受け手が枠ごとに登録済み出力か既定を選びます。名前での自動照合はありません。既定が必要なら受け手に既定登録が必要です。
 
-全メッセージの `channel` はVでInt32の1～16。次のキーもAction直下のVで、Int32の0～127（`bend` のみ−8192～8191）です。Note Onの送信時はvelocity 0も許容します。
+全メッセージの `channel` はVでInt32の1～16。表のキーはAction直下に置きます。`hold_ms` を除いてVで、通常はInt32の0～127です。`bend` は−8192～8191、`note_on_off` の `velocity` は1～127です。通常の `note_on` はvelocity 0も許容します。
 
 |`message`|キー|
 |---|---|
 |`note_on`|`note`, `velocity`|
+|`note_on_off`（v4）|`note`, `velocity`, `hold_ms`（固定整数、0～86,400,000）|
 |`note_off`|`note`, `release_velocity`|
 |`control_change`|`controller`, `value`|
 |`program_change`|`program`|

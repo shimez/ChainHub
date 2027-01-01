@@ -25,7 +25,9 @@ If the runtime is missing or outdated, ChainHub may fail to start.
 
 Windows MIDI Services Tools are required only for managing virtual MIDI ports. You do not need them for normal use.
 
-The prebuilt 1.5.1 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
+The prebuilt 1.6.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
+
+Before saving folders, a custom list order or MIDI Note On → Off, exit ChainHub and back up `%LOCALAPPDATA%\ChainHub` privately. Version 1.5.1 cannot load settings that use these features.
 
 ## 2. Launch ChainHub
 
@@ -51,7 +53,7 @@ The following instructions assume that English is selected.
 Let's create an Action Chain that waits for 15 seconds without requiring any external devices or applications.
 
 1. Open the **Action Chains** tab.
-2. Click **Add Action Chain**.
+2. Click **+ Chain** above the list.
 3. Name the chain `Pause`.
 4. Click **Add Action** and select **Wait**.
 5. Enter `15000` as the wait time.
@@ -65,7 +67,7 @@ You can also combine multiple actions in a single Action Chain.
 
 Configure a keyboard shortcut to start your Action Chain.
 
-1. Select the target in **Action Chains** and click **Add Trigger** at the bottom of the editor. You can also use **Triggers → Add Trigger**.
+1. Select the target in **Action Chains** and click **Add Trigger** at the bottom of the editor. You can also use **Triggers → + Trigger**.
 2. Check **Include keyboard (up to 60 seconds)** and click **Start Detection**. Input to other apps can be observed. Avoid typing sensitive information.
 3. Wait for detection to start, press and release Ctrl + Shift + F8, select the combination and click **Use This Input**.
 4. Once normal input resumes, check the key, modifiers, enabled state and target. To enter the combination yourself, choose **Add Trigger → Manual Setup**, switch the type to Keyboard, select the keys and enable the trigger.
@@ -165,10 +167,10 @@ This is how ChainHub lets you combine several actions and execute them from a si
 Save a sequence as a file to keep for later, reuse on another PC or send to someone else. If someone sent you a file, start at step 2.
 
 1. In **Action Chains**, select a chain and choose **Export** to the left of the trash icon. Check the names, OSC destinations and arguments, then confirm the download. The file includes unsaved edits and all chains called through Call Chain, even inside loops.
-2. In **Action Chains**, choose **Import** below the list and open the `.chainhub.json` file. Reassign individual MIDI outputs, confirm OSC overrides and review OBS actions and input arguments. For keyboard actions, review the keys and current permission and tick the acknowledgment box.
+2. In **Action Chains**, choose **Import** above the list and open the `.chainhub.json` file. Reassign individual MIDI outputs, confirm OSC overrides and review OBS actions and input arguments. For keyboard actions, review the keys and current permission and tick the acknowledgment box.
 3. Choose **Add**. The copies are independent and unsaved. Duplicate names get a number such as `(2)`. Set up a Trigger if needed, then choose **Save and apply**.
 
-Exports omit triggers, device registrations, connection settings, credentials and permissions. HTTP Request or OBS with Stop chain on failure off requires v3 (1.3.0 or later). Otherwise, a Keyboard action requires v2 (1.2.0 or later); the rest use v1. Called chains count too.
+Exports omit folders, display order, triggers, device registrations, connection settings, credentials and permissions. ChainHub checks the entire chain, including loops and called chains. MIDI Note On → Off requires v4 (1.6.0 or later). Otherwise, HTTP Request or OBS with Stop chain on failure off requires v3 (1.3.0 or later), Keyboard actions require v2 (1.2.0 or later), and the rest use v1.
 
 ### Send a key to the active app
 

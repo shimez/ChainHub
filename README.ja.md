@@ -2,7 +2,7 @@
 
 # ChainHub
 
-![Version: 1.5.1](https://img.shields.io/badge/Version-1.5.1-0969da)
+![Version: 1.6.0](https://img.shields.io/badge/Version-1.6.0-0969da)
 ![Platform: Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0969da)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1a7f37)](LICENSE)
 ![Language: Rust](https://img.shields.io/badge/Language-Rust-a44200)
@@ -18,6 +18,14 @@ ChainHubはWindowsの通知領域に常駐する軽量なオープンソース�
 「何をするか」を **Action Chain** にまとめ、「いつ実行するか」を **Trigger** で決めます。同じ手順をMIDIパッドとキーボードのどちらからでも呼び出せます。
 
 ![OSC・Keyboard・MIDI入力からTriggerを経てAction Chainを起動。出力はOSC・OBS・Keyboard・HTTP・MIDI。MIDI転送は別経路](docs/assets/flow-ja.svg)
+
+## 1.6.0の変更点
+
+- Action ChainsとTriggersを別々のフォルダで整理できます。移動には **⋯** メニューかドラッグを使います。表示順を変えてもTriggerの判定順や実行順は変わりません。分類だけの変更でも、適用時に実行中のChainが停止する場合があります。
+- MIDI Actionで **Note On → Off** を選び、保持時間をミリ秒で指定できます。停止時にはノートの解除を試みますが、機器の消音は保証できません。
+- 一覧でAction数を、編集画面でIgnore／Restartを確認できます。
+
+**保存前に設定をバックアップしてください。** フォルダ、独自の表示順、Note On → Offを含む設定は1.5.1で読み込めません。[一覧の整理と復元手順](docs/user-guide.ja.md#folders)
 
 ## 主な特徴
 
@@ -41,7 +49,7 @@ ChainHubはWindowsの通知領域に常駐する軽量なオープンソース�
 
 ## WebUI
 
-同じPCのブラウザーで、日本語または英語を選んで設定できます。
+同じPCのブラウザーで、日本語または英語を選んで設定できます。以下は旧版の画面例です。1.6.0では一覧の操作ボタンが各一覧の上部にあります。
 
 **Action Chains** — 操作を追加して順番を調整します。例では250 ms待ってからOSCを送ります。画面下部の **Triggerを追加** で、このChainを実行するTriggerを作成できます。
 
@@ -85,7 +93,7 @@ ChainHub 1.5.0の開発版（Full）で、WebUIを開かずにローカルOSCだ
 ## ドキュメント
 
 - [はじめに（Quick Start）](distribution/Quick-Start.ja.md) · [利用ガイド](docs/user-guide.ja.md)
-- [キーボード出力の対応キー](docs/keyboard-keys.ja.md) · [Action ChainのJSON交換形式 v1・v2・v3](docs/chain-file-v1.md)
+- [キーボード出力の対応キー](docs/keyboard-keys.ja.md) · [Action ChainのJSON交換形式 v1～v4](docs/chain-file-v1.md)
 - [変更履歴](CHANGELOG.md)
 
 ## ソースコードからのビルド

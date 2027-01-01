@@ -29,7 +29,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 - Windows 11 (64-bit, x64)
 - Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.5.1 executable is unsigned. Verify where it came from before running it.
+See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.6.0 executable is unsigned. Verify where it came from before running it. Some illustrations show earlier versions.
 
 Before launching ChainHub, download and install the required runtime:
 
@@ -116,7 +116,7 @@ The system tray menu uses English labels.
 
 ### 2.3 Creating an Action Chain and a Trigger
 
-1. Select **Action Chains → Add Action Chain** to create the sequence you want to run.
+1. Select **Action Chains → + Chain** to create the sequence you want to run.
 2. Click **Add Action** to add the required actions in order.
 3. Click **Add Trigger** next to **Linked Triggers** at the bottom of the editor to configure the input type and conditions.
 4. Check the condition, enabled state and target.
@@ -125,7 +125,7 @@ The system tray menu uses English labels.
 
 See the [Quick Start](../distribution/Quick-Start.md) for a chain that waits 15 seconds without using external devices and a VRChat jump example.
 
-In **Triggers → Add Trigger**, choose **Manual Setup** or detection. Select the input type and optional MIDI port first. The default covers OSC and MIDI. Click **Start Detection**, perform the action and choose from up to 16 candidates. **Detect Again** clears the candidates and retains the scope. Exit first to change the scope.
+In **Triggers → + Trigger**, choose **Manual Setup** or detection. Select the input type and optional MIDI port first. The default covers OSC and MIDI. Click **Start Detection**, perform the action and choose from up to 16 candidates. **Detect Again** clears the candidates and retains the scope. Exit first to change the scope.
 
 ![Detection scope and manual setup](assets/1.5.0/add-en.png)
 
@@ -159,6 +159,25 @@ Monitoring increases CPU usage. Click **End** when done. Monitoring stops after 
 Confirm that **Saved and applied** is displayed before testing your configuration. The saved configuration and the configuration currently in use may differ. See section 10 for the meaning of each status and how to resolve problems.
 
 ## 3. Action Chains
+
+<a id="folders"></a>
+
+### Organize your lists
+
+The list counts each top-level action once, including a Loop with several actions inside it. Check **Ignore** or **Restart** in the editor.
+
+1. In **Action Chains** or **Triggers**, choose **+ Folder** above the list. Each list has its own folders, one level deep. Use a unique name of 1–64 characters after trimming spaces.
+2. Open **⋯** beside a folder to add a Chain or Trigger directly, rename the folder or delete it. Deleting a folder moves its contents to the end of **Unfiled** in order. Items in a folder are indented.
+3. Open **⋯ → Move to folder** beside an item to choose a folder or **Unfiled**. Use **Move up** or **Move down** to reorder rows. Click outside the menu or press Esc to close it.
+4. To drag an item, use its left handle. Drop at the solid line to insert it, or on a highlighted folder heading to append it. When dragging a **folder**, point at an expanded heading to insert before it or at its last child to insert after it. For an empty or collapsed folder, use the upper or lower half of the heading.
+
+Collapsing a folder keeps the selection and unsaved edits in the editor. ChainHub saves the open or closed state separately for this Windows user. Organizing items does not change enabled states, trigger matching order, call targets or execution order. **Save and apply** commits membership and order. Even a folder-only change can stop running chains. Finish important runs first.
+
+#### Returning to 1.5.1
+
+1. Before saving new features, exit ChainHub and privately copy the entire `%LOCALAPPDATA%\ChainHub` folder. Record the file names and checksums. A shared chain file cannot restore all settings.
+2. Configuration schema version 1 is unchanged, but 1.5.1 cannot load settings with Note On → Off, folders (even empty ones) or a custom unfiled order. Back up the newer settings separately. Do not overwrite a rejected file or remove fields by hand.
+3. With both versions closed, restore the previous backup under the same Windows account. Verify the files, open 1.5.1 and check destinations and permissions. Later edits remain in the newer copy only.
 
 ### 3.1 Action Types
 
@@ -252,9 +271,7 @@ Stopping a chain does not undo OSC or MIDI messages that have already been sent 
 
 Export an Action Chain to a `.chainhub.json` file to keep a copy, reuse it on another PC or share it with someone else. Import a file you receive and adapt it to your setup.
 
-**Export.** Select the starting chain in **Action Chains**. Choose the up arrow (**Export**) just left of the trash icon. **Import** is below **Add Action Chain**.
-
-![Fade selected, with Import below the list and Export in the editor](assets/1.1.0/buttons-en.png)
+**Export.** Select the starting chain in **Action Chains**. Choose the up arrow (**Export**) just left of the trash icon. **Import** is above the list. Imported chains and their dependencies go to the end of **Unfiled**. Folder membership, display order and collapsed state are not shared.
 
 Check the root and total count, then choose **Export** to download. This includes unsaved edits. ChainHub follows every Call Chain, including calls inside Loops. A shared target appears once, with all calls preserved. Chains that call the selected chain are excluded.
 
@@ -282,7 +299,7 @@ In [this example](examples/show.chainhub.json), `Opening` calls `Lights` at two 
 
 **Compatibility.** Both editions read the same files. Switching editions under the same Windows account requires no import. After the Trial time limit you can still edit and share chains, but new starts from triggers remain restricted.
 
-Including loops and called chains, HTTP Request or OBS with Stop chain on failure off requires v3 (1.3.0 or later). Otherwise use v2 for Keyboard actions (1.2.0 or later) and v1 for the rest. See [JSON formats and examples](chain-file.md).
+ChainHub chooses the lowest required format across the root, loops and called chains. **Note On → Off** requires v4 (1.6.0 or later). Otherwise, HTTP Request or OBS with Stop chain on failure off requires v3 (1.3.0 or later), Keyboard actions require v2 (1.2.0 or later), and the rest use v1. See [JSON formats and examples](chain-file.md).
 
 **If the file is rejected**, no chains are added. Use a ChainHub export, not `config.json`. For a broken reference, unsupported version or incomplete download, ask for a fresh export. For files over 512 KiB, export a smaller starting chain. Shorten names if numbering makes them too long. If communication fails, check that ChainHub is running and retry.
 
@@ -292,7 +309,7 @@ If Export or a change to key labels has no effect just after leaving Settings, w
 
 ### 4.1 Registering a Hotkey
 
-1. Select the target in **Action Chains**, then open **Triggers → Add Trigger**.
+1. Select the target in **Action Chains**, then open **Triggers → + Trigger**.
 2. Check **Include keyboard (up to 60 seconds)** and click **Start Detection**. Input to other apps can be observed. Avoid typing sensitive information.
 3. Wait for detection to start, press and release Ctrl + Shift + F8, select the combination and click **Use This Input**.
 4. Once normal input resumes, check the key, modifiers, enabled state and target. To enter the combination yourself, choose **Add Trigger → Manual Setup**, switch the type to Keyboard, select the keys and enable the trigger.
@@ -365,7 +382,7 @@ Key Down on a main key held by an earlier Key Down updates its modifiers and own
 
 **Recovery.** Up to six main keys can be held across chains, including temporary presses. A shared modifier stays down until its last key is released and can affect other typing. Avoid pressing the same physical keys. Use **Emergency key release** under Settings → Keyboard without saving, or **Release All Keys** in the tray. To stop further actions, use **Stop All Chains**. If release is unconfirmed, release physical keys, check the status and retry. Forced termination cannot guarantee release. At Trial expiry, holds from completed chains are released; running chains continue and release remaining keys when they finish.
 
-**Sharing and rollback.** Files with Keyboard actions use v2 or v3. Import leaves keyboard output permission unchanged. Check the actions before adding triggers, especially if output is already on.
+**Sharing and rollback.** Files with Keyboard actions use v2, v3 or v4. Import leaves keyboard output permission unchanged. Check the actions before adding triggers, especially if output is already on.
 
 Version 1.1.1 and earlier cannot load settings with output enabled or any Keyboard action. Before the first such save, ChainHub backs up the previous configuration. Exit ChainHub, keep a separate copy of `%LOCALAPPDATA%\ChainHub`, then copy the appropriate `config.pre-keyboard.<revision>.bak` to `config.json` in that folder before starting the older version. Later edits will be absent. Older versions may reject `ui-preferences.json` with a layout choice. Set it aside and select the language again.
 
@@ -501,9 +518,17 @@ Input arguments have the Int32 type. The first argument for every message is the
 | Channel Pressure | Pressure | — |
 | Pitch Bend | -8192 to 8191 | — |
 
-Except for Pitch Bend, the second and third arguments range from 0 to 127. MIDI actions use the same message types and fields.
+Except for Pitch Bend, the second and third arguments range from 0 to 127. MIDI actions also offer a send-only option, **Note On → Off**.
 
 A Note On with velocity 0 is matched as a Note Off by triggers. Pass Through, however, retains the received message format, and an explicitly configured Note On action sends the specified format.
+
+#### Hold a MIDI note
+
+In a MIDI action, choose **Message → Note On → Off** and select the default or a specific output. Try Channel 1, Note 60, Velocity 90 and **Hold Time** 500 ms. Channel (1–16), Note (0–127) and On Velocity (1–127) accept fixed or mapped values. Type a fixed whole number from 0 to 86,400,000 ms for Hold Time. The default of 0 adds no wait. Off Velocity is always 0.
+
+Timing starts when the local Note On send succeeds. ChainHub sends Note Off on the same channel and note. Queuing can extend the interval. Other chains and forwarding continue during the hold and can interfere if they use the same note and channel. The next action waits for a successful Note Off. A failed or unknown send result stops the entire calling sequence.
+
+**Ignore** keeps the original hold. **Restart** or a stop command cuts the affected hold short. After a confirmed Note On, ChainHub attempts release while the original output connection is valid. Reapplying settings, switching configurations or exiting leaves only a limited time to do so. ChainHub never carries the release over to a new connection. Local success cannot guarantee reception, sound or silence. Trial limits new runs after 60 minutes; accepted holds and releases, forwarding and editing continue.
 
 ### 6.5 MIDI Pass Through
 

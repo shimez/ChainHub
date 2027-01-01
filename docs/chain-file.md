@@ -1,16 +1,18 @@
-# ChainHub Action Chain JSON v1–v3 and v4 (in development)
+# ChainHub Action Chain JSON v1–v4
 
 [日本語](chain-file-v1.md) · [User Guide](user-guide.md) · [Key list](keyboard-keys.md)
 
-A `.chainhub.json` file contains one root chain and all chains it calls, including calls inside loops. Choose integer `format_version` **4** for any MIDI Note On → Off (in development for 1.6.0; unsupported in 1.5.1). Otherwise use **3** for any HTTP Request or OBS action with Stop chain on failure off (requires 1.3.0 or later), **2** for any `keyboard` action, even `release_all` alone (requires 1.2.0 or later), and **1** for the rest. Unknown versions, mismatches and invalid actions reject the entire file.
+A `.chainhub.json` file contains one root chain and all chains it calls, including calls inside loops. Choose integer `format_version` **4** for any MIDI Note On → Off (requires 1.6.0 or later; unsupported in 1.5.1). Otherwise use **3** for any HTTP Request or OBS action with Stop chain on failure off (requires 1.3.0 or later), **2** for any `keyboard` action, even `release_all` alone (requires 1.2.0 or later), and **1** for the rest. Unknown versions, mismatches and invalid actions reject the entire file.
 
-## MIDI Note On → Off (v4, in development)
+Folders, display order and collapsed state are omitted and never raise the format version. Imported roots and dependencies appear at the end of Unfiled. Reassign outputs and HTTP destinations and review permissions. Running settings stay unchanged until Save and apply.
+
+## MIDI Note On → Off (v4)
 
 Use the same seven fields and reassignment rules as v3. Include `http_profiles: []` without HTTP. Omit folder data. This single action requires `kind: midi`, `message: note_on_off`, `output`, existing value sources for `channel` (1–16), `note` (0–127) and `velocity` (1–127), and a fixed integer `hold_ms` (0–86,400,000). Off velocity is always zero and has no wire field.
 
 Validation covers pairs in dependencies, loops, mixtures with Keyboard, HTTP and OBS, declarations above or below the required version, missing, extra or duplicate fields, output reassignment and remapping calls.
 
-The UTF-8 object has six common fields: `format` (`chainhub.action-chains`), `format_version`, `product_version` (a three-part version string), `root_chain_id`, `chains` and `midi_outputs`. The product version does not select the format. Each chain has `id`, `name`, `retrigger` (`ignore` or `restart`) and ordered `actions`. MIDI output slots have `id` and `name`. IDs are unique lowercase, hyphenated, nonzero UUIDs. Import assigns fresh IDs and reconnects calls inside the imported group. Triggers, output permission, key labels and credentials are never transferred. Version 3 requires a seventh field, `http_profiles`.
+The UTF-8 object has six common fields: `format` (`chainhub.action-chains`), `format_version`, `product_version` (a three-part version string), `root_chain_id`, `chains` and `midi_outputs`. The product version does not select the format. Each chain has `id`, `name`, `retrigger` (`ignore` or `restart`) and ordered `actions`. MIDI output slots have `id` and `name`. IDs are unique lowercase, hyphenated, nonzero UUIDs. Import assigns fresh IDs and reconnects calls inside the imported group. Triggers, output permission, key labels and credentials are never transferred. Versions 3 and 4 require a seventh field, `http_profiles`.
 
 ## HTTP Request and failure handling (v3)
 
@@ -30,7 +32,7 @@ Required fields for `kind: http_request`:
 
 HTTP and OBS default to `stop_on_failure` true. Export writes the field only for `false`. Safety checks still apply. Review paths, headers and values before sharing. Except for public catalog literals such as `command=volume`, fixed strings excluded from sharing use `{"rebind":"text"}`. Local files use `{"rebind":"local_file"}`. The recipient supplies replacements. Suspected secrets are rejected.
 
-## Keyboard actions (v2 and v3)
+## Keyboard actions (v2–v4)
 
 Set `kind` to `keyboard` and `message` to one of the following. Include exactly the additional fields shown, as fixed integers.
 
@@ -95,11 +97,12 @@ Each object has `kind` plus the fields below. V denotes a value object. Fields a
 
 `output` is `{"mode":"default"}` for the recipient’s default or `{"mode":"device","output_id":"00000000-0000-4000-8000-000000000003"}` for a slot. Reuse one slot per original registration. Assign each slot to a registered output or the default during import. Names are not matched automatically. A default must be configured if used.
 
-`channel` is an Int32 V from 1 to 16. Message fields are also top-level Int32 V objects, 0–127 except `bend` (−8192 to 8191). Note On may send velocity 0.
+`channel` is an Int32 V from 1 to 16. All fields below belong directly on the action. Except for `hold_ms`, they are Int32 V objects, normally 0–127. The range for `bend` is −8192 to 8191. `note_on_off` requires `velocity` 1–127. Ordinary `note_on` can send velocity 0.
 
 | `message` | Fields |
 |---|---|
 | `note_on` | `note`, `velocity` |
+| `note_on_off` (v4) | `note`, `velocity`, `hold_ms` (fixed integer, 0–86,400,000) |
 | `note_off` | `note`, `release_velocity` |
 | `control_change` | `controller`, `value` |
 | `program_change` | `program` |

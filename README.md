@@ -2,7 +2,7 @@
 
 # ChainHub
 
-![Version: 1.5.1](https://img.shields.io/badge/Version-1.5.1-0969da)
+![Version: 1.6.0](https://img.shields.io/badge/Version-1.6.0-0969da)
 ![Platform: Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0969da)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1a7f37)](LICENSE)
 ![Language: Rust](https://img.shields.io/badge/Language-Rust-a44200)
@@ -18,6 +18,14 @@ ChainHub is a lightweight, open-source macro tool for the Windows system tray. U
 An **Action Chain** defines what happens. A **Trigger** determines when it runs. You can start the same sequence from both a MIDI pad and a keyboard shortcut.
 
 ![OSC, Keyboard and MIDI inputs trigger an Action Chain with OSC, OBS, Keyboard, HTTP and MIDI outputs. MIDI forwarding runs independently.](docs/assets/flow.svg)
+
+## What's new in 1.6.0
+
+- Organize Action Chains and Triggers in separate folders. Use **⋯** or drag a row to move it. Display order does not affect trigger matching or execution order. Applying even a folder-only change can stop running chains.
+- Choose **Note On → Off** in a MIDI action and set the hold time in milliseconds. ChainHub attempts to release the note on stop, but the device may still sound.
+- Check action counts in the list and Ignore or Restart in the editor.
+
+**Back up your settings first.** Version 1.5.1 cannot load settings saved with folders, custom list order or Note On → Off. [Organizing lists and restoring a backup](docs/user-guide.md#folders)
 
 ## Key features
 
@@ -41,7 +49,7 @@ Available actions depend on your apps and devices. [Keyboard output](docs/user-g
 
 ## WebUI
 
-Open the editor in a browser on the same PC and choose English or Japanese.
+Open the editor in a browser on the same PC and choose English or Japanese. The examples below show earlier versions. In 1.6.0, the list controls are above the rows.
 
 **Action Chains** — Add and reorder actions. Here, Fade waits 250 ms before sending an OSC message. Click **Add Trigger** at the bottom of the editor to create a trigger that runs this chain.
 
@@ -85,7 +93,7 @@ These are median end readings from six 30-second runs on one PC. The median chan
 ## Documentation
 
 - [Quick Start](distribution/Quick-Start.md) · [User Guide](docs/user-guide.md)
-- [Keyboard output: supported keys](docs/keyboard-keys.md) · [Action Chain JSON formats v1, v2 and v3](docs/chain-file.md)
+- [Keyboard output: supported keys](docs/keyboard-keys.md) · [Action Chain JSON formats v1–v4](docs/chain-file.md)
 - [Changelog](CHANGELOG.md)
 
 ## Building from Source

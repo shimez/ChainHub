@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.0 — Unreleased / 公開日未定
+
+- Organize Action Chains and Triggers in separate folders. Use the ⋯ menu or drag items to change their display order without changing execution order. / Action ChainsとTriggersをそれぞれフォルダで整理できます。⋯メニューやドラッグで表示順を変えても、実行順は変わりません。
+- Choose Note On → Off in a MIDI action to send both messages and set the hold time in milliseconds. Sharing a chain that uses this action requires JSON v4. / MIDI ActionのNote On → Offで両メッセージを送り、保持時間をミリ秒で指定できます。このActionを含むChainの共有にはJSON v4を使います。
+- The Action Chains list now shows the action count without the Ignore/Restart label. Check or change that setting in the editor. / Action Chains一覧ではAction数を表示し、Ignore／Restartの表示を省きました。設定の確認・変更は編集画面で行えます。
+
 ## 1.5.1 — 2026-12-30
 
 - Added the ability to open the WebUI by double-clicking the system tray icon. / タスクトレイアイコンのダブルクリックでWebUIを開けるようにしました。
