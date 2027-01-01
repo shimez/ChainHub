@@ -146,8 +146,10 @@ mod tests {
     use serde_json::json;
     #[test]
     fn layout_partition_and_execution() {
-        let mut c = RawConfig::default();
-        c.chains = vec![Chain::new("A".into()), Chain::new("A".into())];
+        let mut c = RawConfig {
+            chains: vec![Chain::new("A".into()), Chain::new("A".into())],
+            ..Default::default()
+        };
         let a = c.chains[0].id;
         let b = c.chains[1].id;
         c.triggers = vec![

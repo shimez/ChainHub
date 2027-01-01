@@ -261,20 +261,22 @@ async fn pair_switch_boundary() {
     fs::write(dir.join("config.json"), serde_json::to_vec(&raw).unwrap()).unwrap();
     m.prepare(&dir, None, None).unwrap();
     assert!(m.activate(None));
-    let (s, _) =
-        m.h.wake
-            .wait_timeout_while(m.h.state.lock().unwrap(), Duration::from_secs(2), |s| {
-                s.output(output).is_none()
-            })
-            .unwrap();
-    let stamp = s.output(output).unwrap();
-    let pick = ports::Pick {
-        key: s.regs[0].key.clone(),
-        epoch: s.inventory.lane(Output).discovery,
-        ble_epoch: 0,
-        expires: Instant::now(),
+    let (stamp, pick) = {
+        let (s, _) =
+            m.h.wake
+                .wait_timeout_while(m.h.state.lock().unwrap(), Duration::from_secs(2), |s| {
+                    s.output(output).is_none()
+                })
+                .unwrap();
+        let stamp = s.output(output).unwrap();
+        let pick = ports::Pick {
+            key: s.regs[0].key.clone(),
+            epoch: s.inventory.lane(Output).discovery,
+            ble_epoch: 0,
+            expires: Instant::now(),
+        };
+        (stamp, pick)
     };
-    drop(s);
     m.prepare(&dir, None, None).unwrap();
     m.next
         .lock()
