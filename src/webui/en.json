@@ -1293,7 +1293,6 @@
   "settings.summary": "OSC received: {received} (invalid: {invalid})\n{obs}\nLog: {log} · Dropped: {dropped}\nConfiguration generation: {generation}",
   "sidebar.addChain": "Add Action Chain",
   "sidebar.addTrigger": "Add Trigger",
-  "sidebar.chainSummary": "{actions} · {mode}",
   "sidebar.disabled": "Disabled",
   "sidebar.empty": "None registered",
   "sidebar.enabled": "Enabled",

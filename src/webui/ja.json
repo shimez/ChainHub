@@ -1293,7 +1293,6 @@
   "settings.summary": "OSC受信：{received}（不正：{invalid}）\n{obs}\nログ：{log}・欠落 {dropped} 件\n設定世代：{generation}",
   "sidebar.addChain": "Action Chainを追加",
   "sidebar.addTrigger": "Triggerを追加",
-  "sidebar.chainSummary": "{actions} · {mode}",
   "sidebar.disabled": "無効",
   "sidebar.empty": "未登録",
   "sidebar.enabled": "有効",
