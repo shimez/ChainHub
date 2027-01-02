@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.6.1 — Unreleased / 公開日未定
+## 1.6.1 — 2027-01-02 ([BOOTH](https://shimez.booth.pm/items/9451683))
 
 - Empty lists now point to the buttons for creating a chain or trigger and importing chains. / 一覧が空のとき、ChainやTriggerの作成、Chainのインポートに使うボタンを案内します。
 - Search by chain or folder name when choosing a target for a trigger or Call Chain, including inside loops. / Triggerの実行先とCall Chainの呼び出し先を、Chain名やフォルダ名で検索できます。Loop内でも使えます。
