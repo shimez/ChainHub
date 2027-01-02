@@ -1,5 +1,73 @@
 # ChainHub Phase 5 技術設計・調査結果
 
+## 1.7.0 技術設計・静的調査追補
+
+v0.2.24 Approved（2027年1月2日）。[工程A正式判断](1.7.0-a-acceptance.md)（J1～J7：A案、J8：修正A案）を反映。基準 b169ab9f5c022ebff64b7e40d77c9ac3cc19afd0。行番号は同版のsrc/以下。現行の根拠と承認済み設計を区別する。未実装・未計測。
+
+### T170-1｜データと移行（S170-1・4）
+
+現行 config/mod.rs:205–249,395–446,550–639 はRawConfigの単一triggers、全体の削除参照検査と条件重複判定。config/json.rs:618–695 はSchema 1と必須triggers、Keyboard有無を判定。config/layout.rs:10–135 はchains/triggers別のfolders・unfiledを管理。webui/api/folders.rs:10–26 の折り畳みID・etagは別の表示状態。表示順を実行順に転用しない。
+
+J1の保存形（抜粋、他の必須キー省略）：
+
+```json
+{"schema_version":2,"trigger_sets":[
+  {"id":"00000000-0000-0000-0000-000000000000","name":"Default","triggers":[]},
+  {"id":"bce14c89-9a13-48a2-970d-08a07ca14bb0","name":"Live","triggers":[],"layout":{"folders":[],"unfiled":[]}}
+]}
+```
+
+1. SetIdは別型UUID。Set空間のnilのみDefault、他は新規v4。配列順を表示順とし、Defaultの欠落・位置違い・名前違い、重複ID、v2の旧triggers／list_layout.triggers混在、未知・重複キー、null、非objectを拒否。名前は前後ECMAScript trim、Unicodeスカラー1～64、制御・不正サロゲート禁止。ASCII英字の大小を無視して全Set一意、他は正規化せず完全一致（J1）。受信時は非正規な前後空白を拒否。表示はテキスト化。
+2. v1は既存の厳格検査後、順序・UUID・有効状態・値・参照を変えず全Triggerとlist_layout.triggersをDefaultへ移す。list_layout.chains、共通機器・秘密・許可を維持。旧形式に新Actionは不可。内部は一つの検証済み表現に統一し、単一Defaultかつ新Actionなしはv1保存を維持（既にv2ならv2を維持）。v1入力原本のrevisionを基準に競合判定。壊れたv2を空Defaultにしない。
+3. Trigger UUIDは全Setで一意。フォルダは種別と所属の範囲で検証、他Setの項目混入・重複・欠落を拒否。複製はSet・Trigger・フォルダIDを新規生成し旧新表でitems/unfiledを再構成、共通Chain・デバイス参照は維持。折り畳みは既存トリガーフォルダID群を全Setから抽出し、古いタブのrevision/etag検査を維持。複製時の折り畳みは新規扱い。条件重複・ホットキー競合はSet内、Chain削除・機器参照・入力型候補・Callの到達性は全Setで検査。未使用・無効行も参照検査。エラーはSet ID・項目ID・Actionパスで編集先に誘導。
+4. midi/winrt/managed/v6.rs:179–206,281、同v6/model.rs:245–305、store.rs:91–163以降の識別情報解決・検証・退避保護・競合検査を再利用。初回v2書込前に保護された専用退避領域に同一保護の専用退避名（旧revision含む）で旧バイトを新規作成し再読・権限照合。既存同名は完全一致時だけ再利用。既存移行用退避と区別。候補を再解析、現行の競合・置換経路で保存。退避失敗・競合なら置換しない。保存成功後の適用失敗は保存済みrevisionと実際の稼働世代を分離して再取得・再適用へ。旧版復帰は終了後に新原本を別保全し同じ利用者環境で照合済み旧原本を戻す。新編集は旧版へ合流しない。外部書込競合窓やDPAPIの移植性は保証しない。
+5. config/key_output.rs:14–45のhttp_v1／midi_v6能力に直交するtrigger_sets_v1を要求。旧クライアントにv2の部分投影・上書きを許さず更新誘導。webui/api.rs:225の2 MiB要求上限を維持し、送信包絡込みで事前検査。上限超過・確保失敗で一部だけ採用しない。既存大容量原本を変換だけで書込不能にしないよう境界往復をCで確認し、超過時は原本維持・判断待ち。
+6. config/http.rs:265–327はHTTP到達元Chain、Trigger、入力経路を許可に結び付ける。v1相当は旧ダイジェストを維持。複数Setまたは新Action使用時は到達元の所属IDと切替可能な経路も対象とする。保守的に全SetのID・有効条件・切替Actionを含む呼出グラフと起動経路を追加し、関連変更時は再許可。無関係な表示名・並べ替えや実行時の選択値は追加しない。許可を自動生成しない。既存Keyboard出力確認・HTTP秘密編集・MIDI登録照合を迂回しない。
+
+### T170-2｜切替と設定適用の分離（S170-2・3）
+
+core.rs:632,792–917,1024–1107の全体適用は準備、世代検査、Keyboardのbefore_switch、受信再bind、MIDI activate_with、release_before_switch、HTTP失効等を伴う。通常切替に流用すると継続要件に反する。一方でEngineは共通Chainを参照し、入口がChainIdを渡す構造。照合表の選択だけを変えれば実行状態を維持できる見込み。
+
+```text
+明示保存・適用／再適用 → 全Set検証・索引準備 → 既存の適用境界・解放 → 新世代を公開
+                                                           ↓ ID維持／Default
+手動・削除復帰 → 認証済み有界要求 ┐
+Engine.step → Change Trigger Set ┴→ Core単一書込 → 使用slot公開 → 応答／advance
+                                                    ↓ 一入力一読
+OSC受信 / MIDI callback / Keyboard hook → 世代・slot固定 → 当該Set照合
+                                               ├ MIDI転送判定 → 既存出力FIFO
+                                               └ 受付・Trial → request_from → Ignore/Restart
+既存runs / frame / deadlines / 保持台帳 / 未完了要求 ─────────────→ 継続・通常解除
+```
+
+適用世代ごとに不変のID→slotと索引を事前生成。Coreのみが使用ID・単調な切替連番を更新。入力用には一つのAtomicU64（上位32bitは適用ごとに更新する局所世代タグ、下位32bitはslot、0世代は閉鎖）をSeqCstで公開。既存generation・接続世代・Learn epochと別に照合。範囲外・桁溢れは再利用せず準備段階で拒否。全体適用で旧受付を閉じ、新しい表とタグの一致後に受付再開。旧Ticket等は既存世代規則で失効。非使用Setのための余分な入力記録・起動は行わない。新規常駐スレッド・定期処理は追加しない。通常切替の線形化点は単一store。A→B→Aでも同一世代の表は不変。入力側に文字列検索・ロック待ち・Set別スレッド・定期起床を追加しない。
+
+手動は既存の認証・同一オリジン保護下のPOST（対象UUID、期待適用世代、期待切替連番）。Coreの既存待機集合に有界キューを足し、各周回最大1件、終了・明示停止・適用境界を先に処理。ActionはEngineのstep内から同じ同期関数を呼ぶ。相互に割り込まず実際の処理順で確定。手動の古い期待値は競合、満杯・適用中・監視不能・終了中は拒否。準備中の旧世代Actionは旧表で完結可能。無効ID・世代不一致は公開前に失敗。同一IDは連番不変で成功。応答消失は結果不明として再取得、盲目的な再送禁止。連番・ID・世代の組は一貫したスナップショットで返す。
+
+webui/app.js:2219–2254,2282,2481–2579のstatusNumber、base、draft、保存競合を維持。タブ別編集ID・編集revisionと実行時連番を分離。状態取得に使用ID・連番を添付し、可視かつ複数Setの間だけ既存非同期基盤で変更待ち（最新値に集約、有限期限・切断解除・同一タブ1要求・総数制限、復帰時再照会）。古い応答は破棄。世代差・未解決なら操作を止め、ローカル編集を保護して再取得へ。未保存確認後は保存と適用の両成功・対象存続・連番再照合後のみ手動POST。中間の別切替を上書きしない。削除確認にも同じ期待値を使用。Default切替と削除の保存は別取引。後者の失敗で前者を自動取消ししない。
+
+適用済み一覧とdraftの差がある間、ヘッダーの使用中名称は適用済み側から解決し、削除予定IDが再選択されても架空のDefault表示にしない。保存要求に削除確認時の使用状態を添え、送信前に再選択を検出したら再確認。準備中にActionが切り替えた場合は全体適用の確定時点のIDで引き直し、消滅ならDefault、結果を応答で明示する。全体適用時のID変化も連番に含め、手動確認から適用完了までに別の実行時切替があれば後続POSTを保留。通常切替でdisk revisionや編集revisionを進めない。
+
+### T170-3｜入力経路とAction（S170-3・4）
+
+|経路・現行根拠|必要な変更と維持する責務|
+|---|---|
+|OSC core.rs:937–980,1197、config/mod.rs:681|アプリ受信時のslotでアドレス索引を選びDispatchに固定。分割走査・seenによる同根重複除去・順序を維持。|
+|MIDI midi/winrt.rs:419–450、managed/v6/runtime.rs:725以降、midi/router.rs:49–107,187–223|callback入口でSlotにタグ付き選択を併記。所有者経路で伝搬し、Routerのキーにslotを追加。root表・ビット集合とキューは共有、元の各Set内の列挙順を保つためローカルroot番号→ChainId表をSet別に持ち、イベントにslotを記録。幅は最大の単一Setで確保。Filteredはその入力での有効一致なら起動拒否時も抑止。Off/Full・転送先・接続・解放台帳・FIFOを維持。|
+|Keyboard keyboard/state.rs:14–41,85以降、worker.rs:230以降、keyboard.rs:147–173|全適用Setの有効キーの和で既存監視要否を決定。和集合のheld・scan・修飾状態は共有、照合はhook入口slotの疎な表のみ。Ticketにslotを保持し同じ表でID照合。既押下・反復・自製入力・セッション境界とcapture抑止を維持。切替で再登録せず、全件無効時は既存の一時取得を除き監視停止。未一致キーの記録なし。|
+|inputs.rs:30–33,199,528以降、trial.rs:4–66、engine.rs:533–555|Learn／Monitorの抑止・観測とSet選択は独立。Learn中の再生なし、観測のための全Set照合なし。Trialは実際の新規受付時に判定し、保持回収時計も変更しない。|
+|engine.rs:702–733,820,1029–1080、engine/pair.rs|Action列挙に固定SetIdを追加。公開成功後だけadvance、失敗時は既存の異常終了・所有解除経路。frames・親・iteration・入力は維持。切替自体は入力を生成しない。既存Call閉路検出・Loop上限・ステップごとの停止確認を使い、状態通知・ログを有界化。Stop Otherは発行rootを除き、トレイ停止は全対象。|
+
+### T170-4｜共有・参照保護
+
+config/json/chain_file.rs:91–118,204–307とportable.rs:115,217、webui/chain-file.js:85,137の最小形式選択・依存回収・割当を拡張。旧v1～4は従来条件のまま。Loop内・同梱Call先を含め新Actionがあればv5必須。ローカルのSet UUID・名前・Trigger・秘密を共有せず初出順の一時slot（Set 1等）を一意に発行、同一参照を集約。取込時は既存割当画面で各slotに登録済みIDを明示選択、Defaultも自動割当しない。未使用・重複・未定義slot、不正形式、512 KiB超過は拒否。新Chain IDの再割当後に全参照・許可・循環・編集revisionを再検査し、一括でdraftに追加。取消・失効時は無変更。保存前に再検査。旧形式で表せない場合は書出を拒否し、Actionを落とさない。
+
+### T170-7～9｜表示層（S170-7～9）
+
+- 7：webui/app.js:107–232のopenChainPicker、Lists.chainChoices・ancestorsを再利用。位置計算とTab閉鎖を中央モーダルとフォーカス循環に置換。選択中は多重確定禁止。同一値は変更なし。変更はapi("config")前後で生存、draft、owner、Set、Loopパス、editRevision、format/revision/generation、候補存在・祖先を再照合。成功時だけ一度inputを発火し再描画後に対応欄へ復帰。取消時はAbortControllerと応答無視。背景からの変更は不可。
+- 8：webui/app.js:2052–2115のshowUpdateとAboutの日英文言・装飾だけを対象とし、checking/error/current/previousの優先順、available時だけのバッジ・リンク、重複防止とunconfirmedの再起動案内を維持。update.privacy長文の詳細移管先は日英README等の更新確認節。通信側に変更なし。
+- 9：webui/app.js:1524–1527は新種別でmidiActionを再生成しNote等を失う。代入前の旧種別を保持し、webui/config.js:93–108の生成結果へS170-9の共通値オブジェクトを移す。Offはrelease_velocity、On系はvelocity。古いhold_msと不要キーを消し、新規追加の生成関数は変更しない。app.js:524,558,612の範囲検査・変換・encode/decodeを通す。新規依存なし。
+
 ## 1.6.1 技術設計・追補
 
 v0.2.23 Approved（2027年1月2日）。未実装。基準 aa3e1793a6c957a4adff74c9a3960e03e3057896。既存v0.2.22 Approved本文を保持。調査箇所は工程A報告参照。 [工程A正式判断](1.6.1-a-acceptance.md)を適用する。
