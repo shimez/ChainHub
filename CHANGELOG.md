@@ -1,6 +1,14 @@
 # Changelog
 
-## 1.6.0 — Unreleased / 公開日未定
+## 1.6.1 — Unreleased / 公開日未定
+
+- Empty lists now point to the buttons for creating a chain or trigger and importing chains. / 一覧が空のとき、ChainやTriggerの作成、Chainのインポートに使うボタンを案内します。
+- Search by chain or folder name when choosing a target for a trigger or Call Chain, including inside loops. / Triggerの実行先とCall Chainの呼び出し先を、Chain名やフォルダ名で検索できます。Loop内でも使えます。
+- The creation and folder buttons above Action Chains and Triggers now line up when you switch tabs. / Action ChainsとTriggersで一覧上部の作成ボタンとフォルダボタンの位置を揃えました。
+- MIDI actions list Note On → Off immediately after Note Off and explain the hold time and what happens if you stop the chain. / MIDI ActionでNote Offの次にNote On → Offを配置し、保持時間とChain停止時の動作の説明を整理しました。
+- ChainHub checks GitHub for updates when you open the WebUI or select Check now in About. A dot on About signals an update. Open About for release notes and the BOOTH download page. / WebUIを開いたときとAboutの「今すぐ確認」でGitHubに接続します。更新があるとAboutに丸印が付き、変更内容とBOOTHの配布ページを開けます。
+
+## 1.6.0 — 2027-01-02 ([BOOTH](https://shimez.booth.pm/items/9451683))
 
 - Organize Action Chains and Triggers in separate folders. Use the ⋯ menu or drag items to change their display order without changing execution order. / Action ChainsとTriggersをそれぞれフォルダで整理できます。⋯メニューやドラッグで表示順を変えても、実行順は変わりません。
 - Choose Note On → Off in a MIDI action to send both messages and set the hold time in milliseconds. Sharing a chain that uses this action requires JSON v4. / MIDI ActionのNote On → Offで両メッセージを送り、保持時間をミリ秒で指定できます。このActionを含むChainの共有にはJSON v4を使います。

@@ -2,7 +2,7 @@
 
 # ChainHub
 
-![Version: 1.6.0](https://img.shields.io/badge/Version-1.6.0-0969da)
+![Version: 1.6.1](https://img.shields.io/badge/Version-1.6.1-0969da)
 ![Platform: Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0969da)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1a7f37)](LICENSE)
 ![Language: Rust](https://img.shields.io/badge/Language-Rust-a44200)
@@ -18,6 +18,13 @@ ChainHub is a lightweight, open-source macro tool for the Windows system tray. U
 An **Action Chain** defines what happens. A **Trigger** determines when it runs. You can start the same sequence from both a MIDI pad and a keyboard shortcut.
 
 ![OSC, Keyboard and MIDI inputs trigger an Action Chain with OSC, OBS, Keyboard, HTTP and MIDI outputs. MIDI forwarding runs independently.](docs/assets/flow.svg)
+
+## What's new in 1.6.1
+
+- When the list is empty, use **+ Chain** or **Import** above it to add a chain. The creation and folder buttons line up across Action Chains and Triggers.
+- Search by chain or folder name when choosing a target for a trigger or Call Chain.
+- In MIDI actions, **Note On → Off** appears immediately after **Note Off**. The editor explains the hold time and what happens if you stop the chain.
+- ChainHub connects to GitHub to check for updates when you open the WebUI or select **Check now** in About. A dot on About indicates an available update. Open About to read the release notes and get the new version from BOOTH. ChainHub does not check on a schedule or download or install updates automatically.
 
 ## What's new in 1.6.0
 
@@ -49,7 +56,7 @@ Available actions depend on your apps and devices. [Keyboard output](docs/user-g
 
 ## WebUI
 
-Open the editor in a browser on the same PC and choose English or Japanese. The examples below show earlier versions. In 1.6.0, the list controls are above the rows.
+Open the editor in a browser on the same PC and choose English or Japanese. The examples below show earlier versions. The list controls now appear above the rows.
 
 **Action Chains** — Add and reorder actions. Here, Fade waits 250 ms before sending an OSC message. Click **Add Trigger** at the bottom of the editor to create a trigger that runs this chain.
 

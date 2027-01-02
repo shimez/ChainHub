@@ -25,11 +25,13 @@ If the runtime is missing or outdated, ChainHub may fail to start.
 
 Windows MIDI Services Tools are required only for managing virtual MIDI ports. You do not need them for normal use.
 
-The prebuilt 1.6.0 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
+The prebuilt 1.6.1 executable (`chainhub.exe`) is unsigned. Verify where it came from before running it.
 
 Before saving folders, a custom list order or MIDI Note On → Off, exit ChainHub and back up `%LOCALAPPDATA%\ChainHub` privately. Version 1.5.1 cannot load settings that use these features.
 
 ## 2. Launch ChainHub
+
+ChainHub connects to GitHub to check for updates when you open the WebUI or select **Check now** in About. A dot on About indicates an available update. Open About to read the release notes and get the new version from BOOTH. ChainHub does not check on a schedule or download or install updates automatically.
 
 1. If you built ChainHub yourself, open the output folder for your edition. If you have a prebuilt ZIP, extract the entire archive and open the resulting folder.
 2. Double-click `chainhub.exe`.

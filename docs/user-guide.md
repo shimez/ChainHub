@@ -29,7 +29,7 @@ If you are new to ChainHub, start with the [Quick Start](../distribution/Quick-S
 - Windows 11 (64-bit, x64)
 - Microsoft Visual C++ Redistributable v14 (latest version, x64)
 
-See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.6.0 executable is unsigned. Verify where it came from before running it. Some illustrations show earlier versions.
+See the [project overview](../README.md) to build ChainHub yourself or get a prebuilt copy. The prebuilt 1.6.1 executable is unsigned. Verify where it came from before running it. Some illustrations show earlier versions.
 
 Before launching ChainHub, download and install the required runtime:
 
@@ -102,6 +102,14 @@ Settings contains the following categories.
 
 Your edits are retained when switching between categories or tabs.
 
+#### Checking for updates in About
+
+ChainHub connects to GitHub at `raw.githubusercontent.com` to check the latest public version when you open the WebUI or select **Check now** in About. Starting ChainHub alone does not trigger a check. You can keep editing during the check.
+
+A dot appears on About only when an update is available. Open About to read the [release notes](https://github.com/shimez/ChainHub/blob/main/CHANGELOG.md) and get the new version from [BOOTH](https://shimez.booth.pm/items/9451683). ChainHub does not check on a schedule or download or install updates automatically.
+
+If you see **Check failed**, check your connection and try again. **Previous result** refers to the time shown. If your installed version is newer, you do not need to downgrade.
+
 ### 2.2 Switching Languages
 
 Select Japanese (日本語) or English using the globe icon in the upper-right corner of the WebUI. If no preference has been set, ChainHub uses the browser's preferred language: Japanese when it is Japanese, and English otherwise.
@@ -115,6 +123,8 @@ The system tray menu uses English labels.
 *Choosing the display language*
 
 ### 2.3 Creating an Action Chain and a Trigger
+
+If you have no chains yet, use **+ Chain** or **Import** above the Action Chains list. You need at least one chain to create a trigger, even if you already have folders.
 
 1. Select **Action Chains → + Chain** to create the sequence you want to run.
 2. Click **Add Action** to add the required actions in order.
@@ -134,6 +144,16 @@ Detection pauses new starts from all triggers. Running chains and MIDI passthrou
 The chain editor opens the same dialog. You can target a chain you haven't saved yet. Cancel before adding the trigger to return to the editor with your changes intact.
 
 Both methods create an enabled trigger named **New Trigger** targeting the selected chain. Check the condition and target before **Save and apply**.
+
+<a id="chain-target"></a>
+
+#### Choosing a target for a trigger or Call Chain
+
+Open the target list and click a chain. You can filter by typing part of a name. A matching folder shows all its chains. Use the numbers next to identical names to tell them apart. This also works for Call Chain inside a loop.
+
+Use ↑/↓ and Enter to select. In the search box, Enter selects the first available match. Pressing Enter to confirm text in an IME does not select a chain.
+
+Press Esc or Tab, or click outside the list to cancel. Clearing the search keeps the current target. To change it, choose another chain directly, then click **Save and apply**.
 
 #### Follow an input to its outputs in Monitor
 
@@ -233,6 +253,8 @@ The repeat count ranges from 1 to 10,000. Loops can be nested up to eight levels
 ### 3.4 Call Chain
 
 Call Chain calls another Action Chain. Use it to reuse a sequence across multiple chains.
+
+You can search by chain or folder name when [choosing the target](#chain-target).
 
 ```text
 Chain A
@@ -518,7 +540,7 @@ Input arguments have the Int32 type. The first argument for every message is the
 | Channel Pressure | Pressure | — |
 | Pitch Bend | -8192 to 8191 | — |
 
-Except for Pitch Bend, the second and third arguments range from 0 to 127. MIDI actions also offer a send-only option, **Note On → Off**.
+Except for Pitch Bend, the second and third arguments range from 0 to 127. In MIDI actions, the send-only option **Note On → Off** appears immediately after **Note Off**. The editor explains the hold time. Expand the notes to see what happens if you stop the chain.
 
 A Note On with velocity 0 is matched as a Note Off by triggers. Pass Through, however, retains the received message format, and an explicitly configured Note On action sends the specified format.
 

@@ -2,7 +2,7 @@
 
 # ChainHub
 
-![Version: 1.6.0](https://img.shields.io/badge/Version-1.6.0-0969da)
+![Version: 1.6.1](https://img.shields.io/badge/Version-1.6.1-0969da)
 ![Platform: Windows 11 x64](https://img.shields.io/badge/Platform-Windows%2011%20x64-0969da)
 [![License: MIT](https://img.shields.io/badge/License-MIT-1a7f37)](LICENSE)
 ![Language: Rust](https://img.shields.io/badge/Language-Rust-a44200)
@@ -18,6 +18,13 @@ ChainHubはWindowsの通知領域に常駐する軽量なオープンソース�
 「何をするか」を **Action Chain** にまとめ、「いつ実行するか」を **Trigger** で決めます。同じ手順をMIDIパッドとキーボードのどちらからでも呼び出せます。
 
 ![OSC・Keyboard・MIDI入力からTriggerを経てAction Chainを起動。出力はOSC・OBS・Keyboard・HTTP・MIDI。MIDI転送は別経路](docs/assets/flow-ja.svg)
+
+## 1.6.1の変更点
+
+- 一覧が空のときは上部の **＋ Chain** で作成するか、**インポート** で既存のChainを追加します。Action ChainsとTriggersで作成ボタンとフォルダボタンの位置を揃えました。
+- Triggerの実行先とCall Chainの呼び出し先を、Chain名やフォルダ名で検索できます。
+- MIDI Actionでは **Note Off** のすぐ下に **Note On → Off** があります。保持時間と停止時の動作を編集画面で確認できます。
+- WebUIを開いたときと、Aboutで **今すぐ確認** を押したときに、GitHubに接続して更新を確認します。更新があるとAboutに丸印が付きます。Aboutから変更内容を確認し、BOOTHで新しい版を入手できます。定期確認や自動ダウンロード、自動インストールは行いません。
 
 ## 1.6.0の変更点
 
@@ -49,7 +56,7 @@ ChainHubはWindowsの通知領域に常駐する軽量なオープンソース�
 
 ## WebUI
 
-同じPCのブラウザーで、日本語または英語を選んで設定できます。以下は旧版の画面例です。1.6.0では一覧の操作ボタンが各一覧の上部にあります。
+同じPCのブラウザーで、日本語または英語を選んで設定できます。以下は旧版の画面例です。現在の操作ボタンは各一覧の上部にあります。
 
 **Action Chains** — 操作を追加して順番を調整します。例では250 ms待ってからOSCを送ります。画面下部の **Triggerを追加** で、このChainを実行するTriggerを作成できます。
 
