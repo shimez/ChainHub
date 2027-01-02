@@ -88,26 +88,163 @@ function callReferences() {
 function callSite({caller,path}) {
   return `${title(caller,draft.chains)} · Action ${position(path)}`;
 }
-function callEditor(action, references) {
-  // Walk incoming edges once: every ancestor would close a cycle.
-  const excluded = new Set([selected.chains]);
-  for (const id of excluded) {
-    for (const {caller} of references.get(id) || []) excluded.add(caller.id);
+const cycleSuffix=()=>L(""," ")+tr("chain.cycle");
+function chainField(obj,references,id=bindings.push({obj,key:"target"})-1){
+  const call=!!references, label=call?tr("chain.called"):"Action Chain";
+  const excluded=call?Lists.ancestors(selected.chains,references):new Set();
+  const target=draft.chains.find(c=>c.id===obj.target&&(!call||c.id!==selected.chains));
+  const name=target?title(target,draft.chains)+(excluded.has(target.id)?cycleSuffix():""):
+    tr(obj.target?"chain.invalidTarget":"chain.choose");
+  const hint=call?`<p class="hint">${htmlText(draft.chains.some(c=>!excluded.has(c.id))?"chain.passArguments":"chain.noTargets")}</p>`:"";
+  const link=target?button(`target:${target.id}`,tr(call?"chain.editTarget":"trigger.chooseTarget"),"chains",call?"mini":"plain"):"";
+  return `<div class="chain-field"><label>${esc(label)}<button type="button" class="chain-target" data-action="chooseChain" data-key="target" data-field="${id}"
+    value="${esc(obj.target||"")}" aria-label="${esc(label)}" aria-describedby="chain-value-${id}" aria-haspopup="dialog" aria-expanded="false">
+    <span id="chain-value-${id}">${esc(name)}</span>${icon("down")}</button></label>${hint}`+
+    (call?link:`<div class="pills">${link}</div>`)+"</div>";
+}
+
+let closeChainPicker;
+function openChainPicker(anchor){
+  if(closeChainPicker)return closeChainPicker(true);
+  if(busy||unsupported||unresolved||!anchor.isConnected)return;
+  const original=draft, version=base, owner=current(), page=tab, revision=editRevision;
+  const path=anchor.closest(".card")?.dataset.index;
+  const obj=bindings[anchor.dataset.field].obj;
+  const source=page==="chains"?owner.id:undefined;
+  const exclusions=()=>source?Lists.ancestors(source,callReferences()):new Set();
+  const filter=Lists.chainChoices(draft,display,source,exclusions());
+  const folded=new Set(), controller=new AbortController(), {signal}=controller;
+  const panel=document.createElement("div");
+  panel.id="chain-picker";
+  panel.className="list-popup";
+  panel.setAttribute("role","dialog");
+  panel.setAttribute("aria-label",anchor.getAttribute("aria-label"));
+  panel.innerHTML=`<input type="search" autocomplete="off"><div class="chain-options"></div>`;
+  const search=panel.firstElementChild, options=panel.lastElementChild;
+  search.placeholder=tr("chain.search");
+  search.setAttribute("aria-label",search.placeholder);
+  document.body.append(panel);
+  anchor.setAttribute("aria-controls",panel.id);
+  anchor.ariaExpanded="true";
+  const close=closeChainPicker=(restore=false)=>{
+    if(signal.aborted)return;
+    controller.abort();
+    panel.remove();
+    closeChainPicker=null;
+    anchor.removeAttribute("aria-controls");
+    anchor.ariaExpanded="false";
+    if(restore)anchor.focus({preventScroll:true});
+  };
+  function positionPanel(){
+    const r=anchor.getBoundingClientRect(), width=document.documentElement.clientWidth;
+    const bottom=Math.min(innerHeight,$("footer").getBoundingClientRect().top);
+    const below=bottom-r.bottom, above=r.top;
+    const up=below<380&&above>below;
+    panel.style.width=`${Math.min(Math.max(300,r.width),width-16)}px`;
+    panel.style.left=`${Math.max(8,Math.min(r.left,width-panel.offsetWidth-8))}px`;
+    // In a short viewport overlap the anchor before covering the fixed footer.
+    panel.style.maxHeight=`${Math.min(bottom-16,Math.max(155,(up?above:below)-13))}px`;
+    panel.style.top=`${Math.max(8,Math.min(bottom-panel.offsetHeight-8,up?r.top-panel.offsetHeight-5:r.bottom+5))}px`;
   }
-  const options = draft.chains.filter(c => c.id !== selected.chains).map(c => {
-    const cycle = excluded.has(c.id);
-    return [c.id,title(c,draft.chains)+(cycle ? tr("chain.cycle") : ""),cycle];
-  });
-  const hint = options.some(([, ,disabled]) => !disabled) ?
-    tr("chain.passArguments") :
-    tr("chain.noTargets");
-  // Keep an invalid reference in the draft without displaying the first valid target.
-  const selfReference = action.target === selected.chains;
-  if (selfReference) options.unshift(["",tr("chain.invalidTarget")]);
-  else if (!action.target) options.unshift(["",tr("chain.choose")]);
-  return field(action,"target",tr("chain.called"),options) +
-    `<p class="hint">${hint}</p>` +
-    (action.target && !selfReference ? button(`target:${action.target}`,tr("chain.editTarget"),"chains","mini") : "");
+  function row(text,icons=""){
+    const b=document.createElement("button");
+    b.type="button";
+    b.innerHTML=icons+"<span></span>";
+    b.lastElementChild.textContent=text;
+    options.append(b);
+    return b;
+  }
+  function draw(){
+    options.replaceChildren();
+    const groups=filter(search.value);
+    for(const group of groups){
+      if(group.id){
+        const open=!folded.has(group.id);
+        const b=row(group.name,icon(open?"down":"right")+folderIcon(open));
+        b.className="group";
+        b.ariaExpanded=String(open);
+        b.onclick=()=>{
+          if(open)folded.add(group.id);else folded.delete(group.id);
+          const i=[...options.querySelectorAll(".group")].indexOf(b);
+          draw();
+          options.querySelectorAll(".group")[i].focus();
+        };
+        if(!open)continue;
+      }else if(group.heading){
+        const heading=document.createElement("small");
+        heading.textContent=loose();
+        options.append(heading);
+      }
+      for(const item of group.rows){
+        const b=row(item.label+(item.disabled?cycleSuffix():""));
+        b.dataset.chain=item.id;
+        if(group.id)b.className="child";
+        b.disabled=item.disabled;
+        if(item.id===obj.target){
+          b.setAttribute("aria-current","true");
+          b.insertAdjacentHTML("beforeend",icon("check"));
+        }
+        b.onclick=()=>choose(item.id);
+      }
+    }
+    if(!groups.length)options.innerHTML=`<p role="status">${htmlText("chain.noMatch")}</p>`;
+    positionPanel();
+  }
+  function active(){
+    return !signal.aborted&&anchor.isConnected&&!busy&&!unsupported&&!unresolved&&
+      draft===original&&base===version&&revision===editRevision&&page===tab&&current()===owner&&
+      (path?path.split(".").reduce((node,i)=>node?.actions?.[i],owner):owner)===obj;
+  }
+  async function choose(id){
+    if(!active())return close();
+    if(panel.ariaBusy==="true")return;
+    if(obj.target===id)return close(true);
+    panel.ariaBusy="true";
+    search.readOnly=true;
+    // Only a change needs a fresh disk revision. Never replace the live draft.
+    let view;
+    try{view=await api("config");}
+    catch(e){
+      if(active())notice(()=>tr("load.failed",{reason:e.message}));
+      close(true);
+      return;
+    }
+    if(!active())return close();
+    if(!view.config||view.format!==format||view.revision!==version.revision||view.generation!==version.generation){
+      close(true);
+      unresolved="save.conflict";
+      notice(()=>tr("save.noOverwrite",{refreshHint}));
+      updateBar();
+      return;
+    }
+    if(!draft.chains.some(c=>c.id===id)||exclusions().has(id))return close(true);
+    close();
+    anchor.value=id;
+    anchor.dispatchEvent(new Event("input",{bubbles:true}));
+  }
+  search.oninput=()=>{folded.clear();draw();options.scrollTop=0;};
+  panel.onkeydown=e=>{
+    if(e.isComposing||e.keyCode===229)return;
+    if(e.key==="Tab")return close(true);
+    if(e.key==="Escape"){e.preventDefault();return close(true);}
+    if(panel.ariaBusy==="true")return;
+    if(e.key==="Enter"&&e.target===search){
+      e.preventDefault();
+      options.querySelector("[data-chain]:enabled")?.click();
+    }
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      e.preventDefault();
+      const nodes=[search,...options.querySelectorAll("button:enabled")];
+      nodes[(nodes.indexOf(e.target)+(e.key==="ArrowDown"?1:-1)+nodes.length)%nodes.length].focus();
+    }
+  };
+  const outside=e=>{if(!panel.contains(e.target)&&!anchor.contains(e.target))close();};
+  document.addEventListener("pointerdown",outside,{signal,capture:true});
+  document.addEventListener("focusin",outside,{signal});
+  window.addEventListener("scroll",()=>close(),{signal});
+  window.addEventListener("resize",positionPanel,{signal});
+  draw();
+  search.focus({preventScroll:true});
 }
 function button(action, text, symbol, cls = "", disabled = false) {
   return `<button data-action="${action}" class="${cls}" ${disabled ? "disabled" : ""}>${symbol ? icon(symbol) : ""}${text}</button>`;
@@ -134,6 +271,7 @@ function field(obj, key, label, options, compact = false, number = "") {
   return `<label>${compact ? "" : label}${control}</label>`;
 }
 function updateBar(note) {
+  if(busy||unsupported||unresolved)closeChainPicker?.();
   dirty = OBS.secret.action !== "keep" || JSON.stringify(saved) !== JSON.stringify(draft);
   const message = dirty ? tr("save.dirty") : pending ? tr("save.pending") : tr("save.clean");
   if (dirty && ["save.applied","save.success"].includes(outcome)) outcome="";
@@ -514,7 +652,7 @@ function details(a, references, path) {
       ${button(`add:${path}`,tr("loop.addAction"),"plus","add")}
       <p class="hint">${icon("loop")} ${htmlText("loop.end",{path:position(path)})}</p></div>`;
   }
-  if (a.kind === "Call Chain") return callEditor(a,references);
+  if (a.kind === "Call Chain") return chainField(a,references);
   if (a.kind === "Wait") return valueGrid(a,parent);
   if (a.kind !== "OSC") return `<p>${htmlText("action.stopWarning")}</p>`;
   return `<div class="osc-address">${field(a,"address","OSC Address")}
@@ -617,16 +755,13 @@ function keyboardTrigger(t){
     <div class="osc-hint">${htmlText("keyboard.noArguments")}</div>`;
 }
 function triggerEditor(t) {
-  const targets = draft.chains.map(c => [c.id,title(c,draft.chains)]);
-  if (!t.target) targets.unshift(["",tr("chain.choose")]);
   return `<div class="row"><h2>${icon(t.kind)}${htmlText("trigger.edit")}</h2><span class="push"></span>${tool("copyTrigger",tr("trigger.duplicate"),"duplicate")}${tool("delete",tr("trigger.delete"),"trash")}</div>
     ${field(t,"enabled",tr("trigger.enabled"))}${field(t,"name",tr("trigger.name"))}
     ${field(t,"kind",tr("trigger.type"),["OSC","MIDI","Keyboard"])}
     ${t.kind==="Keyboard" ? keyboardTrigger(t) : t.kind==="MIDI" ? midiTrigger(t) : `
     <div class="fields identity">${field(t,"address","OSC Address")}${field(t,"mode",tr("trigger.matchMode"),["Exact Match","Address Only"])}</div>
     ${t.mode === "Exact Match" ? argumentsEditor(t,true) : `<p class="hint">${htmlText("trigger.addressHint")}</p>`}`}
-    <h3 class="rule">${htmlText("trigger.target")}</h3>${field(t,"target","Action Chain",targets)}
-    <div class="pills">${t.target ? button(`target:${t.target}`,tr("trigger.chooseTarget"),"chains","plain") : ""}</div>`;
+    <h3 class="rule">${htmlText("trigger.target")}</h3>${chainField(t)}`;
 }
 let ports = null;
 const selections = new Map();
@@ -1158,6 +1293,7 @@ function obsStatus() {
   if (tab === "settings" && draft) OBS.refresh(draft.settings.obs,saved.settings.obs,appliedSettings?.obs,credential,activeCredential,runtime,base);
 }
 function render(note) {
+  closeChainPicker?.();
   closeListMenu?.();
   cancelListDrag();
   endDrag();
@@ -1396,7 +1532,14 @@ main.oninput = e => {
     } else OBS.changed(at(card.dataset.index),obj,key);
   }
   if (key === "type") obj.value = ({Int32:"1",Float32:"1.0",String:"",Bool:"True"})[obj.type];
-  if (e.target.tagName === "SELECT" || e.target.type === "checkbox") {
+  if(e.target.matches(".chain-target")){
+    // Keep the other controls (including pending input and text selection) live.
+    const id=e.target.dataset.field;
+    e.target.closest(".chain-field").outerHTML=chainField(obj,card?callReferences():null,id);
+    if(card)card.querySelector(".detail").textContent=summary(obj);
+    updateBar();
+    $(`[data-field="${id}"]`).focus({preventScroll:true});
+  } else if (e.target.tagName === "SELECT" || e.target.type === "checkbox") {
     const id = e.target.dataset.field;
     render();
     $(`[data-field="${id}"]`)?.focus({preventScroll:true});
@@ -1488,6 +1631,7 @@ main.onclick = e => {
   const target = e.target.closest("[data-action]");
   if (!target) return;
   const [action,id,position] = target.dataset.action.split(":");
+  if(action==="chooseChain")return openChainPicker(target);
   if(action.startsWith("http")){
     const h=draft.settings.http,p=h.profiles[id];
     if(action==="httpSettings")return navigate("settings","HTTP");
@@ -2468,6 +2612,7 @@ function translateTree(live,translated){
   translated.childNodes.forEach((child,i)=>{if(nodes[i])translateTree(nodes[i],child);});
 }
 function redraw(){
+  closeChainPicker?.();
   const anchor=[...main.querySelectorAll(".card,.settings h3,.midi-device")].find(n=>{
     const r=n.getBoundingClientRect();
     return r.bottom>0&&r.top<innerHeight;

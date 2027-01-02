@@ -76,7 +76,7 @@ test("first preferred language only, including invalid tags",()=>{
 });
 test("dictionary parity, plain text, substitution and fallback",()=>{
   const {ja,en}=languages;
-  assert.equal(Object.keys(ja).length,1524);
+  assert.equal(Object.keys(ja).length,1526);
   for(const key of ["midi.pair.timing","midi.pair.next","midi.pair.shared"])assert.ok(key in ja);
   assert.ok(!("empty.goChains" in ja));
   for(const key of ["im.keysLeft","im.copied","im.copyFailed"])assert.ok(!(key in ja));

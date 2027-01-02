@@ -3,6 +3,34 @@ export const folders=(draft,key)=>draft?.list_layout?.[key]?.folders??[];
 export function view(draft,key){
   return draft.list_layout?.[key]??{folders:[],unfiled:draft[key].map(x=>x.id)};
 }
+// Incoming Call edges include calls inside Loops. The source itself is omitted
+// from the picker; its other ancestors stay visible with a warning.
+export function ancestors(source,references){
+  const ids=new Set([source]);
+  for(const id of ids)for(const {caller} of references.get(id)??[])ids.add(caller.id);
+  return ids;
+}
+export function chainChoices(draft,display,source,excluded=new Set()){
+  const list=view(draft,"chains"), counts=new Map(), items=new Map();
+  draft.chains.forEach((chain,i)=>{
+    const name=display(chain);
+    counts.set(name,(counts.get(name)??0)+1);
+    if(chain.id!==source)items.set(chain.id,{id:chain.id,name,number:i+1,disabled:excluded.has(chain.id)});
+  });
+  for(const item of items.values()){
+    item.label=counts.get(item.name)>1?`#${item.number} · ${item.name}`:item.name;
+    item.search=item.name.toLowerCase();
+  }
+  const groups=[...list.folders,{items:list.unfiled}].map(({id,name,items:ids})=>({
+    id,name,rows:ids.map(key=>items.get(key)).filter(Boolean)
+  }));
+  return value=>{
+    const q=value.trim().toLowerCase();
+    return groups.map(({id,name,rows})=>({id,name,heading:!!list.folders.length,
+      rows:!q||name?.toLowerCase().includes(q)?rows:rows.filter(row=>row.search.includes(q))
+    })).filter(group=>group.rows.length);
+  };
+}
 export function put(draft,key,list){
   if(!list.folders.length&&list.unfiled.length===draft[key].length&&
      list.unfiled.every((id,i)=>id===draft[key][i].id)){

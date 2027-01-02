@@ -445,6 +445,8 @@
   "chain.called": "Chain to call",
   "chain.callers": "Calling Chains (call sites: {count})",
   "chain.choose": "Select a Chain",
+  "chain.search": "Find a chain or folder",
+  "chain.noMatch": "No matching chains",
   "chain.cycle": "(circular reference)",
   "chain.delete": "Delete Chain",
   "chain.disabled": "{name} (disabled)",

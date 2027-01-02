@@ -509,6 +509,17 @@ aside .list-tools .file-import{width:auto}
 .list-popup svg[data-icon=choose]:last-child:not(:first-child){margin-left:auto}
 .list-popup .list-back svg{transform:rotate(180deg)}
 .list-popup hr{border:0;border-top:1px solid var(--line);margin:4px 6px}
+.chain-target{width:100%;text-align:left;justify-content:space-between;background:var(--field);margin-top:5px;font-size:14px}
+.chain-target span,#chain-picker span{min-width:0;overflow-wrap:anywhere;white-space:normal}
+#chain-picker{display:flex;flex-direction:column;max-width:calc(100vw - 16px);overflow:hidden;padding:8px}
+#chain-picker input{flex:none;margin:0}
+.chain-options{max-height:300px;overflow:auto;overscroll-behavior:contain;margin-top:6px}
+.chain-options .child{padding-left:32px}
+.chain-options .group{color:var(--accent)}
+.chain-options button[aria-current]{background:var(--soft)}
+.chain-options button[aria-current] svg{margin-left:auto}
+.chain-options button:focus{outline:2px solid var(--accent);outline-offset:-2px}
+.chain-options button:disabled{opacity:.65}
 .list-grip{cursor:grab;color:#8598b3;padding:9px 1px}
 .list-grip svg{width:15px}
 .folder .list-item b,.folder .list-item small{color:var(--accent)}

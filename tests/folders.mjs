@@ -1,6 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as F from "../src/webui/folders.js";
+test("chain picker follows draft order and keeps global numbers, including excluded names",()=>{
+  const chains=["Live","Live","カメラ😀","Live",""].map((name,id)=>({name,id:String(id)}));
+  const d={chains,list_layout:{chains:{folders:[
+    {id:"f",name:"Studio",items:["3","2","0"]},{id:"e",name:"Empty",items:[]}
+  ],unfiled:["4","1"]}}};
+  const display=c=>c.name||"Untitled";
+  const refs=new Map([["0",[{caller:chains[2]}]],["2",[{caller:chains[1]}]],["1",[{caller:chains[2]}]]]);
+  const call=F.chainChoices(d,display,"0",F.ancestors("0",refs));
+  assert.deepEqual(call("").map(g=>g.rows.map(r=>r.id)),[["3","2"],["4","1"]]);
+  assert.deepEqual(call(" lIVe ").flatMap(g=>g.rows.map(r=>[r.label,r.disabled])),[["#4 · Live",false],["#2 · Live",true]]);
+  assert.deepEqual(call("studio")[0].rows.map(r=>r.disabled),[false,true]);
+  assert.equal(call("ラ😀")[0].rows[0].id,"2");
+  assert.equal(call("untitled")[0].rows[0].id,"4");
+  for(const q of ["Empty","Unfiled","[.*","ﾒﾗ"])assert.deepEqual(call(q),[]);
+  const all=F.chainChoices(d,display)("");
+  assert.equal(all.flatMap(g=>g.rows).length,5);
+  assert(all.every(g=>g.rows.every(r=>!r.disabled)));
+  chains[3].name="<new>";
+  F.move(d,"chains","3",undefined,"inside");
+  assert.equal(F.chainChoices(d,display)("<new>")[0].rows[0].id,"3");
+  assert.deepEqual(chains.map(c=>c.id),["0","1","2","3","4"]);
+});
+test("chain picker handles empty, single and large unfiled lists",()=>{
+  for(const n of [0,1,50,100]){
+    const d={chains:Array.from({length:n},(_,i)=>({id:String(i),name:`Chain ${i}`}))};
+    const find=F.chainChoices(d,c=>c.name);
+    assert.equal(find("").flatMap(g=>g.rows).length,n);
+    assert.equal(find("Chain 99").length,Number(n===100));
+    if(n)assert.equal(find("")[0].heading,false);
+    if(n===1)assert.deepEqual(F.chainChoices(d,c=>c.name,"0")(""),[]);
+  }
+});
 for(const key of ["chains","triggers"])test(`${key}: layout never sorts the execution array`,()=>{
   const d={chains:[],triggers:[]};
   F.append(d,key,[{id:"a",enabled:false},{id:"b",enabled:true}]);

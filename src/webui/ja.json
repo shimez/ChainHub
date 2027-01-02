@@ -445,6 +445,8 @@
   "chain.called": "呼び出し先Chain",
   "chain.callers": "呼び出し元Chain（{count}か所）",
   "chain.choose": "Chainを選択",
+  "chain.search": "Chain名・フォルダ名で検索",
+  "chain.noMatch": "該当するChainがありません",
   "chain.cycle": "（循環参照）",
   "chain.delete": "Chainを削除",
   "chain.disabled": "{name}（無効）",
