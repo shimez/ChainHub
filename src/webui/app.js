@@ -173,8 +173,8 @@ const L=HTTP.t;
 const folderIcon=open=>`<svg aria-hidden="true" data-icon="${open?"folder-open":"folder"}" viewBox="0 0 24 24"><path d="${open?"m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2":"M10.3 20H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.98a2 2 0 0 1 1.69.9l.66 1.2A2 2 0 0 0 12 6h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2Z"}"/></svg>`;
 const loose=()=>L("未所属","Unfiled");
 const createLabel=(key,text)=>icon("plus")+(key==="folder"?folderIcon(false):icon(key))+`<span>${esc(text)}</span>`;
-function creationButtons(cls){
-  return `<button class="create ${cls}" data-action="new" ${tab==="triggers"&&!draft.chains.length?"disabled":""}>${createLabel(tab,tab==="chains"?"Chain":"Trigger")}</button>`;
+function creationButton(){
+  return `<button class="create mini" data-action="new" ${tab==="triggers"&&!draft.chains.length?"disabled":""}>${createLabel(tab,tab==="chains"?"Chain":"Trigger")}</button>`;
 }
 function sidebar() {
   const chains = tab === "chains";
@@ -204,7 +204,7 @@ function sidebar() {
       +(closed?"":f.items.map(id=>row(id,true)).join(""));
   };
   return `<aside data-list="${tab}"><h2>${tabs[tab]} <span class="count">${draft[tab].length}</span></h2>
-    <div class="list-tools">${creationButtons("mini")}<button class="mini create" data-action="folder">${createLabel("folder",L("フォルダ","Folder"))}</button>${chains?importButton():""}</div>
+    <div class="list-tools">${creationButton()}<button class="mini create" data-action="folder">${createLabel("folder",L("フォルダ","Folder"))}</button>${chains?importButton():""}</div>
     <small role="status" class="folder-warning" ${folderView.failed()?"":"hidden"}>${L("開閉状態を読み込めないか、保存できていません。","Folder view unavailable or unsaved.")}</small>
     ${list.folders.map(group).join("")}${list.folders.length?`<div class="loose" data-row="">${loose()} · ${list.unfiled.length}</div>`:""}
     ${list.unfiled.map(id=>row(id)).join("")}${!draft[tab].length?`<small>${htmlText("sidebar.empty")}</small>`:""}</aside>`;
@@ -482,20 +482,24 @@ function outputHint(a) {
   const state=runtime?.generation===base.generation && runtime.midi?.devices.find(x=>x.id===id)?.state_code;
   return state==="ready" ? tr("midi.send.outputReady") : tr("midi.send.offline",{state:state?midiState({state_code:state}):tr("midi.send.unchecked")});
 }
+const sendOptions = ["note_on","note_off","note_on_off","control_change","program_change",
+  "pitch_bend","poly_pressure","channel_pressure"].map(id=>[id,sendVoices[id][0]]);
 function sendEditor(a,parent) {
   const m=draft.settings.midi;
   const options=m.outputs.map((d,i)=>[d.id,`${i+1}. ${display(d)}`]);
   if(a.output && !options.some(([id])=>id===a.output)) options.push([a.output,tr("midi.send.removed")]);
   options.unshift(["",tr("midi.send.defaultOutput",{device:m.outputs.find(d=>d.id===m.default_output_id)?.name||tr("midi.send.unset")})]);
   return `<div class="fields">${field(a,"output",tr("midi.send.device"),options)}
-    ${field(a,"message",tr("midi.send.message"),Object.entries(sendVoices).map(([id,[name]])=>[id,name]))}</div>
+    ${field(a,"message",tr("midi.send.message"),sendOptions)}</div>
     <p class="hint">${htmlText("midi.send.precedence")}<br><span id="midi-output-hint">${esc(outputHint(a))}</span></p>
     ${valueGrid(a,parent)}
     ${a.message==="note_on_off"?`<div class="fields">${field(a,"hold_ms",tr("midi.pair.hold"),null,false,'inputmode="numeric"')}</div>
     <p class="hold-hint" role="status">${esc(Keyboard.holdHint(a))}</p>
-    <p class="hint">${htmlText("midi.pair.fixed")}</p>
-    <details class="hint"><summary>${htmlText("midi.pair.more")}</summary>${htmlText("midi.pair.stop")}</details>`:""}
-    <p class="hint">${a.message==="note_on" ? tr("midi.send.zeroVelocity") : ""} ${htmlText("midi.send.apiSuccess")}</p>`;
+    <p class="hint">${htmlText("midi.pair.timing")}<br>${htmlText("midi.pair.fixed")}</p>
+    <p class="hint">${htmlText("midi.pair.next")}</p>
+    <details class="hint"><summary>${htmlText("midi.pair.more")}</summary>
+      <p>${htmlText("midi.pair.stop")}</p>${htmlText("midi.pair.shared")}</details>`:
+    `<p class="hint">${a.message==="note_on" ? tr("midi.send.zeroVelocity") : ""} ${htmlText("midi.send.apiSuccess")}</p>`}`;
 }
 function details(a, references, path) {
   const parent = parentPath(path);
@@ -1179,13 +1183,14 @@ function render(note) {
 function editorMarkup(){
     if(tab==="monitor")return inputs.markup();
     if(tab==="settings")return settingsEditor(draft.settings);
-    const item = current();
-    const editor = !item ? `<h2>${icon(tab)}${htmlText(tab==="chains"?"chain.empty":"trigger.empty")}</h2><p>${tab==="chains" ? tr("empty.actions") :
-      draft.chains.length ? tr("empty.triggers") :
-      tr("empty.prerequisite")}</p>${tab==="chains" ? creationButtons("primary")+importButton() :
-      !draft.chains.length ? button("chains",tr("empty.goChains"),"chain","primary") :
-      `<div class="row">${creationButtons("primary")}</div>`}` :
-      tab === "chains" ? chainEditor(item) : triggerEditor(item);
+    const chains = tab==="chains";
+    if (!draft[tab].length) {
+      const hint = chains ? "empty.actions" : draft.chains.length ? "empty.triggers" : "empty.prerequisite";
+      return `${sidebar()}<section><h2>${icon(tab)}${htmlText(chains?"chain.empty":"trigger.empty")}</h2><p>${htmlText(hint)}</p></section>`;
+    }
+    const item = current() ?? draft[tab][0];
+    selected[tab] = item.id;
+    const editor = chains ? chainEditor(item) : triggerEditor(item);
     return `${sidebar()}<section>${editor}</section>`;
 }
 function finishRender(note){
@@ -1515,7 +1520,6 @@ main.onclick = e => {
     case "refreshKeys": return status();
     case "import":return fileAction(true);
     case "export":return fileAction(false);
-    case "chains": return navigate("chains");
     case "capture": {
       const before=base;
       return Keyboard.capture(base.generation,choice=>{

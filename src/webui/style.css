@@ -471,11 +471,16 @@ header .top{gap:8px}
 button{white-space:normal;max-width:100%;overflow-wrap:anywhere}
 .row,.bar,.midi-tools,.midi-head,.midi-group h4{flex-wrap:wrap}
 main.wrap{padding-bottom:var(--bar-height,155px)}
-aside[data-list]{padding:0 4px}
+aside[data-list]{padding:0 4px;container-type:inline-size}
 .list-tools,.entry,.list-grip{display:flex;align-items:center;min-width:0}
 .list-tools{flex-wrap:wrap;gap:5px;margin-bottom:12px}
 .list-tools button,button.create{white-space:nowrap;gap:4px}
-.list-tools button{font-size:13px;padding:6px 8px;flex:none}
+.list-tools>button{font-size:13px;padding:6px;flex:none;margin:0;min-height:34px}
+.list-tools>button:first-child{width:98px}
+/* Reserve the import row in both lists when the shared column is narrow. */
+@container (width < 300px){
+  .list-tools{display:grid;grid-template-columns:98px 1fr;grid-template-rows:repeat(2,minmax(34px,auto));justify-items:start}
+}
 .create svg+svg{margin-left:-2px}
 aside .list-tools .file-import{width:auto}
 .list-tools svg[data-icon]{width:16px;height:16px}
