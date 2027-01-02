@@ -9,9 +9,9 @@ test("chain picker follows draft order and keeps global numbers, including exclu
   const display=c=>c.name||"Untitled";
   const refs=new Map([["0",[{caller:chains[2]}]],["2",[{caller:chains[1]}]],["1",[{caller:chains[2]}]]]);
   const call=F.chainChoices(d,display,"0",F.ancestors("0",refs));
-  assert.deepEqual(call("").map(g=>g.rows.map(r=>r.id)),[["3","2"],["4","1"]]);
-  assert.deepEqual(call(" lIVe ").flatMap(g=>g.rows.map(r=>[r.label,r.disabled])),[["#4 · Live",false],["#2 · Live",true]]);
-  assert.deepEqual(call("studio")[0].rows.map(r=>r.disabled),[false,true]);
+  assert.deepEqual(call("").map(g=>g.rows.map(r=>r.id)),[["3","2","0"],["4","1"]]);
+  assert.deepEqual(call(" lIVe ").flatMap(g=>g.rows.map(r=>[r.label,r.disabled])),[["#4 · Live",false],["#1 · Live",true],["#2 · Live",true]]);
+  assert.deepEqual(call("studio")[0].rows.map(r=>r.disabled),[false,true,true]);
   assert.equal(call("ラ😀")[0].rows[0].id,"2");
   assert.equal(call("untitled")[0].rows[0].id,"4");
   for(const q of ["Empty","Unfiled","[.*","ﾒﾗ"])assert.deepEqual(call(q),[]);
@@ -30,7 +30,7 @@ test("chain picker handles empty, single and large unfiled lists",()=>{
     assert.equal(find("").flatMap(g=>g.rows).length,n);
     assert.equal(find("Chain 99").length,Number(n===100));
     if(n)assert.equal(find("")[0].heading,false);
-    if(n===1)assert.deepEqual(F.chainChoices(d,c=>c.name,"0")(""),[]);
+    if(n===1)assert.equal(F.chainChoices(d,c=>c.name,"0")("")[0].rows[0].disabled,true);
   }
 });
 for(const key of ["chains","triggers"])test(`${key}: layout never sorts the execution array`,()=>{

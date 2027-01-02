@@ -76,7 +76,11 @@ test("first preferred language only, including invalid tags",()=>{
 });
 test("dictionary parity, plain text, substitution and fallback",()=>{
   const {ja,en}=languages;
-  assert.equal(Object.keys(ja).length,1544);
+  assert.equal(Object.keys(ja).length,1546);
+  assert.equal(ja["chain.self"],"自己参照");
+  assert.equal(en["chain.select"],"Select an Action Chain");
+  assert.equal(ja["update.current"],"最新版を使用しています");
+  assert.equal(en["update.privacy"],"No settings or usage data are sent.");
   assert.equal(ja["update.tip"],"新しいバージョンがあります");
   assert.equal(en["update.tip"],"A new version is available");
   for(const key of ["midi.pair.timing","midi.pair.next","midi.pair.shared"])assert.ok(key in ja);

@@ -1,10 +1,54 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
 import {checkedModel,portable,prepare,namesFor,filename,checkRequest,inspectFile} from "../src/webui/chain-file.js";
-import {chain,osc,loop,callChain,wait,midiAction,fixed,writeChain,parseWire,obsChoices,obs,encode} from "../src/webui/config.js";
+import {chain,osc,loop,callChain,wait,midiAction,changeMidiMessage,sendVoices,fixed,readChain,writeChain,parseWire,obsChoices,obs,encode} from "../src/webui/config.js";
 import {setLocale} from "../src/webui/i18n.js";
 
 const wire=x=>parseWire(JSON.stringify(x));
+const notes=["note_on","note_off","note_on_off"];
+for(const from of notes)for(const to of notes)if(from!==to){
+  test(`MIDI ${from} -> ${to}: compatible values, defaults and wire keys`,()=>{
+    for(const output of ["","out-original"])for(const dynamic of [false,true]){
+      const a=midiAction(from,output), initial=midiAction(to,output);
+      for(const [i,v] of Object.values(a.values).entries()){
+        if(dynamic)Object.assign(v,{source:"Input Argument",index:String(i+1),
+          convert:{kind:"linear",from:"float32",to:"int32",in_min:"0",in_max:"1",out_start:"1",out_end:"16",out_of_range:"clamp"}});
+        else v.value=["16","127","91"][i];
+      }
+      if("hold_ms" in a)a.hold_ms="86400000";
+      const old=structuredClone(a.values);
+      changeMidiMessage(a,to);
+      initial.values.channel=old.channel;
+      initial.values.note=old.note;
+      if(old.velocity&&initial.values.velocity)initial.values.velocity=old.velocity;
+      assert.deepEqual(a,initial);
+      if(to==="note_off")assert.deepEqual(a.values.release_velocity,fixed("Int32","0"));
+      const encoded=wire(writeChain(chain("a","A",[a])));
+      assert.deepEqual(wire(writeChain(readChain(encoded))),encoded);
+    }
+  });
+}
+test("MIDI retains invalid zero for validation, discards hold and allows off edits",()=>{
+  const a=midiAction();
+  a.values.velocity.value="0";
+  changeMidiMessage(a,"note_on_off");
+  assert.equal(a.values.velocity.value,"0");
+  a.hold_ms="321";
+  changeMidiMessage(a,"note_off");
+  a.values.release_velocity.value="127";
+  assert.equal(wire(writeChain(chain("a","A",[a]))).actions[0].release_velocity.value.value,127);
+  changeMidiMessage(a,"note_on_off");
+  assert.deepEqual(a,midiAction("note_on_off"));
+});
+test("MIDI all other transitions still use generator defaults with original channel and output",()=>{
+  for(const from of Object.keys(sendVoices))for(const to of Object.keys(sendVoices)){
+    if(from===to||notes.includes(from)&&notes.includes(to))continue;
+    const a=midiAction(from,"port",fixed("Int32","8"));
+    for(const [k,v] of Object.entries(a.values))if(k!=="channel")v.value="37";
+    changeMidiMessage(a,to);
+    assert.deepEqual(a,midiAction(to,"port",fixed("Int32","8")));
+  }
+});
 function fixture(){
   const port="out-original",destination={id:port,name:"Same",binding:{path:"OS-PRIVATE"}};
   const a=chain("a","A",[callChain("b"),loop(undefined,[callChain("c"),callChain("b")])],"Restart");

@@ -105,6 +105,17 @@ export function midiAction(message="note_on",output="",channel=fixed()) {
     fixed("Int32",({note:"60",velocity:"100",controller:"1"})[k] ?? "0")]));
   return {kind:"MIDI",message,output,values,...(message==="note_on_off"?{hold_ms:"0"}:{})};
 }
+const noteMessages=new Set(["note_on","note_off","note_on_off"]);
+export function changeMidiMessage(action,message) {
+  if(action.message===message)return;
+  const next=midiAction(message,action.output,action.values.channel);
+  if(noteMessages.has(action.message)&&noteMessages.has(message)){
+    next.values.note=action.values.note;
+    if(next.values.velocity&&action.values.velocity)next.values.velocity=action.values.velocity;
+  }
+  delete action.hold_ms;
+  Object.assign(action,next);
+}
 export const limits = key => key==="bend" ? [-8192,8191] : key==="channel" ? [1,16] : [key==="velocity" ? 1 : 0,127];
 export function midiMatch(message,from={}) {
   return Object.fromEntries(midiFields(message).map(key=>{

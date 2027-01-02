@@ -8,7 +8,7 @@ import {layoutApi as api, sendVoices, request, keyAction, decode, encode, fixed,
 import * as HTTP from "./http.js";
 import * as Keyboard from "./keyboard.js";
 import {addressHint, openPicker, confirmStructure} from "./osc-picker.js";
-import {obs,obsChoices,voices,midiFields,midiMatch,limits,midiAction} from "./config.js";
+import {obs,obsChoices,voices,midiFields,midiMatch,limits,midiAction,changeMidiMessage} from "./config.js";
 import * as OBS from "./obs.js";
 import {editValue,reference,variableIcon,waitTime} from "./values.js";
 import {routeFields,routeInfo} from "./routes.js";
@@ -114,13 +114,15 @@ function openChainPicker(anchor){
   const exclusions=()=>source?Lists.ancestors(source,callReferences()):new Set();
   const filter=Lists.chainChoices(draft,display,source,exclusions());
   const folded=new Set(), controller=new AbortController(), {signal}=controller;
-  const panel=document.createElement("div");
+  const panel=document.createElement("dialog");
   panel.id="chain-picker";
-  panel.className="list-popup";
-  panel.setAttribute("role","dialog");
-  panel.setAttribute("aria-label",anchor.getAttribute("aria-label"));
-  panel.innerHTML=`<input type="search" autocomplete="off"><div class="chain-options"></div>`;
-  const search=panel.firstElementChild, options=panel.lastElementChild;
+  panel.setAttribute("aria-labelledby","chain-picker-title");
+  panel.innerHTML=`<h2 id="chain-picker-title">${htmlText("chain.select")}</h2>
+    <div class="chain-find">${icon("search")}<input type="search" autocomplete="off" autofocus></div>
+    <div class="chain-options"></div><div role="alert"></div>
+    <div class="row"><small class="count"></small><button type="button">${htmlText("dialog.cancel")}</button></div>`;
+  const search=panel.querySelector("input"), options=panel.querySelector(".chain-options");
+  const cancel=panel.querySelector("button"), error=panel.querySelector("[role=alert]");
   search.placeholder=tr("chain.search");
   search.setAttribute("aria-label",search.placeholder);
   document.body.append(panel);
@@ -129,23 +131,15 @@ function openChainPicker(anchor){
   const close=closeChainPicker=(restore=false)=>{
     if(signal.aborted)return;
     controller.abort();
+    panel.close();
     panel.remove();
     closeChainPicker=null;
     anchor.removeAttribute("aria-controls");
     anchor.ariaExpanded="false";
     if(restore)anchor.focus({preventScroll:true});
   };
-  function positionPanel(){
-    const r=anchor.getBoundingClientRect(), width=document.documentElement.clientWidth;
-    const bottom=Math.min(innerHeight,$("footer").getBoundingClientRect().top);
-    const below=bottom-r.bottom, above=r.top;
-    const up=below<380&&above>below;
-    panel.style.width=`${Math.min(Math.max(300,r.width),width-16)}px`;
-    panel.style.left=`${Math.max(8,Math.min(r.left,width-panel.offsetWidth-8))}px`;
-    // In a short viewport overlap the anchor before covering the fixed footer.
-    panel.style.maxHeight=`${Math.min(bottom-16,Math.max(155,(up?above:below)-13))}px`;
-    panel.style.top=`${Math.max(8,Math.min(bottom-panel.offsetHeight-8,up?r.top-panel.offsetHeight-5:r.bottom+5))}px`;
-  }
+  cancel.onclick=()=>close(true);
+  panel.oncancel=e=>{e.preventDefault();close(true);};
   function row(text,icons=""){
     const b=document.createElement("button");
     b.type="button";
@@ -157,10 +151,15 @@ function openChainPicker(anchor){
   function draw(){
     options.replaceChildren();
     const groups=filter(search.value);
+    const total=groups.reduce((n,g)=>n+g.rows.length,0);
+    panel.querySelector(".count").textContent=`${total} / ${draft.chains.length}`;
     for(const group of groups){
-      if(group.id){
+      if(group.heading){
         const open=!folded.has(group.id);
-        const b=row(group.name,icon(open?"down":"right")+folderIcon(open));
+        const b=row(group.name??loose(),icon(open?"down":"right"));
+        const count=document.createElement("small");
+        count.textContent=group.rows.length;
+        b.append(count);
         b.className="group";
         b.ariaExpanded=String(open);
         b.onclick=()=>{
@@ -170,16 +169,16 @@ function openChainPicker(anchor){
           options.querySelectorAll(".group")[i].focus();
         };
         if(!open)continue;
-      }else if(group.heading){
-        const heading=document.createElement("small");
-        heading.textContent=loose();
-        options.append(heading);
       }
       for(const item of group.rows){
-        const b=row(item.label+(item.disabled?cycleSuffix():""));
+        const b=row(item.label);
         b.dataset.chain=item.id;
-        if(group.id)b.className="child";
         b.disabled=item.disabled;
+        if(item.disabled){
+          const reason=document.createElement("small");
+          reason.textContent=tr(item.id===source?"chain.self":"chain.cycle");
+          b.lastElementChild.append(reason);
+        }
         if(item.id===obj.target){
           b.setAttribute("aria-current","true");
           b.insertAdjacentHTML("beforeend",icon("check"));
@@ -188,7 +187,6 @@ function openChainPicker(anchor){
       }
     }
     if(!groups.length)options.innerHTML=`<p role="status">${htmlText("chain.noMatch")}</p>`;
-    positionPanel();
   }
   function active(){
     return !signal.aborted&&anchor.isConnected&&!busy&&!unsupported&&!unresolved&&
@@ -200,21 +198,31 @@ function openChainPicker(anchor){
     if(panel.ariaBusy==="true")return;
     if(obj.target===id)return close(true);
     panel.ariaBusy="true";
+    error.textContent="";
     search.readOnly=true;
+    options.inert=true;
     // Only a change needs a fresh disk revision. Never replace the live draft.
     let view;
     try{view=await api("config");}
     catch(e){
-      if(active())notice(()=>tr("load.failed",{reason:e.message}));
-      close(true);
+      if(!active())return close();
+      panel.ariaBusy="false";
+      search.readOnly=options.inert=false;
+      error.textContent=tr("load.failed",{reason:e.message});
+      search.focus();
       return;
     }
     if(!active())return close();
     if(!view.config||view.format!==format||view.revision!==version.revision||view.generation!==version.generation){
-      close(true);
       unresolved="save.conflict";
-      notice(()=>tr("save.noOverwrite",{refreshHint}));
-      updateBar();
+      error.textContent=tr("save.noOverwrite",{refreshHint});
+      cancel.focus();
+      cancel.onclick=panel.oncancel=e=>{
+        e.preventDefault();
+        close(true);
+        notice(()=>tr("save.noOverwrite",{refreshHint}));
+        updateBar();
+      };
       return;
     }
     if(!draft.chains.some(c=>c.id===id)||exclusions().has(id))return close(true);
@@ -225,8 +233,12 @@ function openChainPicker(anchor){
   search.oninput=()=>{folded.clear();draw();options.scrollTop=0;};
   panel.onkeydown=e=>{
     if(e.isComposing||e.keyCode===229)return;
-    if(e.key==="Tab")return close(true);
-    if(e.key==="Escape"){e.preventDefault();return close(true);}
+    if(e.key==="Tab"){
+      if(e.shiftKey&&e.target===search){e.preventDefault();cancel.focus();}
+      if(!e.shiftKey&&e.target===cancel){e.preventDefault();search.focus();}
+      return;
+    }
+    if(e.key==="Escape"){e.preventDefault();cancel.click();return;}
     if(panel.ariaBusy==="true")return;
     if(e.key==="Enter"&&e.target===search){
       e.preventDefault();
@@ -238,13 +250,9 @@ function openChainPicker(anchor){
       nodes[(nodes.indexOf(e.target)+(e.key==="ArrowDown"?1:-1)+nodes.length)%nodes.length].focus();
     }
   };
-  const outside=e=>{if(!panel.contains(e.target)&&!anchor.contains(e.target))close();};
-  document.addEventListener("pointerdown",outside,{signal,capture:true});
-  document.addEventListener("focusin",outside,{signal});
-  window.addEventListener("scroll",()=>close(),{signal});
-  window.addEventListener("resize",positionPanel,{signal});
   draw();
-  search.focus({preventScroll:true});
+  panel.showModal();
+  options.querySelector("[aria-current]")?.scrollIntoView({block:"nearest"});
 }
 function button(action, text, symbol, cls = "", disabled = false) {
   return `<button data-action="${action}" class="${cls}" ${disabled ? "disabled" : ""}>${symbol ? icon(symbol) : ""}${text}</button>`;
@@ -1487,7 +1495,9 @@ main.oninput = e => {
   if (invalid === e.target || invalid?.closest(".args")?.contains(e.target) ||
       main.querySelector("#input-error[data-duplicate]")) clearInputError();
   const {obj,key} = binding;
-  obj[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
+  const card = e.target.closest(".card");
+  if(card && obj.kind==="MIDI" && key==="message")changeMidiMessage(obj,e.target.value);
+  else obj[key] = e.target.type === "checkbox" ? e.target.checked : e.target.value;
   if(tab==="settings")HTTP.profileChanged(draft.settings.http,obj,key,e.target);
   if(e.target.closest(".http-editor"))HTTP.changed(at(e.target.closest(".card").dataset.index),obj,key,e.target,render);
   if(key==="mode" && e.target.closest(".route")) {
@@ -1519,12 +1529,7 @@ main.oninput = e => {
     OBS.invalidate();
     obsStatus();
   }
-  const card = e.target.closest(".card");
   if(card&&obj.kind==="Keyboard"&&key==="message")Keyboard.changeOperation(obj);
-  if(card && obj.kind==="MIDI" && key==="message"){
-    delete obj.hold_ms;
-    Object.assign(obj,midiAction(obj.message,obj.output,obj.values.channel));
-  }
   if (card && at(card.dataset.index).kind === "OBS") {
     if (key === "selected") {
       const path = card.dataset.index;
@@ -2071,7 +2076,8 @@ function showUpdate(){
   const record=current||past;
   const state=pending?"checking":update.error?"failed":current?.result||(past?"previous":"unchecked");
   const time=record?new Date(record.checked*1000).toLocaleString(locale,{timeZone:"Asia/Tokyo"}):"";
-  result.innerHTML=`<strong>${htmlText("update."+state)}</strong>`+
+  const upToDate=state==="current";
+  result.innerHTML=`<strong${upToDate?' class="up-to-date"':""}>${upToDate?icon("check")+" ":""}${htmlText("update."+state)}</strong>`+
     (update.error||past?`<p>${htmlText(update.error==="busy"?"update.busy":update.error==="unconfirmed"?"update.restart":"update.unknown")}</p>`:"")+
     (past&&update.error?`<strong>${htmlText("update.previous")}</strong>`:"")+
     `${htmlText(past?"update.last":"update.latest")}: ${esc(record?.latest??"—")}`+
@@ -2111,8 +2117,8 @@ $("#about").onclick=()=>{
     <div>${productInfo ? `<strong>${esc(productInfo.edition)}</strong>
     <div>${htmlText("about.version",{version:productInfo.version})}</div><small>${htmlText("about.commit",{commit:productInfo.revision})}</small>` : tr("about.unknown")}
     <a href="https://github.com/shimez/ChainHub" target="_blank" rel="noopener noreferrer">${htmlText("about.project")} ${icon("external-link")}</a></div></div>`+
-    `<div id="update-result" role="status"></div><p class="hint">${htmlText("update.explain")}</p>`+
-    `<p class="hint">${htmlText("update.privacy")}</p><button class="mini" id="update-now">${htmlText("update.check")}</button>`;
+    `<div id="update-result" role="status"></div><p class="hint">${htmlText("update.explain")}<br>${htmlText("update.privacy")}</p>`+
+    `<button class="mini" id="update-now">${htmlText("update.check")}</button>`;
   $("#update-now").onclick=()=>checkUpdate("manual");
   showUpdate();
   readUpdate();

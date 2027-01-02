@@ -3,8 +3,7 @@ export const folders=(draft,key)=>draft?.list_layout?.[key]?.folders??[];
 export function view(draft,key){
   return draft.list_layout?.[key]??{folders:[],unfiled:draft[key].map(x=>x.id)};
 }
-// Incoming Call edges include calls inside Loops. The source itself is omitted
-// from the picker; its other ancestors stay visible with a warning.
+// Incoming Call edges include calls inside Loops. Show blocked rows with reasons.
 export function ancestors(source,references){
   const ids=new Set([source]);
   for(const id of ids)for(const {caller} of references.get(id)??[])ids.add(caller.id);
@@ -15,7 +14,7 @@ export function chainChoices(draft,display,source,excluded=new Set()){
   draft.chains.forEach((chain,i)=>{
     const name=display(chain);
     counts.set(name,(counts.get(name)??0)+1);
-    if(chain.id!==source)items.set(chain.id,{id:chain.id,name,number:i+1,disabled:excluded.has(chain.id)});
+    items.set(chain.id,{id:chain.id,name,number:i+1,disabled:chain.id===source||excluded.has(chain.id)});
   });
   for(const item of items.values()){
     item.label=counts.get(item.name)>1?`#${item.number} · ${item.name}`:item.name;
