@@ -42,6 +42,7 @@ Both editions use this set. **target** means a Windows library candidate, not pr
 | [quote@1.0.47](https://crates.io/crates/quote/1.0.47) | host | MIT | N29, N02 |
 | [rand@0.10.5](https://crates.io/crates/rand/0.10.5) | target | MIT | N40, N41, N42 |
 | [rand_core@0.10.1](https://crates.io/crates/rand_core/0.10.1) | target | MIT | N43, N44, N45 |
+| [semver@1.0.28](https://crates.io/crates/semver/1.0.28) | target | MIT | N29, N02 |
 | [serde@1.0.230](https://crates.io/crates/serde/1.0.230) | target | MIT | N29, N02 |
 | [serde_core@1.0.230](https://crates.io/crates/serde_core/1.0.230) | target | MIT | N29, N02 |
 | [serde_derive@1.0.230](https://crates.io/crates/serde_derive/1.0.230) | host | MIT | N29, N02 |

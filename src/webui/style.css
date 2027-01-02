@@ -15,6 +15,22 @@ header,footer { background:#141c27; border-bottom:1px solid var(--line) }
 .top { height:74px }
 .product { display:flex; align-items:center; gap:14px; white-space:normal }
 .product a { display:block; color:var(--accent); margin-top:8px }
+#about { position:relative }
+#update-badge { position:absolute;right:-2px;top:-2px;width:8px;height:8px;border-radius:50%;background:#66dbc1;pointer-events:none }
+#about[data-tip]:is(:hover,:focus-visible)::after {
+  content:attr(data-tip);position:absolute;top:calc(100% + 7px);right:0;z-index:10;
+  white-space:nowrap;background:var(--field);color:var(--text);border:1px solid var(--line);
+  border-radius:6px;padding:5px 9px;font-size:13px;font-weight:400;pointer-events:none
+}
+#about[data-align=start]:is(:hover,:focus-visible)::after { right:auto;left:0 }
+@media(max-width:740px) {
+  #about[data-tip]:is(:hover,:focus-visible)::after { top:auto;bottom:calc(100% + 5px) }
+}
+dialog:has(#update-result) { max-height:90dvh;overflow:auto;width:min(500px,94vw) }
+#update-result { border-block:1px solid var(--line);padding-block:14px;margin-block:16px;white-space:normal }
+#update-result strong { display:block;margin:6px 0 }
+#update-result a { color:var(--accent) }
+#description #update-now { width:auto }
 .diagnostics { margin:12px 0; font-size:13px; color:var(--muted) }
 .diagnostics summary { cursor:pointer; margin-bottom:6px }
 #sign-in { overflow-wrap:anywhere }

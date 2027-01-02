@@ -220,6 +220,7 @@ itoa@1.0.19 / LICENSE-MIT
 pin-project-lite@0.2.19 / LICENSE-MIT
 proc-macro2@1.0.107 / LICENSE-MIT
 quote@1.0.47 / LICENSE-MIT
+semver@1.0.28 / LICENSE-MIT
 serde@1.0.230 / LICENSE-MIT
 serde_core@1.0.230 / LICENSE-MIT
 serde_derive@1.0.230 / LICENSE-MIT
@@ -1931,6 +1932,7 @@ THE SOFTWARE.
 itoa@1.0.19 / LICENSE-APACHE
 proc-macro2@1.0.107 / LICENSE-APACHE
 quote@1.0.47 / LICENSE-APACHE
+semver@1.0.28 / LICENSE-APACHE
 serde@1.0.230 / LICENSE-APACHE
 serde_core@1.0.230 / LICENSE-APACHE
 serde_derive@1.0.230 / LICENSE-APACHE

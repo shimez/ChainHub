@@ -2040,12 +2040,82 @@ const diskLabels = ()=>new Map([
 ]);
 let refreshHint = tr("save.copyEdits");
 let statusNumber = 0, editionRequest = 0, editionTimer, lastEdition = "", productInfo;
+let update={serial:0}, checking=false;
+const updateChannel=typeof BroadcastChannel==="function"?new BroadcastChannel("chainhub-update"):null;
+function alignUpdateTip(){
+  const about=$("#about");
+  if(about.dataset.tip)about.dataset.align=about.getBoundingClientRect().left<innerWidth/2?"start":"end";
+}
+$("#about").addEventListener("pointerenter",alignUpdateTip);
+$("#about").addEventListener("focus",alignUpdateTip);
+window.addEventListener("resize",alignUpdateTip);
+function showUpdate(){
+  const pending=checking||update.checking;
+  const current=pending||update.error?null:update.current;
+  const available=current?.result==="available";
+  const about=$("#about");
+  $("#update-badge").hidden=!available;
+  if(available){
+    about.dataset.tip=tr("update.tip");
+    alignUpdateTip();
+    about.setAttribute("aria-label","About · "+about.dataset.tip);
+  }else{
+    delete about.dataset.tip;
+    delete about.dataset.align;
+    about.removeAttribute("aria-label");
+  }
+  const result=$("#update-result");
+  if(!result)return;
+  $("#update-now").disabled=!!pending||update.error==="unconfirmed";
+  const past=!pending&&!current&&update.previous;
+  const record=current||past;
+  const state=pending?"checking":update.error?"failed":current?.result||(past?"previous":"unchecked");
+  const time=record?new Date(record.checked*1000).toLocaleString(locale,{timeZone:"Asia/Tokyo"}):"";
+  result.innerHTML=`<strong>${htmlText("update."+state)}</strong>`+
+    (update.error||past?`<p>${htmlText(update.error==="busy"?"update.busy":update.error==="unconfirmed"?"update.restart":"update.unknown")}</p>`:"")+
+    (past&&update.error?`<strong>${htmlText("update.previous")}</strong>`:"")+
+    `${htmlText(past?"update.last":"update.latest")}: ${esc(record?.latest??"—")}`+
+    (record?`<p class="hint">${htmlText("update.time")} ${esc(time)} JST</p>`:"")+
+    (available?`<div class="row"><a href="https://shimez.booth.pm/items/9451683" target="_blank" rel="noopener noreferrer">BOOTH ${icon("external-link")}</a>
+      <a href="https://github.com/shimez/ChainHub/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">${htmlText("update.notes")} ${icon("external-link")}</a></div>`:"");
+}
+function acceptUpdate(view){
+  if(view.serial<update.serial||view.serial===update.serial&&view.checking&&!update.checking)return;
+  update=view;
+  showUpdate();
+}
+async function readUpdate(){
+  try{acceptUpdate(await api("update/status"));}catch{/* Keep the last local state. */}
+}
+// Other pages only invalidate local state. Never trust a message as a release.
+if(updateChannel)updateChannel.onmessage=readUpdate;
+async function checkUpdate(reason){
+  if(checking)return;
+  checking=true;
+  showUpdate();
+  try{
+    const response=api("update/check",JSON.stringify({reason}));
+    updateChannel?.postMessage(null);
+    acceptUpdate(await response);
+  }catch{
+    update={serial:update.serial,error:"failed",previous:update.current||update.previous};
+  }finally{
+    checking=false;
+    showUpdate();
+    updateChannel?.postMessage(null);
+  }
+}
 $("#about").onclick=()=>{
   showDialog("ChainHub", "");
   $("#description").innerHTML=`<div class="product"><img src="/about.png" width="80" height="80" alt="">
     <div>${productInfo ? `<strong>${esc(productInfo.edition)}</strong>
     <div>${htmlText("about.version",{version:productInfo.version})}</div><small>${htmlText("about.commit",{commit:productInfo.revision})}</small>` : tr("about.unknown")}
-    <a href="https://github.com/shimez/ChainHub" target="_blank" rel="noopener noreferrer">${htmlText("about.project")} ${icon("external-link")}</a></div></div>`;
+    <a href="https://github.com/shimez/ChainHub" target="_blank" rel="noopener noreferrer">${htmlText("about.project")} ${icon("external-link")}</a></div></div>`+
+    `<div id="update-result" role="status"></div><p class="hint">${htmlText("update.explain")}</p>`+
+    `<p class="hint">${htmlText("update.privacy")}</p><button class="mini" id="update-now">${htmlText("update.check")}</button>`;
+  $("#update-now").onclick=()=>checkUpdate("manual");
+  showUpdate();
+  readUpdate();
 };
 function midiSummary(m,settings) {
   if (m?.busy) return tr("status.midi.busy");
@@ -2620,6 +2690,7 @@ function redraw(){
   const scroll=[...main.querySelectorAll("*")].filter(n=>n.scrollTop||n.scrollLeft).map(n=>[n,n.scrollTop,n.scrollLeft]);
   const top=anchor?.getBoundingClientRect().top;
   staticLabels();
+  showUpdate();
   refreshHint=tr("save.copyEdits");
   refreshChoices();
   editionText();
@@ -2688,4 +2759,4 @@ staticLabels();
 $("#status").textContent=tr("header.loading");
 $("#edition").textContent=tr("edition.unknown");
 main.textContent=tr("header.configLoading");
-load();
+load().then(()=>checkUpdate("open"));

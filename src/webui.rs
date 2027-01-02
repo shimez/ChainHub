@@ -65,7 +65,8 @@ impl Server {
                     .build()
                     .and_then(|rt| {
                         let api = api::Api::new(status, commands, startup::folder()?);
-                        let result = rt.block_on(serve(requests, &gui, api));
+                        let result = rt.block_on(serve(requests, &gui, api.clone()));
+                        api.stop_updates();
                         // A pending read-only file operation must not delay tray Exit.
                         rt.shutdown_background();
                         result
@@ -382,7 +383,7 @@ async fn local_only(
     }
     let post_body = matches!(
         request.uri().path(),
-        api::LANGUAGE | api::CHAIN_FILE | api::FOLDERS
+        api::LANGUAGE | api::CHAIN_FILE | api::FOLDERS | api::CHECK_UPDATE
     ) && request.method() == axum::http::Method::POST;
     if !post_body
         && !api::takes_body(request.uri().path())

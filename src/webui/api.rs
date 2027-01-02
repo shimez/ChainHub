@@ -116,6 +116,8 @@ const REMOVE: &str = "/api/loopback/remove";
 mod chain_file;
 mod folders;
 mod language;
+mod update;
+pub(super) const CHECK_UPDATE: &str = "/api/update/check";
 pub(super) const FOLDERS: &str = "/api/ui/folders";
 pub(super) const CHAIN_FILE: &str = "/api/chain-file/inspect";
 pub(super) const LANGUAGE: &str = "/api/ui/language";
@@ -149,11 +151,15 @@ pub(super) struct Api {
     readers: Arc<Semaphore>,
     file_checks: Arc<Semaphore>,
     updates: Arc<Semaphore>,
+    release: Arc<update::Checker>,
     preferences: Arc<Semaphore>,
     sign_in: Arc<sign_in::Registration>,
 }
 
 impl Api {
+    pub(super) fn stop_updates(&self) {
+        self.release.stop()
+    }
     pub(super) fn new(
         status: Arc<Status>,
         commands: mpsc::Sender<Request>,
@@ -166,6 +172,7 @@ impl Api {
             readers: Arc::new(Semaphore::new(2)),
             file_checks: Arc::new(Semaphore::new(2)),
             updates: Arc::new(Semaphore::new(1)),
+            release: Arc::default(),
             preferences: Arc::new(Semaphore::new(1)),
             sign_in: Arc::default(),
         }
@@ -174,6 +181,11 @@ impl Api {
     pub(super) fn routes(self) -> Router {
         Router::new()
             .route("/api/status", get(status))
+            .route("/api/update/status", get(update::status))
+            .route(
+                CHECK_UPDATE,
+                post(update::check).layer(DefaultBodyLimit::max(512)),
+            )
             .route(
                 "/api/inputs/status",
                 get(async |State(api): State<Api>| {
