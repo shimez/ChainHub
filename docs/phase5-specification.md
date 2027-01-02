@@ -1,5 +1,55 @@
 # ChainHub Phase 5 基本仕様書
 
+## 1.6.1 基本仕様書・追補
+
+v0.2.23 Approved（2027年1月2日）。対象5件は決定済み。工程B以降は別途承認。v0.2.22 Approved以下の原文・既存の判定を保持し、本追補の対象外は従来どおりとする。S161の末尾記号は設計T161・計画P161・検証V161と対応する。 [工程A正式判断](1.6.1-a-acceptance.md)を適用する。
+
+### S161-B｜F10-3・5・6
+
+- B3：0件の判定はフォルダ数・開閉・選択の有無ではなく画面別の本体件数。中央には見出しと案内だけを表示する。Chainは「一覧上部の『＋ Chain』から作成するか、『インポート』で既存のAction Chainを追加してください。」／“Use ‘+ Chain’ above the list to create a chain or ‘Import’ to add an existing one.”。Triggerは「一覧上部の『＋ Trigger』からTriggerを作成してください。」／“Use ‘+ Trigger’ above the list to create a trigger.”。Chainも0件なら「先にAction ChainsでChainを作成またはインポートしてください。」／“Create or import a chain in Action Chains first.” とし＋ Triggerの無効化を維持。フォルダのみでも上部の作成・取込経路を維持。1件以上で選択切れなら既存の選択復旧を優先し0件扱いしない。
+- B5（J4-2）：同一条件で両画面の先頭ボタン幅・高さ、フォルダボタンの左端、ボタン間隔、見出しからボタン・一覧開始までの間隔を統一。通常2列（961 CSS px以上）でインポートは同じ行。中間幅は2行分を両画面で確保。単列では収まる幅に応じて同じ高さを確保する。文言省略なし。Settingsを含む共通左幅、ページスクロール、A3-R2、D-UI01・02のアイコン・選択背景・インデント・メニュー・移動ガイドを維持。
+- B6：MIDI Actionの表示だけを Note On／Note Off／Note On → Off／Control Change／Program Change／Pitch Bend／Polyphonic Key Pressure／Channel Pressure 順とする。初期Note On、内部ID、Trigger・Learnの7種を維持。On成功から保持、0 msは正の待ちなし、Off Velocity 0固定、両送信成功・世代有効時のみ後続へ、機器受信は未確認と簡潔に説明。停止時・同一Note干渉は開閉式に分離しAPI成功注釈は一度だけ。下記は日英案。
+
+|配置|日本語|English|
+|---|---|---|
+|保持時間|Note Onの送信に成功してから指定時間後にNote Offを送ります。0 msでは待たずにNote Offを送ります。Off Velocity：0（固定）|After Note On is sent successfully, ChainHub waits for the specified time before sending Note Off. At 0 ms there is no wait. Off Velocity: 0 (fixed).|
+|後続|Note Offの送信に成功すると次のActionへ進みます。受信機器側の受信や動作は確認しません。|The next action starts after Note Off is sent successfully. Receipt and device behavior are not verified.|
+|Chain停止時の動作・注意事項|保持中に停止すると、Note Onの送信が成功し元の設定・出力・接続が有効な場合に限り、残り時間を待たずNote Offの送信を試みます。複数のChainやMIDI Pass Throughが同じ出力先・Channel・Noteを使うと、一方のNote Offが他の動作にも影響する場合があります。|Stopping the chain and shared notes: If stopped during the hold, ChainHub attempts Note Off without waiting, only if Note On succeeded and the original configuration, output and connection are still valid. Note Off can affect other chains or MIDI Pass Through using the same output, channel and note.|
+
+S160-Cの保持0～86,400,000 ms・初期0・固定整数、速度範囲、J1（全対象共通で既存期限残量と100 msの短い方）、競合・解除・失効・再開禁止は不変。送信時刻・解除成功・消音を保証しない。
+
+### S161-C｜F10-4
+
+Trigger編集の実行先とCall Chain（Loop内も含む）の呼び出し先を共通の検索欄付きプルダウンにする。開いた時点で選べ、検索・確定ボタンを必須にしない。未保存のChain名・フォルダ・順序を使い、同名は本体順の #番号、長名は折返し。フォルダ内を先に、未所属を最後に表示。空グループは省略。開閉は選択中だけで一覧に波及しない。名前部分一致、フォルダ一致でその全候補を表示。検索更新で該当を展開。「該当するChainがありません／No matching chains」を区別する。
+
+クリックまたはEnterで選択。上下キーで移動、Esc・外側・Tabで未確定の選択を取消。検索欄でEnterは最初の選択可能なChainのみ。IME確定を横取りしない。J4-1（B案）：選択解除操作を設けず、別のChainへ直接変更する。検索文字の消去・パネルを閉じる操作では元の選択を維持。新規作成時の未選択、欠損等の参照エラーは引き続き明示し、未指定・不正のまま保存・適用できない。参照キーはUUID。取消・検索・開閉で編集値を変えない。選択は下書きのみで、保存・適用は既存の明示操作。自己除外・循環候補無効と理由、参照先への移動、エラー誘導、深さ制限を維持。一覧全体の検索・新たなフォルダ機能は対象外。
+
+### S161-D｜F13 Update Check
+
+開発版・技術的正式採用版と、実際に配布した公開版を分ける。人間がBOOTHでの公開・配布を確認した版のみを専用JSONに記載。Full／Trial共通の版と配布ページを第一案とし、両方の配布成立を条件にする。別時期・別URLなら案内開始前に再判断。正式採用物・台帳の更新からは独立。GitHub Releases・Cargo.toml・BOOTHスクレイピングに依存しない。
+
+J1：本体起動だけでは確認しない。WebUIを開いた時とAboutの「今すぐ確認／Check now」だけを起点に、描画や操作を待たせず非同期で確認。複数画面と手動の競合でも外部確認は同時最大1件。画面切替・再描画・About開閉では再通信しない。表示中も非表示時も定期確認は廃止。自動・定期確認のON／OFF設定、間隔設定は設けない。テレメトリー、自動ダウンロード・インストールなし。
+
+Aboutに使用中の版・Edition・既存情報、最新公開版、確認日時、結果、手動確認を置く。目的・接続先・タイミングを利用ガイドとAboutに明示する。「WebUIを開いたときと『今すぐ確認』を押したときに、GitHubに接続して最新バージョンを確認します。」／“ChainHub connects to GitHub to check for updates when you open the WebUI or select ‘Check now’.”
+
+J2・J3：更新専用経路からGitHubの固定HTTPS URLへ接続。リダイレクト拒否、全体5秒、本文8 KiBまで、案内は許可URLのみ。既存HTTP Actionと実行経路を分離し、通信制限を維持する。Rust `semver` で比較。実URL確定・疎通と依存追加は工程D。
+
+F13通知：Action Chains／Triggers／Monitor／Settings共通で、更新ありの間だけAboutボタン右上角に直径8 CSS pxの円（`#66DBC1`）を表示。発光・影・点滅・アニメーションなし。ボタンのサイズ・配置は不変。ホバー・キーボードフォーカス・アクセシブル名で「新しいバージョンがあります」／“A new version is available”を伝える。Aboutを開いても消さず、結果に連動。その他の状態では非表示。
+
+|状態（日／英）|表示と操作|
+|---|---|
+|未確認／Not checked|最新公開版は「—」。推測しない。|
+|確認中／Checking…|手動連打を無効化。通常の編集は継続。|
+|更新あり／Update available|今回確認した公開版が上位。通常面はAboutの丸印のみ。AboutからBOOTH・更新内容へ明示遷移。|
+|最新版／Up to date|今回成功し版の優先順位が同じ場合だけ。|
+|使用中の版が公開版より新しい／Installed version is newer|更新・ダウングレードを促さない。|
+|確認失敗／Check failed|失敗を示し再試行可。最新扱いしない。|
+|前回の結果／Previous result|保存済み情報だけなら確認日時付きの過去値と明記。失敗時も失敗を主表示。通常面の更新表示・外部リンクは出さない。|
+
+### S161-K｜互換性
+
+全件日英、Full／Trial共通。満了・時計異常時のTrial新規起動制限と編集可否を維持。Schema Version 1、共有JSON v1～v4、HTTP Actionの許可・秘密保護、既存API、入力・実行順、既存保存・競合保護を変えない。更新状態はローカル独立。ネット未接続でも従来機能を利用できる。
+
 ## 1.6.0 基本仕様書・追補
 
 v0.2.22 Approved（2027年1月1日）。1.5.1 v0.2.21 Approvedの旧記録・制約は原文維持。A2の決定とA3受け入れ済みR2を基準とし、同日[工程A4でJ1～J3の各A案を正式決定](1.6.0-a4-acceptance.md)。Full／Trial共通、Trialの既存起動制限を維持。仕様ID S160、設計T160、検証V160を工程別に対応させる。
